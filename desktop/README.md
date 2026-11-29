@@ -77,7 +77,9 @@ without any risk to real books:
   and PATH extended by `/opt/homebrew/bin:/usr/local/bin` (GUI apps get a minimal PATH; llama-server is looked up
   there). Protocol: `NESEV_READY {"url","pid","attached","setup"}` → the main window loads the URL;
   `NESEV_ERROR {"message"}` + exit 1 → error page with "Erneut versuchen". `attached: true` (another nesev serves the
-  data dir) → load that URL; the child's exit 0 is expected and that server is never stopped by the app. An exit after
+  data dir) → load that URL; the child's exit 0 is expected and that server is never stopped by the app. The shell
+  watches it every 3 s (its PID via kill 0, `GET /api/setup/status`); once it's gone (PID gone, or no answer: twice
+  without a PID, 60 s while the PID exists) the app starts its own server for the now free data dir. An exit after
   ready is shown as "nesev wurde unerwartet beendet" with restart.
 - **Quit** (⌘Q, closing the main window, logout; the first two ask about unsaved changes, see below): stdin EOF, SIGTERM after 2 s, SIGKILL after 5 s, always only
   the child's PID. If the app itself is killed, the server sees stdin EOF and stops.
