@@ -21,7 +21,7 @@ import { requiresClientUid } from "../../shared/tax";
 import type { ClientSnapshot } from "../../shared/types";
 import { calcTotals } from "../../shared/totals";
 import type { DbOrTx } from "../db/client";
-import { bankMatches, type Client, clients, documentImports, documentItems, documents, reminders } from "../db/schema";
+import { bankMatches, type Client, clients, type DocumentImport, documentImports, documentItems, documents, reminders } from "../db/schema";
 import { DATA_DIR } from "../lib/paths";
 import { AbortedError } from "../lib/ocr/run";
 import { createClient, getClient } from "./clients";
@@ -42,8 +42,6 @@ import { taxStatusAt } from "./tax-status";
 // - undo deletes the document and moves the PDF back to staging, only while nothing references the invoice.
 
 export const IMPORTS_REL_DIR = "imports";
-
-export type DocumentImport = typeof documentImports.$inferSelect;
 
 export type ImportRowDTO = Omit<DocumentImport, "status" | "textSource" | "result"> & {
   status: ImportStatus;
