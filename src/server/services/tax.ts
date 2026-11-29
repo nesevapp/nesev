@@ -127,6 +127,8 @@ interface LoadedDoc {
   status: string;
   paidAt: string | null;
   parentId: number | null;
+  /** standalone storno of an invoice outside nesev: was that invoice paid? false → no cash (Ist/EAR) effect */
+  externalInvoicePaid: boolean | null;
   totals: { groups: TaxGroup[]; grossCents: number };
   payments: Payment[];
 }
@@ -175,6 +177,7 @@ function loadDocs(db: DbOrTx): LoadedDoc[] {
       status: d.status,
       paidAt: d.paidAt ? isoDay(d.paidAt) : null,
       parentId: d.parentId,
+      externalInvoicePaid: d.externalInvoicePaid ?? null,
       totals: { groups: totals.taxGroups, grossCents: totals.grossCents },
       payments: paymentsByDoc.get(d.id) ?? [],
     };
@@ -281,7 +284,10 @@ export function revenueEvents(db: DbOrTx, basis: VatBasis, docs = loadDocs(db)):
     // The absorbed part counts as already settled; refunds (matches) and the rest follow.
     const payments = capPayments(d.payments, gross - a);
     const matched = payments.reduce((s, p) => s + p.amountCents, 0);
-    const rest = linked && parent!.status !== "paid" ? 0 : gross - a - matched;
+    // a storno of an invoice outside nesev that was never paid: that invoice was never income, so the storno isn't
+    // either (Soll still corrects at its issue date, see the accrual branch)
+    const neverPaid = !linked && d.externalInvoicePaid === false;
+    const rest = (linked && parent!.status !== "paid") || neverPaid ? 0 : gross - a - matched;
     if (rest > 0) {
       const date = linked && parent!.paidAt && parent!.paidAt > d.ref.issueDate ? parent!.paidAt : d.ref.issueDate;
       payments.push({ date, amountCents: rest, note: "Gutschrift verrechnet" });

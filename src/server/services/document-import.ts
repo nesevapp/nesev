@@ -630,6 +630,9 @@ export async function commitImport(db: DbOrTx, id: number, input: ImportCommit, 
   if (storno && !linked && refNumber && creditTargets(db, { number: refNumber }).length) {
     throw unprocessable(`Die Rechnung ${refNumber} ist in nesev – bitte das Storno mit ihr verknüpfen`);
   }
+  if (storno && !linked && input.externalInvoicePaid == null) {
+    throw unprocessable(`Bitte angeben, ob die Rechnung ${refNumber || "zum Storno"} bezahlt war`);
+  }
   if (!linked && requiresClientUid(input.taxMode) && !input.client.uid.trim()) throw unprocessable("Reverse Charge erfordert die UID-Nummer des Kunden");
   if (!linked && input.clientId != null && !getClient(db, input.clientId)) throw unprocessable("Kunde nicht gefunden");
   if (input.dueDate && input.dueDate < input.issueDate) throw unprocessable("Fälligkeit liegt vor dem Rechnungsdatum");
@@ -711,6 +714,8 @@ export async function commitImport(db: DbOrTx, id: number, input: ImportCommit, 
           finalizedAt: now(),
           pdfPath,
           source: "import",
+          // standalone storno: whether the cancelled invoice (outside nesev) was paid decides its EAR/Ist effect
+          externalInvoicePaid: storno ? input.externalInvoicePaid : null,
         })
         .returning({ id: documents.id })
         .get();

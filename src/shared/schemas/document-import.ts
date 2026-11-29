@@ -39,6 +39,11 @@ export const importCommitSchema = z
     parentId: z.number().int().positive().nullable().default(null),
     /** a storno's cancelled invoice number as printed ("RE-8/2025"); kept in the title of a standalone credit note */
     referencedNumber: text(60).default(""),
+    /**
+     * standalone storno only: was the cancelled invoice (outside nesev) paid? true → the storno reduces EAR/Ist at its
+     * date; false → no EAR/Ist effect (Soll-UVA still corrected). Required for a standalone storno, null otherwise.
+     */
+    externalInvoicePaid: z.boolean().nullable().default(null),
     /** verbatim as on the PDF (user-editable); unique across all documents */
     number: text(60).min(1, "Rechnungsnummer ist erforderlich"),
     issueDate: isoDate(),
@@ -57,6 +62,10 @@ export const importCommitSchema = z
     confirmDifference: z.boolean().default(false),
   })
   .refine((v) => v.type === "invoice" || !v.paidAt, { message: "Ein Storno wird nicht bezahlt", path: ["paidAt"] })
+  .refine((v) => v.type !== "credit_note" || v.parentId != null || v.externalInvoicePaid != null, {
+    message: "Bitte angeben, ob die stornierte Rechnung bezahlt war",
+    path: ["externalInvoicePaid"],
+  })
   .refine((v) => !v.servicePeriodStart || !v.servicePeriodEnd || v.servicePeriodEnd >= v.servicePeriodStart, {
     message: "Leistungszeitraum: Ende liegt vor dem Beginn",
     path: ["servicePeriodEnd"],

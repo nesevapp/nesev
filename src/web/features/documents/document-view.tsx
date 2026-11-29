@@ -99,7 +99,9 @@ export function DocumentView({ doc }: { doc: Document }) {
       }
       description={<DocumentRelations doc={doc} />}
     >
-      {doc.source === "import" && <ImportedDocumentNote documentId={doc.id} number={doc.number} />}
+      {doc.source === "import" && (
+        <ImportedDocumentNote documentId={doc.id} number={doc.number} externalInvoicePaid={doc.externalInvoicePaid} title={doc.title} />
+      )}
       <section className="grid gap-x-10 gap-y-6 border-b pb-8 md:grid-cols-2">
         <div className="text-sm">
           <div className="mb-1 text-xs text-muted-foreground">Kunde</div>

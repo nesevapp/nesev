@@ -20,7 +20,18 @@ import { apiErrorMessage, documentImportInfoQuery, useUndoDocumentImport } from 
  * Note on an imported invoice's view: where it came from, that its PDF is the original (never re-rendered, no
  * e-invoice), and „Import rückgängig machen“ while nothing references it.
  */
-export function ImportedDocumentNote({ documentId, number }: { documentId: number; number: string | null }) {
+export function ImportedDocumentNote({
+  documentId,
+  number,
+  externalInvoicePaid = null,
+  title = "",
+}: {
+  documentId: number;
+  number: string | null;
+  /** standalone storno of an invoice outside nesev: was it paid? */
+  externalInvoicePaid?: boolean | null;
+  title?: string;
+}) {
   const navigate = useNavigate();
   const { data: info } = useQuery(documentImportInfoQuery(documentId));
   const undo = useUndoDocumentImport();
@@ -43,6 +54,16 @@ export function ImportedDocumentNote({ documentId, number }: { documentId: numbe
       <span className="min-w-0 flex-1">
         Aus einem früheren Programm importiert{info?.fileName ? <> („{info.fileName}“)</> : null}. Das PDF ist das Original und wird
         nie neu erzeugt; E-Rechnungen gibt es dafür nur aus dem ursprünglichen Programm.
+        {externalInvoicePaid != null && (
+          <span className="mt-1 block text-foreground">
+            Ursprüngliche Rechnung {/Rechnung\s+(\S+)/.exec(title)?.[1] ?? "(nicht in nesev)"}: {externalInvoicePaid ? "bezahlt" : "nicht bezahlt"}
+            <span className="text-muted-foreground">
+              {" "}
+              – {externalInvoicePaid ? "das Storno mindert EAR und Ist-UVA" : "keine Wirkung auf EAR und Ist-UVA, nur die Soll-UVA wird berichtigt"}. Ändern:
+              Import rückgängig machen und neu importieren.
+            </span>
+          </span>
+        )}
       </span>
       <Button
         variant="ghost"

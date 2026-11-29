@@ -60,6 +60,8 @@ function defaultsFrom(d: DocumentImportDetail): Values {
     type: storno ? "credit_note" : "invoice",
     parentId: parent?.id ?? null,
     referencedNumber: storno ? (f.referencedNumber?.value ?? "") : "",
+    // standalone storno: the user says whether the cancelled invoice was paid (no default)
+    externalInvoicePaid: null,
     number: f.number?.value ?? "",
     issueDate,
     dueDate: f.dueDate?.value ?? null,
@@ -143,6 +145,7 @@ function Review({ d }: { d: DocumentImportDetail }) {
   const refNumber = useWatch({ control, name: "referencedNumber" }) || null;
   /** the cancelled invoice isn't in nesev (e.g. last year's from the old tool): a standalone credit note */
   const standalone = isStorno && !parent;
+  const externalPaid = useWatch({ control, name: "externalInvoicePaid" });
   const creditLeft = parent ? parent.grossCents - parent.creditedCents : null;
   const [clientMode, setClientMode] = useState<"existing" | "new">(form.getValues("clientId") ? "existing" : "new");
   const [itemsKey, setItemsKey] = useState(0);
@@ -172,6 +175,7 @@ function Review({ d }: { d: DocumentImportDetail }) {
       return;
     }
     form.setValue("referencedNumber", t.number);
+    form.setValue("externalInvoicePaid", null);
     form.setValue("taxMode", t.taxMode);
     if (!form.getValues("client.name")) form.setValue("client.name", t.clientName);
   };
@@ -442,6 +446,36 @@ function Review({ d }: { d: DocumentImportDetail }) {
                           unten. Ist die Rechnung doch in nesev, oben auswählen (oder sie zuerst importieren).
                         </p>
                         <TextInput control={control} name="referencedNumber" label="Stornierte Rechnung (Nr. laut PDF)" s={f.referencedNumber} className="tabular" />
+                        <FormField
+                          control={control}
+                          name="externalInvoicePaid"
+                          render={() => (
+                            <FormItem>
+                              <FormLabel>War die Rechnung {refNumber ?? ""} bezahlt?</FormLabel>
+                              <div className="flex flex-wrap gap-2">
+                                {([true, false] as const).map((v) => (
+                                  <Button
+                                    key={String(v)}
+                                    type="button"
+                                    size="sm"
+                                    variant={externalPaid === v ? "default" : "outline"}
+                                    onClick={() => form.setValue("externalInvoicePaid", v, { shouldDirty: true, shouldValidate: true })}
+                                  >
+                                    {v ? `Rechnung ${refNumber ?? ""} war bezahlt` : `… war nicht bezahlt (storniert vor Zahlung)`}
+                                  </Button>
+                                ))}
+                              </div>
+                              <p className="text-xs text-muted-foreground">
+                                {externalPaid === true
+                                  ? "Die Zahlung war Einnahme: das Storno mindert EAR und Ist-UVA zu seinem Datum."
+                                  : externalPaid === false
+                                    ? "Nie Einnahme: keine Wirkung auf EAR und Ist-UVA; die Soll-UVA wird im Zeitraum des Stornos berichtigt."
+                                    : "Bestimmt, ob das Storno die EAR (Einnahmen) mindert – bitte wählen."}
+                              </p>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
                       </div>
                     )}
                     {parent && (
@@ -673,7 +707,7 @@ function Review({ d }: { d: DocumentImportDetail }) {
                 <div className="sticky bottom-0 flex flex-wrap items-center gap-3 border-t bg-background py-4">
                   <Button
                     type="submit"
-                    disabled={commit.isPending || (grossDiff && !confirmDifference) || overCredit}
+                    disabled={commit.isPending || (grossDiff && !confirmDifference) || overCredit || (standalone && externalPaid == null)}
                   >
                     {commit.isPending ? <Loader2 className="animate-spin" /> : <Check />}
                     {isStorno ? "Als Storno importieren" : "Importieren"}

@@ -13,6 +13,7 @@ import { parsePeriod } from "../../shared/tax-report";
 import { computeEar, computeUva } from "./tax";
 import { getDashboard } from "./dashboard";
 import { eInvoiceStatus } from "./einvoice";
+import { setTaxStatus } from "./tax-status";
 import type { LlamaEndpoint } from "../lib/llama/server";
 import { createClient } from "./clients";
 import {
@@ -806,6 +807,7 @@ describe("storno of an invoice that isn't in nesev", () => {
       type: "credit_note",
       parentId: null,
       referencedNumber: "RE-8/2025",
+      externalInvoicePaid: true,
       number: "RE-10/2026",
       issueDate: "2026-01-05",
       dueDate: null,
@@ -834,7 +836,7 @@ describe("storno of an invoice that isn't in nesev", () => {
     await importedInvoice(db, "RE-8/2025", { issueDate: "2025-12-01", dueDate: null, servicePeriodStart: null, servicePeriodEnd: null });
     const item = await staged(db, "old");
     await expect(
-      commitImport(db, item.id, stornoInput(null, { referencedNumber: "RE-8/2025", number: "RE-10/2026", issueDate: "2026-01-05" }), { dataDir }),
+      commitImport(db, item.id, stornoInput(null, { referencedNumber: "RE-8/2025", externalInvoicePaid: true, number: "RE-10/2026", issueDate: "2026-01-05" }), { dataDir }),
     ).rejects.toMatchObject({ status: 422, message: expect.stringContaining("bitte das Storno mit ihr verknüpfen") });
   });
 });
@@ -878,4 +880,59 @@ test("a quantity read as 1 is fixed from the PDF line, together with the refund 
     [1000, -119_800],
   ]);
   expect(out.result.fields.items!.note).toBe("Menge in Position 2 aus der Zeilensumme; Position 4 aus Abzugszeile übernommen");
+});
+
+describe("standalone storno: was the cancelled invoice paid?", () => {
+  const standalone = (paid: boolean | null) =>
+    commitInput({
+      type: "credit_note",
+      parentId: null,
+      referencedNumber: "RE-8/2025",
+      externalInvoicePaid: paid,
+      number: "RE-10/2026",
+      issueDate: "2026-01-05",
+      dueDate: null,
+      servicePeriodStart: null,
+      servicePeriodEnd: null,
+      items: [{ title: "Beratung", quantity: 4000, unit: "Std.", unitPriceCents: 10_000, taxRateBp: 2000 }],
+    });
+  const q1 = () => parsePeriod("2026-Q1")!;
+  const vat = (db: ReturnType<typeof setupDb>) => computeUva(db, q1()).lines.find((l) => l.kz === "090")?.amountCents ?? 0;
+
+  test("required: no default, the import is blocked until chosen", async () => {
+    expect(() => importCommitSchema.parse(standalone(null))).toThrow(/bezahlt war/);
+    const db = setupDb();
+    const item = await staged(db, "old");
+    await expect(commitImport(db, item.id, { ...standalone(true), externalInvoicePaid: null }, { dataDir })).rejects.toMatchObject({ status: 422 });
+  });
+
+  test("never paid: EAR and Ist-UVA unchanged, Soll-UVA corrected; stored on the credit note", async () => {
+    const db = setupDb();
+    const item = await staged(db, "old");
+    const res = await commitImport(db, item.id, standalone(false), { dataDir });
+    expect(getDocument(db, res.documentId).externalInvoicePaid).toBe(false);
+    expect(computeEar(db, 2026).incomeCents).toBe(0);
+    expect(vat(db)).toBe(-8_000); // Soll (default): corrected in the storno's period
+    setTaxStatus(db, { vatBasis: "cash" });
+    expect(vat(db)).toBe(0); // Ist: no effect
+    expect(computeEar(db, 2026).incomeCents).toBe(0);
+  });
+
+  test("paid: the storno reduces EAR and Ist-UVA at its date (as before)", async () => {
+    const db = setupDb();
+    const item = await staged(db, "old");
+    await commitImport(db, item.id, standalone(true), { dataDir });
+    expect(computeEar(db, 2026).incomeCents).toBe(-40_000);
+    setTaxStatus(db, { vatBasis: "cash" });
+    expect(vat(db)).toBe(-8_000);
+  });
+
+  test("linked stornos and invoices keep null", async () => {
+    const db = setupDb();
+    const inv = await importedInvoice(db);
+    const item = await staged(db, "storno", await analyze(STORNO_MODEL, STORNO_TEXT));
+    const cn = await commitImport(db, item.id, stornoInput(inv.documentId, { externalInvoicePaid: false }), { dataDir });
+    expect(getDocument(db, cn.documentId).externalInvoicePaid).toBeNull();
+    expect(getDocument(db, inv.documentId).externalInvoicePaid).toBeNull();
+  });
 });
