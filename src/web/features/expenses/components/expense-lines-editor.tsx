@@ -6,10 +6,10 @@ import {
   expenseTaxCents,
   FULL_BUSINESS_SHARE_BP,
   getExpenseCategory,
+  isCapitalized,
   isSelfAssessed,
   MIN_BUSINESS_SHARE_FOR_VAT_BP,
   netFromGross,
-  NO_PRIVATE_SHARE_CATEGORY,
   splitExpenseLine,
   type VatTreatment,
 } from "@shared/expenses";
@@ -161,7 +161,6 @@ export function ExpenseLinesEditor({
           const cat = getExpenseCategory(l.category ?? DEFAULT_EXPENSE_CATEGORY);
           const expected = expenseTaxCents(l.netCents, rateOf(l));
           const taxOverridden = !noVat && l.taxCents !== expected;
-          const isAsset = l.category === NO_PRIVATE_SHARE_CATEGORY;
           const share = lineShare(l);
           return (
             <li key={field.id} className={cn(GRID, "group items-start border-b py-2")}>
@@ -175,8 +174,8 @@ export function ExpenseLinesEditor({
                   value={l.category ?? DEFAULT_EXPENSE_CATEGORY}
                   onChange={(key) => {
                     const next = getExpenseCategory(key);
-                    // Anlagegüter: no Privatanteil; otherwise the supplier's usual share for the category, if known
-                    const share = key === NO_PRIVATE_SHARE_CATEGORY ? FULL_BUSINESS_SHARE_BP : suggestShare?.(key);
+                    // the supplier's usual share for the category, if known
+                    const share = suggestShare?.(key);
                     set(i, {
                       category: key as ExpenseLineInput["category"],
                       ...(next ? { deductibleBp: next.defaultDeductibleBp } : {}),
@@ -249,9 +248,8 @@ export function ExpenseLinesEditor({
                 onChange={(v) => set(i, { businessShareBp: Math.max(0, Math.min(FULL_BUSINESS_SHARE_BP, v)) })}
                 codec={CODECS.percent}
                 min={0}
-                disabled={isAsset}
                 tabIndex={-1}
-                title={isAsset ? "Anlagegüter: kein Privatanteil in nesev (mit der Steuerberatung klären)" : "Betrieblicher Anteil in %"}
+                title={isCapitalized(l.category) ? "Betrieblicher Anteil des Anlageguts: nur dieser Teil der AfA ist Betriebsausgabe" : "Betrieblicher Anteil in %"}
                 aria-label={`Position ${i + 1}: betrieblicher Anteil %`}
                 className={cn(share < FULL_BUSINESS_SHARE_BP && "border-info-border")}
               />
@@ -297,6 +295,21 @@ function PrivateShareNote({
 }) {
   const split = splitExpenseLine(line, treatment, smallBusiness);
   const noVatShare = treatment !== "none" && !smallBusiness && line.taxCents !== 0 && line.businessShareBp < MIN_BUSINESS_SHARE_FOR_VAT_BP && split.deductibleCents !== 0;
+  if (isCapitalized(line.category)) {
+    // capitalized in full; the share applies to the AfA (carried into the asset), the VAT of the private part is private
+    return (
+      <p className="col-span-full text-xs text-muted-foreground tabular">
+        {formatBp(line.businessShareBp)} betrieblich: Anschaffungskosten {formatCents(split.capitalizedCents)} (AfA zu{" "}
+        {formatBp(line.businessShareBp)} Betriebsausgabe)
+        {treatment !== "none" && !smallBusiness && (
+          <>
+            {" "}
+            · Vorsteuer {formatCents(split.deductibleCents)} · USt. privat {formatCents(split.privateCents)}
+          </>
+        )}
+      </p>
+    );
+  }
   return (
     <p className="col-span-full text-xs text-muted-foreground tabular">
       {formatBp(FULL_BUSINESS_SHARE_BP - line.businessShareBp)} privat: {formatCents(split.privateCents)} · Betriebsausgabe{" "}

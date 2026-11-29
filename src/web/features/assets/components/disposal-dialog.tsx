@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { afaForYear, bookValueAtYearEnd, formatAssetNumber } from "@shared/assets";
+import { afaForYear, afaShare, bookValueAtYearEnd, formatAssetNumber } from "@shared/assets";
 import { todayIso } from "@shared/dates";
-import { formatCents } from "@shared/money";
+import { formatBp, formatCents } from "@shared/money";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -42,7 +42,10 @@ export function DisposalDialog({ asset, open, onOpenChange }: { asset: Asset; op
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Anlage ausscheiden</DialogTitle>
-          <DialogDescription>Verkauf oder Entsorgung: der Restbuchwert wird im Jahr des Ausscheidens abgeschrieben.</DialogDescription>
+          <DialogDescription>
+            Verkauf oder Entsorgung: der Restbuchwert wird im Jahr des Ausscheidens abgeschrieben
+            {asset.businessShareBp < 10000 ? ` (Betriebsausgabe: ${formatBp(asset.businessShareBp)} davon)` : ""}.
+          </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4">
           <div className="grid gap-2">
@@ -60,6 +63,12 @@ export function DisposalDialog({ asset, open, onOpenChange }: { asset: Asset; op
               <Row label={`Buchwert 1.1.${year}`} value={formatCents(preview.start)} />
               <Row label={`AfA ${year}`} value={formatCents(preview.afaCents)} />
               <Row label="Restbuchwert-Abgang" value={formatCents(preview.disposalCents)} />
+              {asset.businessShareBp < 10000 && (
+                <Row
+                  label={`Betriebsausgabe ${year} (AfA + Abgang, ${formatBp(asset.businessShareBp)})`}
+                  value={formatCents(afaShare(preview, asset.businessShareBp).businessCents)}
+                />
+              )}
             </div>
           )}
         </div>

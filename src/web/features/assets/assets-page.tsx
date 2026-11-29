@@ -4,7 +4,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight, Download, Plus } from "lucide-react";
 import { formatAssetNumber } from "@shared/assets";
 import { formatDate } from "@shared/dates";
-import { formatCents } from "@shared/money";
+import { formatBp, formatCents } from "@shared/money";
 import { ColumnChart, ColumnLegend, type ColumnSeries } from "@/components/charts/column-chart";
 import { Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
@@ -107,8 +107,23 @@ export function AssetsPage({ year, setYear }: { year?: number; setYear: (year: n
                 <TableCell className="py-2 text-right tabular">{formatCents(r.costCents)}</TableCell>
                 <TableCell className="py-2 text-right tabular">{r.usefulLifeYears} J.</TableCell>
                 <TableCell className="py-2 text-right tabular">{formatCents(r.startCents)}</TableCell>
-                <TableCell className="py-2 text-right tabular" title={r.disposalCents ? `davon Restbuchwert-Abgang ${formatCents(r.disposalCents)}` : undefined}>
+                <TableCell
+                  className="py-2 text-right tabular"
+                  title={
+                    [
+                      r.disposalCents ? `davon Restbuchwert-Abgang ${formatCents(r.disposalCents)}` : "",
+                      r.businessShareBp < 10000 ? `${formatBp(r.businessShareBp)} betrieblich: ${formatCents(r.businessAfaCents)}, privat ${formatCents(r.privateAfaCents)}` : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || undefined
+                  }
+                >
                   {formatCents(r.afaCents + r.disposalCents)}
+                  {r.businessShareBp < 10000 && (
+                    <div className="text-xs text-muted-foreground">
+                      {formatBp(r.businessShareBp)} betr.: {formatCents(r.businessAfaCents)}
+                    </div>
+                  )}
                 </TableCell>
                 <TableCell className="py-2 text-right tabular">{formatCents(r.endCents)}</TableCell>
               </TableRow>
@@ -133,6 +148,12 @@ export function AssetsPage({ year, setYear }: { year?: number; setYear: (year: n
 
       <div className="mt-3 space-y-1 text-xs text-muted-foreground">
         {t.disposalCents > 0 && <p>AfA {data.year} enthält {formatCents(t.disposalCents)} Restbuchwert ausgeschiedener Anlagen.</p>}
+        {t.privateAfaCents > 0 && (
+          <p>
+            Privatanteile: von der AfA {data.year} ({formatCents(t.afaCents + t.disposalCents)}) sind {formatCents(t.businessAfaCents)} Betriebsausgabe,{" "}
+            {formatCents(t.privateAfaCents)} privat.
+          </p>
+        )}
         {t.proceedsCents > 0 && <p>Erlöse aus Anlagenverkauf {data.year}: {formatCents(t.proceedsCents)} — als Einnahme erfassen.</p>}
         {data.hiddenCount > 0 && (
           <p>
@@ -143,7 +164,7 @@ export function AssetsPage({ year, setYear }: { year?: number; setYear: (year: n
 
       <p className="mt-12 border-t pt-4 text-xs text-muted-foreground">
         Lineare AfA nach § 7 EStG mit Halbjahresregel, als Hilfe für die Einnahmen-Ausgaben-Rechnung — keine Steuerberatung. Nutzungsdauer,
-        Anschaffungskosten und Sonderfälle (PKW-Angemessenheitsgrenze, Privatanteile, Investitionsfreibetrag, degressive AfA) mit der
+        Anschaffungskosten und Sonderfälle (PKW-Angemessenheitsgrenze, Investitionsfreibetrag, degressive AfA) mit der
         Steuerberatung klären.
       </p>
 

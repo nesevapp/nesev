@@ -227,11 +227,24 @@ function PrivateShareRows({ data }: { data: EarReport }) {
               <span className="flex items-center gap-1">
                 <ChevronRight className={cn("size-3.5 transition-transform", open === c.key && "rotate-90")} />
                 {c.label}
-                <span className="text-xs">({c.sources.length})</span>
+                <span className="text-xs">({c.assets?.length ?? c.sources.length})</span>
               </span>
             </TableCell>
             <TableCell className="py-1 text-right text-muted-foreground tabular">{formatCents(c.amountCents)}</TableCell>
           </TableRow>
+          {open === c.key &&
+            c.assets?.map((a) => (
+              <TableRow key={`a-${a.id}`} className="hover:bg-transparent">
+                <TableCell className="bg-muted/20 py-1 pl-10 text-xs">
+                  <Link to="/assets/$id" params={{ id: a.id }} className="font-medium tabular hover:underline">
+                    {a.number}
+                  </Link>{" "}
+                  {a.name}
+                  {a.note && <span className="text-muted-foreground"> · {a.note}</span>}
+                </TableCell>
+                <TableCell className="bg-muted/20 py-1 text-right text-xs tabular">{formatCents(a.amountCents)}</TableCell>
+              </TableRow>
+            ))}
           {open === c.key &&
             c.sources.map((x) => (
               <TableRow key={`${x.id}-${x.date}`} className="hover:bg-transparent">

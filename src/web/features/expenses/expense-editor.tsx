@@ -204,12 +204,12 @@ export function ExpenseEditor({
   );
   const businessShares = useSupplierShares(supplierName ?? "");
   // Lines without a business share yet (new lines, lines from the receipt analysis) get the supplier's usual share
-  // for their category (a suggestion; anlagen stays 100 %).
+  // for their category (a suggestion).
   useEffect(() => {
     if (!businessShares) return;
     form.getValues("lines").forEach((l, i) => {
       const share = businessShares[l.category ?? ""];
-      if (l.businessShareBp === undefined && share !== undefined && l.category !== "anlagen") {
+      if (l.businessShareBp === undefined && share !== undefined) {
         form.setValue(`lines.${i}.businessShareBp`, share, { shouldDirty: true });
       }
     });
@@ -809,6 +809,7 @@ function ExpenseTotals({ lines, treatment, smallBusiness }: { lines: ExpenseForm
     taxCents: treatment === "none" ? 0 : l.taxCents,
     deductibleBp: l.deductibleBp ?? 10000,
     businessShareBp: lineShare(l),
+    category: l.category,
   }));
   const totals = calcExpenseTotals(normalized, treatment);
   const byRate = new Map<number, number>();
@@ -840,7 +841,8 @@ function ExpenseTotals({ lines, treatment, smallBusiness }: { lines: ExpenseForm
       {split.privateCents !== 0 && (
         <>
           <Row label="davon privat (keine Betriebsausgabe)" value={formatCents(split.privateCents)} muted />
-          <Row label="Betriebsausgabe" value={formatCents(split.costCents)} muted />
+          {split.costCents !== 0 && <Row label="Betriebsausgabe" value={formatCents(split.costCents)} muted />}
+          {split.capitalizedCents !== 0 && <Row label="Anschaffungskosten (Anlagen, AfA)" value={formatCents(split.capitalizedCents)} muted />}
         </>
       )}
     </div>
