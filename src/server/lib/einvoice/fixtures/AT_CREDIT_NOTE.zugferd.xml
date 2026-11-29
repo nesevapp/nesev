@@ -12,7 +12,7 @@
       <udt:DateTimeString format="102">20260410</udt:DateTimeString>
     </ram:IssueDateTime>
     <ram:IncludedNote>
-      <ram:Content>Gutschrift zu Rechnung RE-2026-0001</ram:Content>
+      <ram:Content>Storno zu Rechnung RE-2026-0001</ram:Content>
     </ram:IncludedNote>
   </rsm:ExchangedDocument>
   <rsm:SupplyChainTradeTransaction>

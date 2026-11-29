@@ -78,6 +78,21 @@ describe("Nummernkreise", () => {
     expect(updateNumbering(db, { year: 2025, types: { expense: { pattern: "ER-{N}/{JJ}", next: 1 } } }).types[4]).toMatchObject({ preview: "ER-1/25" });
   });
 
+  test("any document in the series counts: an imported credit note RE-8/2026 in the invoice series", () => {
+    const { db, addInvoice } = setup();
+    for (let i = 1; i <= 7; i++) addInvoice(`RE-${i}/2026`);
+    const client = db.select().from(clients).get()!;
+    db.insert(documents)
+      .values({ type: "credit_note", status: "final", number: "RE-8/2026", clientId: client.id, issueDate: "2026-04-01", taxMode: "AT_DOMESTIC", source: "import" })
+      .run();
+    updateNumbering(db, { year: 2026, types: { invoice: { pattern: "RE-{N}/{JJJJ}" } } });
+    expect(entry(db, "invoice")).toMatchObject({ minNext: 9, highest: "RE-8/2026", next: 9, preview: "RE-9/2026" });
+    expect422(() => updateNumbering(db, { year: 2026, types: { invoice: { pattern: "RE-{N}/{JJJJ}", next: 8 } } }), "mindestens 9 sein – RE-8/2026 ist bereits vergeben");
+    // the credit note series itself (GS-…) is not affected by an RE- number
+    expect(entry(db, "credit_note")).toMatchObject({ minNext: 1, highest: null });
+    expect(nextNumber(db, "invoice", 2026).number).toBe("RE-9/2026");
+  });
+
   test("two types with the same pattern are refused", () => {
     const { db } = setup();
     expect422(() => updateNumbering(db, { year: 2026, types: { offer: { pattern: "RE-{JJJJ}-{NNNN}" } } }), "Angebote und Rechnungen haben dasselbe Format");

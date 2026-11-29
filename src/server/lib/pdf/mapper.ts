@@ -1,5 +1,5 @@
 import { COUNTRY_NAMES } from "../../../shared/countries";
-import { DOCUMENT_TYPE_LABELS, type DocumentType } from "../../../shared/documents";
+import type { DocumentType } from "../../../shared/documents";
 import { formatBp, formatCents, formatQuantity } from "../../../shared/money";
 import type { PdfInput } from "../../../shared/pdf/variables";
 import { type TaxMode, type TaxNoteSettings, taxNoteFor } from "../../../shared/tax";
@@ -81,10 +81,20 @@ export function formatIban(iban: string): string {
 const lines = (...parts: (string | null | undefined | false)[]) => parts.filter((p): p is string => typeof p === "string" && p.trim() !== "").join("\n");
 const zipCity = (zip: string, city: string) => [zip, city].filter(Boolean).join(" ");
 
+/**
+ * What the customer reads on the PDF. Credit notes are titled "Stornorechnung": in Austria a "Gutschrift" (UStG
+ * § 11 Abs. 8) is a self-billed invoice issued by the customer, not a correction. In the app they stay
+ * "Gutschriften" (DOCUMENT_TYPE_LABELS). Frozen PDFs keep the wording they were rendered with.
+ */
+export const PDF_TYPE_LABELS: Record<DocumentType, string> = {
+  offer: "Angebot",
+  invoice: "Rechnung",
+  credit_note: "Stornorechnung",
+};
 const NUMBER_LABELS: Record<DocumentType, string> = {
   offer: "Angebotsnr.",
   invoice: "Rechnungsnr.",
-  credit_note: "Gutschriftsnr.",
+  credit_note: "Storno-Nr.",
 };
 const DATE_LABELS: Record<DocumentType, string> = {
   offer: "Angebotsdatum",
@@ -94,12 +104,12 @@ const DATE_LABELS: Record<DocumentType, string> = {
 const GROSS_LABELS: Record<DocumentType, string> = {
   offer: "Gesamtbetrag",
   invoice: "Gesamtbetrag",
-  credit_note: "Gutschriftsbetrag",
+  credit_note: "Stornobetrag",
 };
 const PARENT_LABELS: Record<DocumentType, string> = {
   offer: "Bezug",
   invoice: "Zu Angebot",
-  credit_note: "Zu Rechnung",
+  credit_note: "Storno zu Rechnung",
 };
 
 function servicePeriod(doc: PdfDocumentFields): { label: string; value: string } | null {
@@ -115,7 +125,7 @@ function servicePeriod(doc: PdfDocumentFields): { label: string; value: string }
 /** Builds the flat pdfme input record (see PDF_VARIABLES) for a document. */
 export function mapDocumentToPdfInput(src: PdfMapperInput): PdfInput {
   const { document: doc, client, seller } = src;
-  const typeLabel = DOCUMENT_TYPE_LABELS[doc.type];
+  const typeLabel = PDF_TYPE_LABELS[doc.type];
   const isDraft = !doc.number;
   const number = doc.number ?? "Entwurf";
   const taxMode: TaxMode = doc.taxMode;

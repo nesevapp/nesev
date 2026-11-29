@@ -92,7 +92,7 @@ export function DocumentView({ doc }: { doc: Document }) {
     <Page
       title={
         <span className="flex items-center gap-3">
-          {config.singular} <span className="tabular">{doc.number}</span>
+          {config.title} <span className="tabular">{doc.number}</span>
           <StatusBadge status={doc.status} overdue={doc.overdue} />
           {doc.source === "import" && <ImportedBadge />}
         </span>
@@ -125,7 +125,7 @@ export function DocumentView({ doc }: { doc: Document }) {
           )}
         </div>
         <dl className="grid grid-cols-[max-content_1fr] content-start gap-x-6 gap-y-1.5 text-sm">
-          <Meta label={`${config.singular}sdatum`} value={formatDate(doc.issueDate)} />
+          <Meta label={config.dateLabel} value={formatDate(doc.issueDate)} />
           {doc.type === "invoice" && (
             <Meta label="Fällig am" value={formatDate(doc.dueDate)} className={doc.overdue ? "text-danger" : undefined} />
           )}
@@ -237,7 +237,7 @@ export function DocumentView({ doc }: { doc: Document }) {
             {doc.type === "invoice" && (
               <DropdownMenuItem onSelect={() => derive.run(doc, "credit-note")}>
                 <ReceiptText />
-                Gutschrift erstellen
+                Storno / Gutschrift erstellen
               </DropdownMenuItem>
             )}
             <DropdownMenuItem onSelect={() => derive.run(doc, "duplicate")}>

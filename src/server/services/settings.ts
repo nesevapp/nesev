@@ -110,14 +110,19 @@ export interface NumberingOverview {
   types: NumberingEntry[];
 }
 
-/** All numbers of a type (offers, invoices and credit notes separately), finalized or imported. */
+/**
+ * Numbers that can collide with a type's numbers: reminders and expenses have their own tables; offers, invoices and
+ * credit notes share one (unique) number column, so every document counts, whatever its type. An earlier tool may
+ * have numbered cancellations in the invoice series (imported credit note "RE-8/2026"), and "RE-8/2026" can't be
+ * issued again.
+ */
 function existingNumbers(db: DbOrTx, type: NumberedType): string[] {
   const rows =
     type === "reminder"
       ? db.select({ n: reminders.number }).from(reminders).where(isNotNull(reminders.number)).all()
       : type === "expense"
         ? db.select({ n: expenses.number }).from(expenses).where(isNotNull(expenses.number)).all()
-        : db.select({ n: documents.number }).from(documents).where(eq(documents.type, type)).all();
+        : db.select({ n: documents.number }).from(documents).where(isNotNull(documents.number)).all();
   return rows.map((r) => r.n).filter((n): n is string => !!n);
 }
 
