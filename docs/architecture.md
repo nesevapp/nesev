@@ -495,10 +495,11 @@ documentation for software vendors.
 - **Matching:** the invoice number in the payment text, exact amount, IBAN learned per client or supplier, name
   similarity.
   - Numbers are compared with each open invoice's real number in any format and spelling (configured patterns and
-    imported numbers: RE-16/2026 ↔ „RE 16 2026“, „Rechnung 16/2026“, „RE162026“). An invoice word (Rechnung, Nr.,
-    RE …) in place of the prefix counts as a full hit; without a prefix it's a weak signal, only with ≥ 6 digits and
-    not like month/year. A number behind another prefix (MA, AN, …) doesn't count; reminder numbers only with their
-    own prefix.
+    imported numbers: RE-16/2026 ↔ „RE 16 2026“, „Rechnung 16/2026“, „RE162026“). An invoice word (Rechnung,
+    Rechnungs-Nr., RE, RG, INV) in place of the prefix counts as a full hit; a generic „Nr.“ only after such a word,
+    so „Kunden-Nr. 123“ never names an imported invoice „123“. Without a prefix it's a weak signal: year first
+    („2026-1“, „2026/12“) always, otherwise only ≥ 6 digits that don't read as month/year („12/2026“). A number
+    behind another prefix (MA, AN, …) doesn't count; reminder numbers only with their own prefix.
   - Auto-apply per account: off, safe (default) or aggressive, and only when exactly one candidate qualifies.
     Everything else is a one-click suggestion.
   - Split and partial payments are supported. A covered invoice becomes paid with the booking date; unmatching
@@ -535,7 +536,9 @@ documentation for software vendors.
     the pair list short.
   - Numbers in any spelling: `RE-2026-0012`, `RE-2026-12`, `2026-0012`, `re12`, `12` (any year), plus the configured
     formats (`RE-16/2026`, `16/2026`, `RE 16 2026`, `RE-16`, two-digit years); any number typed exactly (also imported
-    shapes like `2026-015`) is an exact hit. A prefix (RE/AN/GS/MA/ER/K/A/AV) limits the number match to that type. Documents also match the live and the snapshot
+    shapes like `2026-015`) is an exact hit. A prefix (RE/AN/GS/MA/ER/K/A/AV) limits the number match to that type;
+    letters count as a prefix only when they are such a prefix or the lead of a configured format, so „Mai 2026“ or
+    „kfz 2026“ are words. A number/amount query without a hit as a whole is also tried word by word (all words). Documents also match the live and the snapshot
     client name; reminders their invoice number.
   - Amounts (`1.234,56`, `1234.56`, `500 €`) match gross/net (documents, expenses), the payment (Fixkosten) or the
     cost (assets).
