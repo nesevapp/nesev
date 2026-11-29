@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useIsFetching, useSuspenseQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate, useSearch } from "@tanstack/react-router";
 import { UnsavedChangesGuard } from "@/components/unsaved-changes-guard";
 import { ImageUp, Trash2 } from "lucide-react";
@@ -92,7 +92,11 @@ export function SettingsPage() {
     },
   );
 
-  // old section links (/settings#assistent, #mahnwesen, #prognose, …): open the section's tab, then scroll to it
+  // section links (/settings#nummernkreise, old ones like #assistent, #prognose, …): open the section's tab, then
+  // scroll to it once – after the sections' own queries have loaded (they change the height above the target), or
+  // after 1.5 s at the latest
+  const fetching = useIsFetching();
+  const scrolledTo = useRef<string | null>(null);
   useEffect(() => {
     const target = hash ? HASH_TABS[hash] : undefined;
     if (!target) return;
@@ -100,8 +104,19 @@ export function SettingsPage() {
       void navigate({ search: (prev) => ({ ...prev, tab: target === "unternehmen" ? undefined : target }), hash, replace: true });
       return;
     }
-    requestAnimationFrame(() => document.getElementById(hash)?.scrollIntoView({ block: "start" }));
-  }, [hash, tab, navigate]);
+    if (scrolledTo.current === hash) return;
+    const scroll = () => {
+      if (scrolledTo.current === hash) return;
+      scrolledTo.current = hash;
+      requestAnimationFrame(() => document.getElementById(hash)?.scrollIntoView({ block: "start" }));
+    };
+    if (!fetching) {
+      scroll();
+      return;
+    }
+    const timer = setTimeout(scroll, 1500);
+    return () => clearTimeout(timer);
+  }, [hash, tab, navigate, fetching]);
 
   const saveBar = (
     <SaveBar
