@@ -39,10 +39,10 @@ export interface StartedServer {
 
 /**
  * Claims the data dir (throws InstanceConflictError if another live nesev owns it), loads the app or the setup and
- * listens on `port` (0 = a free port chosen by the OS). Sets process.env.PORT to the real port. Under bun --hot every
+ * listens on `port` (0 = a free port chosen by the OS; a list = the first one that isn't taken). Sets process.env.PORT to the real port. Under bun --hot every
  * reload calls this again in the same process: Bun.serve then swaps the handler on the same port.
  */
-export async function startServer(port = Number(process.env.PORT ?? DEFAULT_PORT)): Promise<StartedServer> {
+export async function startServer(port: number | number[] = Number(process.env.PORT ?? DEFAULT_PORT)): Promise<StartedServer> {
   installInstanceCleanup();
   const shell = currentShell();
   const resolved = resolveDataDir();
@@ -69,14 +69,24 @@ export async function startServer(port = Number(process.env.PORT ?? DEFAULT_PORT
     }).fetch;
   }
 
-  const server = Bun.serve({
-    port,
-    hostname,
-    // Bun's default (128 MB) would cut off "Backup einspielen" uploads with receipt photos; the routes set their own limits
-    maxRequestBodySize: 4 * 1024 ** 3,
-    fetch: (req: Request, s: Server<undefined>) => handler(req, s),
-  });
-  const realPort = server.port ?? port;
+  const ports = Array.isArray(port) ? port : [port];
+  let server: Server<undefined> | null = null;
+  for (const [i, p] of ports.entries()) {
+    try {
+      server = Bun.serve({
+        port: p,
+        hostname,
+        // Bun's default (128 MB) would cut off "Backup einspielen" uploads with receipt photos; the routes set their own limits
+        maxRequestBodySize: 4 * 1024 ** 3,
+        fetch: (req: Request, s: Server<undefined>) => handler(req, s),
+      });
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EADDRINUSE" || i === ports.length - 1) throw err;
+      console.log(`nesev: port ${p} is taken, trying ${ports[i + 1] || "a free port"}`);
+    }
+  }
+  const realPort = server!.port ?? ports[0]!;
   listening = { url: `http://${selfHost}:${realPort}`, port: realPort };
   process.env.PORT = String(realPort);
   if (resolved) publishInstance(resolved.dir, { shell, ...listening });

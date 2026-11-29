@@ -98,9 +98,23 @@ function emit(tag: "NESEV_READY" | "NESEV_ERROR", data: object) {
   process.stdout.write(`${tag} ${JSON.stringify(data)}\n`);
 }
 
+/** `nesev desktop`'s port: stable from launch to launch (the web view's storage is per origin incl. port). */
+export const DESKTOP_PORT = 3997;
+
+/** A remembered desktop port from the config file, if usable. */
+export function rememberedDesktopPort(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1024 && value <= 65535 ? value : null;
+}
+
+/** Ports to try in order: the remembered fallback (else the default), then a free one chosen by the OS. */
+export function desktopPorts(remembered: number | null): number[] {
+  return [remembered ?? DESKTOP_PORT, 0];
+}
+
 /**
- * `nesev desktop` (internal, not in the help): the server as the desktop app's sidecar. Listens on 127.0.0.1 on a free
- * port (or --port N), otherwise like `nesev start`. Talks to the app through stdout lines:
+ * `nesev desktop` (internal, not in the help): the server as the desktop app's sidecar. Listens on 127.0.0.1 on
+ * DESKTOP_PORT (3997); if that's taken on a free port, which is then remembered ("desktopPort" in the config file) and
+ * tried first next time. --port N forces a port (0 = a free one, nothing remembered). Otherwise like `nesev start`. Talks to the app through stdout lines:
  *   NESEV_READY {"url":"http://127.0.0.1:<port>","pid":<pid>,"attached":false,"setup":<bool>}   serving
  *   NESEV_READY {"url":"<url>","pid":<pid>,"attached":true,"setup":false}   another live nesev owns the data dir: use it (exit 0)
  *   NESEV_ERROR {"message":"<German message>"}   fatal startup error (exit 1)
@@ -109,11 +123,27 @@ function emit(tag: "NESEV_READY" | "NESEV_ERROR", data: object) {
  */
 async function desktop(args: string[]) {
   process.env.NESEV_SHELL = "desktop";
-  const port = args.includes("--port") ? parsePort(args) : 0;
+  const pi = args.indexOf("--port");
+  const explicit = pi >= 0 ? Number(args[pi + 1]) : null;
+  if (explicit !== null && (!Number.isInteger(explicit) || explicit < 0 || explicit > 65535)) {
+    emit("NESEV_ERROR", { message: `Ungültiger Port: ${args[pi + 1]}` });
+    process.exit(1);
+  }
+  const port = explicit ?? 0;
   process.env.PORT = String(port);
   try {
+    const { readConfig, writeConfig } = await import("../server/lib/data-location");
+    const remembered = rememberedDesktopPort(readConfig().desktopPort);
     const { startServer } = await import("../server/index");
-    const started = await startServer(port);
+    const started = await startServer(explicit !== null ? explicit : desktopPorts(remembered));
+    // a fallback port is kept for the next launches (only then the config file is written)
+    if (explicit === null && started.port !== (remembered ?? DESKTOP_PORT)) {
+      try {
+        writeConfig({ desktopPort: started.port });
+      } catch (err) {
+        console.log(`nesev: could not remember the desktop port: ${(err as Error).message}`);
+      }
+    }
     emit("NESEV_READY", { url: started.url, pid: process.pid, attached: false, setup: started.setup });
     exitOnStdinEof();
   } catch (err) {

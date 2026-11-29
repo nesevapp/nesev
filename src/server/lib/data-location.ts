@@ -49,6 +49,11 @@ interface NesevConfig {
   dataDir?: string;
   /** daily check for a newer release (services/update-check.ts); missing = on */
   updateCheck?: boolean;
+  /**
+   * `nesev desktop`: the port it fell back to when the default was taken. The app's web view keeps its storage (theme,
+   * remembered filters) per origin incl. port, so the port must stay the same from launch to launch.
+   */
+  desktopPort?: number;
 }
 
 export function readConfig(file = configFile()): NesevConfig {

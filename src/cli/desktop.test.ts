@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DESKTOP_PORT, desktopPorts, rememberedDesktopPort } from "./main";
 import { appBundleOf } from "./update";
 
 // `nesev desktop` and the data-dir lock with real server processes (from source), each on its own temp data/config dir,
@@ -73,7 +74,7 @@ describe("nesev desktop", () => {
   let url = "";
 
   test("port 0 → ready line with the real port; server.json written; the URL answers", async () => {
-    first = spawn(["desktop"], a);
+    first = spawn(["desktop", "--port", "0"], a);
     const { tag, data } = await first.line();
     expect(tag).toBe("NESEV_READY");
     expect(data).toMatchObject({ pid: first.p.pid, attached: false, setup: false });
@@ -89,7 +90,7 @@ describe("nesev desktop", () => {
   }, 40_000);
 
   test("a second desktop process for the same data dir attaches and exits 0", async () => {
-    const second = spawn(["desktop"], a);
+    const second = spawn(["desktop", "--port", "0"], a);
     const { tag, data } = await second.line();
     expect(tag).toBe("NESEV_READY");
     expect(data).toEqual({ url, pid: first.p.pid, attached: true, setup: false });
@@ -105,7 +106,7 @@ describe("nesev desktop", () => {
 
   test("a setup-mode server can't take a folder a live instance owns", async () => {
     const configDir = join(root, "setup", "cfg");
-    const setup = spawn(["desktop"], { configDir });
+    const setup = spawn(["desktop", "--port", "0"], { configDir });
     const { data } = await setup.line();
     expect(data).toMatchObject({ attached: false, setup: true, pid: setup.p.pid });
     const complete = (path: string) =>
@@ -132,7 +133,7 @@ describe("nesev desktop", () => {
   test("a stale server.json (crashed instance) is overwritten", async () => {
     const dead = Bun.spawnSync(["true"]).pid; // exited: its pid is free
     writeFileSync(join(a.dataDir, "server.json"), JSON.stringify({ pid: dead, url: url, port: 1, version: "0", shell: "desktop", startedAt: "" }));
-    const again = spawn(["desktop"], a);
+    const again = spawn(["desktop", "--port", "0"], a);
     const { data } = await again.line();
     expect(data).toMatchObject({ attached: false, pid: again.p.pid });
     expect(JSON.parse(readFileSync(join(a.dataDir, "server.json"), "utf8")).pid).toBe(again.p.pid);
@@ -155,6 +156,40 @@ describe("nesev desktop", () => {
       blocker.stop(true);
     }
   }, 40_000);
+});
+
+describe("stable desktop port (the web view's storage is per origin incl. port)", () => {
+  test("default 3997, else a remembered fallback, then a free port", () => {
+    expect(desktopPorts(null)).toEqual([DESKTOP_PORT, 0]);
+    expect(desktopPorts(41234)).toEqual([41234, 0]);
+    expect(rememberedDesktopPort(41234)).toBe(41234);
+    for (const bad of [0, 80, 70000, 1.5, "41234", null, undefined]) expect(rememberedDesktopPort(bad)).toBeNull();
+  });
+
+  test("a taken port falls back to a free one, which is remembered and used again next launch", async () => {
+    const dirs = freshDirs("port");
+    const blocker = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("other") });
+    const configFile = join(dirs.configDir, "config.json");
+    mkdirSync(dirs.configDir, { recursive: true });
+    writeFileSync(configFile, JSON.stringify({ desktopPort: blocker.port }));
+    let fallback = 0;
+    try {
+      const one = spawn(["desktop"], dirs);
+      const { data } = await one.line();
+      fallback = Number((data.url as string).split(":")[2]);
+      expect(fallback).not.toBe(blocker.port);
+      expect(JSON.parse(readFileSync(configFile, "utf8")).desktopPort).toBe(fallback);
+      one.p.stdin.end();
+      expect(await one.p.exited).toBe(0);
+    } finally {
+      blocker.stop(true);
+    }
+    const two = spawn(["desktop"], dirs);
+    expect((await two.line()).data.url).toBe(`http://127.0.0.1:${fallback}`);
+    two.p.stdin.end();
+    expect(await two.p.exited).toBe(0);
+    expect(JSON.parse(readFileSync(configFile, "utf8")).desktopPort).toBe(fallback);
+  }, 60_000);
 });
 
 describe("inside the desktop app", () => {
