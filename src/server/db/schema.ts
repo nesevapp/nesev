@@ -269,6 +269,12 @@ export const documents = sqliteTable(
     buyerReference: str("buyer_reference"),
     /** "nesev" = created and finalized here; "import" = imported from an earlier tool's PDF (number and PDF taken over, never re-rendered) */
     source: text("source").$type<"nesev" | "import">().notNull().default("nesev"),
+    /**
+     * Credit notes without parentId whose cancelled invoice is outside nesev (e.g. an imported storno of last year's
+     * invoice): was that invoice paid? true = it was income, the storno reduces EAR/Ist figures at its date; false =
+     * never paid, no EAR/Ist effect (Soll-UVA is still corrected). null = not applicable (current behaviour).
+     */
+    externalInvoicePaid: integer("external_invoice_paid", { mode: "boolean" }),
     ...timestamps,
   },
   (t) => [

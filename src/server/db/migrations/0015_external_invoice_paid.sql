@@ -1,0 +1,1 @@
+ALTER TABLE `documents` ADD `external_invoice_paid` integer;
