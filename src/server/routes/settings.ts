@@ -3,12 +3,14 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
+import { todayIso } from "../../shared/dates";
+import { numberingUpdateSchema } from "../../shared/numbering";
 import { settingsUpdateSchema } from "../../shared/schemas/settings";
 import { db } from "../db";
 import { sniffLogo, svgProblem } from "../lib/logo-file";
 import { ASSETS_DIR, DATA_DIR } from "../lib/paths";
 import { validate } from "../lib/validate";
-import { getSettings, settingsTaxStatusConflict, updateSettings } from "../services/settings";
+import { getSettings, numberingOverview, settingsTaxStatusConflict, updateNumbering, updateSettings } from "../services/settings";
 
 const MAX_LOGO_BYTES = 5 * 1024 * 1024;
 const TYPE_ERROR = "Nur PNG, JPG, SVG oder WebP erlaubt";
@@ -26,6 +28,13 @@ const app = new Hono()
     if (conflict) return c.json({ error: conflict }, 422);
     return c.json(updateSettings(db, data));
   })
+  /** Nummernkreise: pattern, next number and preview per numbered type for `year` (default: this year). */
+  .get("/numbering", validate("query", z.object({ year: z.coerce.number().int().min(2000).max(2099).optional() })), (c) => {
+    const { year } = c.req.valid("query");
+    return c.json(numberingOverview(db, year ?? Number(todayIso().slice(0, 4))));
+  })
+  /** Saves patterns and next numbers of `year`; 422 for duplicate patterns or a next number at or below an existing one. */
+  .put("/numbering", validate("json", numberingUpdateSchema), (c) => c.json(updateNumbering(db, c.req.valid("json"))))
   /** multipart/form-data, field "file". The file type comes from the content, not the client's MIME type; SVGs must pass svgProblem() (lib/logo-file.ts). */
   .post(
     "/logo",

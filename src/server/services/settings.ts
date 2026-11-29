@@ -1,9 +1,22 @@
-import { eq } from "drizzle-orm";
+import { eq, isNotNull } from "drizzle-orm";
+import { HTTPException } from "hono/http-exception";
+import type { NumberedType } from "../../shared/documents";
+import {
+  DEFAULT_NUMBER_PATTERNS,
+  duplicatePatternError,
+  type NumberFormats,
+  NUMBERED_TYPE_LABELS,
+  NUMBERED_TYPES,
+  type NumberingUpdate,
+  parseNumber,
+  patternsOf,
+} from "../../shared/numbering";
 import type { SettingsUpdate } from "../../shared/schemas/settings";
 import { DEFAULT_TAX_NOTES } from "../../shared/tax";
 import type { SellerSnapshot } from "../../shared/types";
 import type { DbOrTx } from "../db/client";
-import { type Settings, settings } from "../db/schema";
+import { documents, expenses, reminders, type Settings, settings } from "../db/schema";
+import { getNumberFormats, peekNext, setNextSequence } from "../lib/numbering";
 import { taxStatusAt } from "./tax-status";
 
 const SETTINGS_ID = 1;
@@ -72,4 +85,114 @@ export function sellerSnapshot(s: Settings): SellerSnapshot {
     bankName: s.bankName,
     logoPath: s.logoPath,
   };
+}
+
+// ── Nummernkreise (number formats, src/shared/numbering.ts) ─────────────────────────
+
+export interface NumberingEntry {
+  type: NumberedType;
+  label: string;
+  pattern: string;
+  defaultPattern: string;
+  year: number;
+  /** sequence number the next record of `year` gets (numbers already in use are skipped) */
+  next: number;
+  /** the number it gets, e.g. "RE-16/2026" */
+  preview: string;
+  /** lowest allowed `next`: one above the highest existing number of that year */
+  minNext: number;
+  /** the existing number with the highest sequence in `year` (any of the type's patterns), if any */
+  highest: string | null;
+}
+
+export interface NumberingOverview {
+  year: number;
+  types: NumberingEntry[];
+}
+
+/** All numbers of a type (offers, invoices and credit notes separately), finalized or imported. */
+function existingNumbers(db: DbOrTx, type: NumberedType): string[] {
+  const rows =
+    type === "reminder"
+      ? db.select({ n: reminders.number }).from(reminders).where(isNotNull(reminders.number)).all()
+      : type === "expense"
+        ? db.select({ n: expenses.number }).from(expenses).where(isNotNull(expenses.number)).all()
+        : db.select({ n: documents.number }).from(documents).where(eq(documents.type, type)).all();
+  return rows.map((r) => r.n).filter((n): n is string => !!n);
+}
+
+/** Highest existing sequence of (type, year), read with every given pattern. */
+function highestExisting(db: DbOrTx, type: NumberedType, year: number, patterns: string[]): { seq: number; number: string } | null {
+  let best: { seq: number; number: string } | null = null;
+  for (const number of existingNumbers(db, type)) {
+    for (const p of patterns) {
+      const parsed = parseNumber(p, number);
+      if (parsed?.year === year && (!best || parsed.seq > best.seq)) best = { seq: parsed.seq, number };
+    }
+  }
+  return best;
+}
+
+function numberingEntry(db: DbOrTx, formats: NumberFormats, type: NumberedType, year: number): NumberingEntry {
+  const pattern = formats[type];
+  const next = peekNext(db, type, year, pattern);
+  const highest = highestExisting(db, type, year, patternsOf(formats, type));
+  return {
+    type,
+    label: NUMBERED_TYPE_LABELS[type],
+    pattern,
+    defaultPattern: DEFAULT_NUMBER_PATTERNS[type],
+    year,
+    next: next.seq,
+    preview: next.number,
+    minNext: (highest?.seq ?? 0) + 1,
+    highest: highest?.number ?? null,
+  };
+}
+
+export function numberingOverview(db: DbOrTx, year: number): NumberingOverview {
+  const formats = getNumberFormats(db);
+  return { year, types: NUMBERED_TYPES.map((t) => numberingEntry(db, formats, t, year)) };
+}
+
+const unprocessable = (message: string) => new HTTPException(422, { message });
+
+/**
+ * Saves patterns and next numbers (PUT /api/settings/numbering). Raising the next number is always allowed (the
+ * gap is intended when continuing another tool's series); lowering it only down to one above the highest existing
+ * number of that year, read with the new, the old and the default pattern.
+ */
+export function updateNumbering(db: DbOrTx, input: NumberingUpdate): NumberingOverview {
+  return db.transaction((tx) => {
+    getSettings(tx);
+    const before = getNumberFormats(tx);
+    const formats: NumberFormats = { ...before };
+    for (const type of NUMBERED_TYPES) {
+      const entry = input.types[type];
+      if (entry) formats[type] = entry.pattern;
+    }
+    const duplicate = duplicatePatternError(formats);
+    if (duplicate) throw unprocessable(duplicate);
+
+    for (const type of NUMBERED_TYPES) {
+      const next = input.types[type]?.next;
+      if (next === undefined) continue;
+      const patterns = [...new Set([formats[type], before[type], DEFAULT_NUMBER_PATTERNS[type]])];
+      const highest = highestExisting(tx, type, input.year, patterns);
+      if (highest && next <= highest.seq) {
+        throw unprocessable(
+          `${NUMBERED_TYPE_LABELS[type]} ${input.year}: die nächste Nummer muss mindestens ${highest.seq + 1} sein – ${highest.number} ist bereits vergeben.`,
+        );
+      }
+      setNextSequence(tx, type, input.year, next);
+    }
+
+    // only patterns that differ from the default are stored
+    const stored = Object.fromEntries(NUMBERED_TYPES.filter((t) => formats[t] !== DEFAULT_NUMBER_PATTERNS[t]).map((t) => [t, formats[t]]));
+    tx.update(settings)
+      .set({ numberFormats: Object.keys(stored).length ? stored : null })
+      .where(eq(settings.id, SETTINGS_ID))
+      .run();
+    return numberingOverview(tx, input.year);
+  });
 }
