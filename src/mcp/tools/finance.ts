@@ -379,11 +379,22 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
       description:
         "Asset register (Anlagenverzeichnis) for one year (default current year): per asset the cost, book value at 1.1., " +
         "straight-line AfA (depreciation) of the year, write-off on disposal, accumulated AfA and book value at 31.12., " +
-        "plus totals. AfA follows the Austrian half-year rule. A helper, not tax advice.",
+        "plus totals. AfA follows the Austrian half-year rule and runs on the full cost; with a private share " +
+        "(businessPercent < 100) only businessAfa (AfA + write-off × share) is a Betriebsausgabe, privateAfa is private. " +
+        "A helper, not tax advice.",
       input: z.object({ year: z.number().int().min(1900).max(2999).optional() }),
       output: z.object({
         year: z.number().int(),
-        totals: z.object({ cost: Money, bookValueStart: Money, afa: Money, disposalWriteOff: Money, bookValueEnd: Money, disposalProceeds: Money }),
+        totals: z.object({
+          cost: Money,
+          bookValueStart: Money,
+          afa: Money,
+          disposalWriteOff: Money,
+          bookValueEnd: Money,
+          disposalProceeds: Money,
+          businessAfa: Money.describe("Betriebsausgabe (EAR KZ 9130): business part of AfA + write-off"),
+          privateAfa: Money.describe("Privatanteil of AfA + write-off"),
+        }),
         assets: z.array(
           z.object({
             id: z.number().int(),
@@ -398,6 +409,9 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
             disposalWriteOff: Money,
             accumulatedAfa: Money,
             bookValueEnd: Money,
+            businessPercent: z.number().describe("betrieblicher Anteil in %"),
+            businessAfa: Money.describe("business part of AfA + write-off (Betriebsausgabe)"),
+            privateAfa: Money.describe("Privatanteil of AfA + write-off"),
             disposalDate: z.string().nullable(),
             disposedThisYear: z.boolean(),
             expense: z.object({ id: z.number().int(), number: z.string().nullable(), supplier: z.string(), link: z.string() }).nullable(),
@@ -425,6 +439,9 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
         disposalWriteOff: money(a.disposalCents),
         accumulatedAfa: money(a.accumulatedCents),
         bookValueEnd: money(a.endCents),
+        businessPercent: a.businessShareBp / 100,
+        businessAfa: money(a.businessAfaCents),
+        privateAfa: money(a.privateAfaCents),
         disposalDate: a.disposalDate,
         disposedThisYear: a.disposedThisYear,
         expense: a.expense && { id: a.expense.id, number: a.expense.number, supplier: a.expense.supplierName, link: ctx.webUrl(`/expenses/${a.expense.id}`) },
@@ -432,7 +449,8 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
       }));
       const text = [
         `Anlagenverzeichnis ${r.year}: ${assets.length} Anlagen, AfA ${eur(t.afaCents)}, Buchwert 1.1. ${eur(t.startCents)} → 31.12. ${eur(t.endCents)}` +
-          (t.disposalCents ? `, Restbuchwert-Abgang ${eur(t.disposalCents)}` : ""),
+          (t.disposalCents ? `, Restbuchwert-Abgang ${eur(t.disposalCents)}` : "") +
+          (t.privateAfaCents ? ` (davon Betriebsausgabe ${eur(t.businessAfaCents)}, privat ${eur(t.privateAfaCents)})` : ""),
         bullets(
           assets.map((a) =>
             join(
@@ -441,6 +459,7 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
               `${a.usefulLifeYears} J.`,
               `AK ${a.cost.formatted}`,
               `AfA ${a.afa.formatted}`,
+              a.businessPercent !== 100 && `${a.businessPercent} % betrieblich: ${a.businessAfa.formatted}, privat ${a.privateAfa.formatted}`,
               `Buchwert 31.12. ${a.bookValueEnd.formatted}`,
               a.disposalDate && `ausgeschieden ${deDate(a.disposalDate)}`,
             ),
@@ -463,6 +482,8 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
             disposalWriteOff: money(t.disposalCents),
             bookValueEnd: money(t.endCents),
             disposalProceeds: money(t.proceedsCents),
+            businessAfa: money(t.businessAfaCents),
+            privateAfa: money(t.privateAfaCents),
           },
           assets,
           notInRegisterCount: r.hiddenCount,

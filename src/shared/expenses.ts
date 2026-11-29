@@ -8,13 +8,17 @@
 // - line.businessShareBp: betrieblicher Anteil of a mixed-use cost (10000 = fully betrieblich; Privatanteil =
 //   10000 − it), e.g. Internet 50 % privat. Only the business share is a Betriebsausgabe; the private part is a
 //   Privatentnahme, and its VAT is not deductible (§ 12 Abs 2 UStG; under 10 % business use no Vorsteuer at all –
-//   nesev only hints at that). Lines of category `anlagen` must stay at 10000 (the server rejects less).
+//   nesev only hints at that).
 //   Every figure goes through the helpers below. With s = businessShareBp, d = deductibleBp (both / 10000) and
 //   full = net + tax (net for treatment "none"; for self-assessed treatments tax = the self-assessed tax):
 //     Vorsteuer  = round(tax × d × s)                        deductibleTaxCents (0 for Kleinunternehmer / "none")
 //     privat     = round(full × (1 − s))                     expensePrivateCents
 //     Ausgabe    = full − Vorsteuer − privat ≈ s × (full − tax × d)   expenseCostCents
 //   so Ausgabe + Vorsteuer + privat = full exactly. Self-assessed tax is still owed in full (UVA KZ 057/066/072).
+//   Capitalized lines (category `anlagen`): Vorsteuer likewise round(tax × d × s), deducted at once; the asset is
+//   capitalized at its full Anschaffungskosten (net + tax × (1 − d), acquisitionCostCents) and only the AfA is split
+//   by the asset's share (src/shared/assets.ts). Their Privatanteil is the private part of the VAT,
+//   round(tax × d) − Vorsteuer (expensePrivateCents).
 // - Cached expense totals are always calcExpenseTotals(lines, vatTreatment) (written by the server on every change):
 //     netCents   = Σ line.netCents
 //     taxCents   = Σ line.taxCents  (for reverse_charge / ig_acquisition: the self-assessed tax)
@@ -164,8 +168,10 @@ export function expenseTaxCents(netCents: number, rateBp: number): number {
 /** 100 % betrieblich (no Privatanteil). */
 export const FULL_BUSINESS_SHARE_BP = BP_SCALE;
 
-/** Category whose lines can't have a Privatanteil (capitalized via the asset register). */
-export const NO_PRIVATE_SHARE_CATEGORY = "anlagen";
+/** Lines of this category are capitalized (asset register, AfA), never expensed. */
+export const CAPITALIZED_CATEGORY = "anlagen";
+
+export const isCapitalized = (category: string | undefined) => category === CAPITALIZED_CATEGORY;
 
 /** Hint threshold: under 10 % business use there is no Vorsteuerabzug at all (§ 12 Abs 2 Z 1 UStG). */
 export const MIN_BUSINESS_SHARE_FOR_VAT_BP = 1000;
@@ -189,12 +195,36 @@ export function expenseFullCents(line: { netCents: number; taxCents: number }, t
   return treatment === "none" ? line.netCents : line.netCents + line.taxCents;
 }
 
-/** Privatanteil of a line (no Betriebsausgabe, no Vorsteuer): full × (1 − businessShareBp), rounded. */
-export function expensePrivateCents(
-  line: { netCents: number; taxCents: number; businessShareBp: number },
+/**
+ * Anschaffungskosten of a line regardless of its business share: net + non-deductible VAT (tax × (1 − d));
+ * Kleinunternehmer: gross. The AfA basis of a capitalized line (fixed_assets.costCents) and the cost the GWG limit
+ * is checked against.
+ */
+export function acquisitionCostCents(
+  line: { netCents: number; taxCents: number; deductibleBp: number },
   treatment: VatTreatment,
+  smallBusiness: boolean,
+): number {
+  if (treatment === "none") return line.netCents;
+  return line.netCents + line.taxCents - (smallBusiness ? 0 : deductibleTaxCents({ ...line, businessShareBp: BP_SCALE }));
+}
+
+/**
+ * Privatanteil of a line (Privatentnahme: no Betriebsausgabe, no Vorsteuer):
+ * - expensed lines: full × (1 − businessShareBp), rounded;
+ * - capitalized lines (anlagen): only the private part of the deductible VAT, round(tax × d) − round(tax × d × s);
+ *   the asset itself is capitalized in full and only its AfA is split (src/shared/assets.ts). Kleinunternehmer: 0.
+ */
+export function expensePrivateCents(
+  line: { netCents: number; taxCents: number; deductibleBp: number; businessShareBp: number; category?: string },
+  treatment: VatTreatment,
+  smallBusiness = false,
 ): number {
   if (line.businessShareBp >= BP_SCALE) return 0;
+  if (isCapitalized(line.category)) {
+    if (treatment === "none" || smallBusiness) return 0;
+    return deductibleTaxCents({ ...line, businessShareBp: BP_SCALE }) - deductibleTaxCents(line);
+  }
   return roundHalfAwayFromZero((expenseFullCents(line, treatment) * (BP_SCALE - line.businessShareBp)) / BP_SCALE);
 }
 
@@ -202,6 +232,7 @@ export function expensePrivateCents(
  * Expense cost (Betriebsausgabe) of a line, or of a pro-rata slice of one, on the EAR basis, shared by the EAR
  * (services/tax.ts), the dashboard and the editor: full − Vorsteuer − Privatanteil, i.e. the business share of net
  * plus non-deductible VAT (e.g. KFZ). For a Kleinunternehmer (no Vorsteuer) all VAT of the business share is cost.
+ * For a capitalized line this is its Anschaffungskosten (acquisitionCostCents), which never count as expense.
  */
 export function expenseCostCents(
   line: { netCents: number; taxCents: number; deductibleCents: number; privateCents: number },
@@ -213,49 +244,47 @@ export function expenseCostCents(
 }
 
 export interface ExpenseLineSplit {
-  /** Betriebsausgabe */
+  /** Betriebsausgabe (expensed lines) */
   costCents: number;
+  /** Anschaffungskosten of capitalized (anlagen) lines: AfA basis, without the share */
+  capitalizedCents: number;
   /** abziehbare Vorsteuer (0 for Kleinunternehmer / "none") */
   deductibleCents: number;
   /** Privatanteil (Privatentnahme) */
   privateCents: number;
 }
 
-/** A line split into Betriebsausgabe + Vorsteuer + Privatanteil (sums to expenseFullCents exactly). */
+/** A line split into Betriebsausgabe or Anschaffungskosten + Vorsteuer + Privatanteil (sums to expenseFullCents). */
 export function splitExpenseLine(
-  line: { netCents: number; taxCents: number; deductibleBp: number; businessShareBp: number },
+  line: { netCents: number; taxCents: number; deductibleBp: number; businessShareBp: number; category?: string },
   treatment: VatTreatment,
   smallBusiness: boolean,
 ): ExpenseLineSplit {
   const taxCents = treatment === "none" ? 0 : line.taxCents;
   const l = { ...line, taxCents };
   const deductibleCents = treatment === "none" || smallBusiness ? 0 : deductibleTaxCents(l);
-  const privateCents = expensePrivateCents(l, treatment);
-  return { costCents: expenseCostCents({ ...l, deductibleCents, privateCents }, treatment, smallBusiness), deductibleCents, privateCents };
+  const privateCents = expensePrivateCents(l, treatment, smallBusiness);
+  const cost = expenseCostCents({ ...l, deductibleCents, privateCents }, treatment, smallBusiness);
+  return isCapitalized(line.category)
+    ? { costCents: 0, capitalizedCents: cost, deductibleCents, privateCents }
+    : { costCents: cost, capitalizedCents: 0, deductibleCents, privateCents };
 }
 
 /** Sum of splitExpenseLine over lines. */
 export function splitExpenseLines(
-  lines: readonly { netCents: number; taxCents: number; deductibleBp: number; businessShareBp: number }[],
+  lines: readonly { netCents: number; taxCents: number; deductibleBp: number; businessShareBp: number; category?: string }[],
   treatment: VatTreatment,
   smallBusiness: boolean,
 ): ExpenseLineSplit {
-  const out: ExpenseLineSplit = { costCents: 0, deductibleCents: 0, privateCents: 0 };
+  const out: ExpenseLineSplit = { costCents: 0, capitalizedCents: 0, deductibleCents: 0, privateCents: 0 };
   for (const l of lines) {
     const s = splitExpenseLine(l, treatment, smallBusiness);
     out.costCents += s.costCents;
+    out.capitalizedCents += s.capitalizedCents;
     out.deductibleCents += s.deductibleCents;
     out.privateCents += s.privateCents;
   }
   return out;
-}
-
-/** German 422 message when a line can't carry its Privatanteil, else null. */
-export function privateShareProblem(line: { category: string; businessShareBp: number }): string | null {
-  if (line.category === NO_PRIVATE_SHARE_CATEGORY && line.businessShareBp < BP_SCALE) {
-    return "Anlagegüter können keinen Privatanteil haben – bitte 100 % betrieblich erfassen (Privatanteile bei Anlagen mit der Steuerberatung klären).";
-  }
-  return null;
 }
 
 /** Back-calculate net and tax from a gross amount ("Brutto-Eingabe"): gross 1200 @ 20 % → { net 1000, tax 200 }. */

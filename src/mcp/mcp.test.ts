@@ -946,7 +946,7 @@ describe("Belege-Eingang", () => {
 });
 
 describe("Privatanteil", () => {
-  test("create_expense with businessPercent: Vorsteuer, Betriebsausgabe and Privatanteil; update keeps the share; anlagen refused", async () => {
+  test("create_expense with businessPercent: Vorsteuer, Betriebsausgabe and Privatanteil; update keeps the share; assets carry it", async () => {
     // Internet 60 € gross (50 net + 10 USt), 50 % betrieblich
     const e = await callTool("create_expense", {
       supplierName: "Magenta Telekom",
@@ -964,12 +964,19 @@ describe("Privatanteil", () => {
     expect(u.isError).toBeFalsy();
     expect(u.data.lines[0]).toMatchObject({ businessPercent: 50, privateShare: { cents: 3600 } });
 
-    const asset = await callTool("create_expense", {
+    // Anlagegut with a Privatanteil: the share goes into the asset; AfA split into business and private
+    const laptop = await callTool("create_expense", {
       supplierName: "Computer Huber",
       issueDate: "2026-02-03",
-      lines: [{ category: "anlagen", net: 2000, taxRate: 20, businessPercent: 60 }],
+      lines: [{ category: "anlagen", net: 1500, taxRate: 20, businessPercent: 70 }],
     });
-    expect(asset.isError).toBe(true);
-    expect(asset.text).toContain("Anlagegüter können keinen Privatanteil haben");
+    expect(laptop.isError).toBeFalsy();
+    expect(laptop.data.lines[0]).toMatchObject({ businessPercent: 70, deductibleVat: { cents: 21000 }, privateShare: { cents: 9000 } });
+    const asset = await callTool("create_asset", { expenseId: laptop.data.id, usefulLifeYears: 3 });
+    expect(asset.isError).toBeFalsy();
+    expect(asset.data).toMatchObject({ cost: { cents: 150000 }, businessPercent: 70, annualAfa: { cents: 50000 }, annualBusinessAfa: { cents: 35000 } });
+    expect(asset.data.schedule[0]).toMatchObject({ year: 2026, afa: { cents: 50000 }, businessAfa: { cents: 35000 }, privateAfa: { cents: 15000 } });
+    const register = await callTool("list_assets", { year: 2026 });
+    expect(register.data.assets.find((a: Data) => a.id === asset.data.id)).toMatchObject({ businessPercent: 70, businessAfa: { cents: 35000 }, privateAfa: { cents: 15000 } });
   });
 });

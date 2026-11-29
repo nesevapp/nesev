@@ -243,6 +243,22 @@ describe("BMD bookings", () => {
     ]);
   });
 
+  test("Anlagegut with Privatanteil: capitalized in full, Vorsteuer × share, private VAT moved to the Privatkonto", () => {
+    const { db, expense } = setup();
+    // laptop 1.500 + 300 USt, 70 %: Vorsteuer 210, asset account 1.500, USt privat 90
+    expense("domestic", [{ net: 150000, category: "anlagen", businessShareBp: 7000 }]);
+    expense("reverse_charge", [{ net: 100000, category: "anlagen", businessShareBp: 5000 }], { supplierCountry: "IE" });
+    const rows = bmdRows(db);
+    expect(rows.map((r) => [r.konto, r.gkonto, r.steuercode, r.betrag, r.steuer])).toEqual([
+      ["0620", "33000", "2", "1050,00", "210,00"],
+      ["0620", "33000", "", "540,00", ""],
+      ["9600", "0620", "", "90,00", ""],
+      ["0620", "33000", "79", "500,00", "-100,00"],
+      ["0620", "33000", "78", "500,00", "-100,00"],
+      ["9600", "0620", "", "100,00", ""],
+    ]);
+  });
+
   test("generic CSV lists the Privatanteil", () => {
     const { db, expense } = setup();
     expense("domestic", [{ net: 5000, category: "telefon_internet", businessShareBp: 5000 }]);

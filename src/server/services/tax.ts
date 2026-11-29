@@ -2,17 +2,19 @@ import { and, eq, inArray, isNotNull, ne } from "drizzle-orm";
 import { formatDate } from "../../shared/dates";
 import { DOCUMENT_TYPE_LABELS } from "../../shared/documents";
 import {
+  acquisitionCostCents,
   calcExpenseTotals,
   categoryLabel,
   deductibleTaxCents,
   EXPENSE_CATEGORIES,
   type ExpenseCategory,
   expenseCostCents,
+  expenseFullCents,
   expensePrivateCents,
   getExpenseCategory,
   type VatTreatment,
 } from "../../shared/expenses";
-import { BP_SCALE, formatCents, roundHalfAwayFromZero } from "../../shared/money";
+import { BP_SCALE, formatBp, formatCents, roundHalfAwayFromZero } from "../../shared/money";
 import type { TaxMode } from "../../shared/tax";
 import {
   ACQUISITION_RATE_KZ,
@@ -351,7 +353,16 @@ interface LoadedExpense {
   ref: ExpenseRef;
   paidAt: string | null;
   grossCents: number;
-  lines: { category: string; rateBp: number; netCents: number; taxCents: number; deductibleCents: number; privateCents: number }[];
+  lines: {
+    category: string;
+    rateBp: number;
+    netCents: number;
+    taxCents: number;
+    deductibleCents: number;
+    privateCents: number;
+    /** Anschaffungskosten regardless of the share (acquisitionCostCents), not Kleinunternehmer */
+    acquisitionCents: number;
+  }[];
   payments: Payment[];
 }
 
@@ -397,6 +408,7 @@ function loadExpenses(db: DbOrTx): LoadedExpense[] {
           taxCents,
           deductibleCents: treatment === "none" ? 0 : deductibleTaxCents(l),
           privateCents: expensePrivateCents({ ...l, taxCents }, treatment),
+          acquisitionCents: acquisitionCostCents({ ...l, taxCents }, treatment, false),
         };
       }),
       payments: paymentsBy.get(e.id) ?? [],
@@ -832,7 +844,10 @@ export interface EarPrivateRow {
   key: string;
   label: string;
   amountCents: number;
+  /** expenses behind an expense category's Privatanteil */
   sources: EarPrivateSource[];
+  /** key "afa": the assets behind the private part of the AfA */
+  assets?: EarAssetSource[];
 }
 
 export interface EarOpenItem {
@@ -955,26 +970,50 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
     g.amountCents += amount;
     g.categories.push({ key, label: categoryLabel(key), e1aKz: cat?.e1aKz ?? "9230", hint: cat?.hint ?? "", amountCents: amount });
   }
+  // Betriebsausgabe = business share of the AfA / write-off; the private part is listed under privateShares
+  const shareNote = (a: (typeof afa)[number], full: number, business: number) =>
+    a.businessShareBp < 10000 ? `${formatBp(a.businessShareBp)} betrieblich (gesamt ${formatCents(full)}, privat ${formatCents(full - business)})` : "";
   const afaRows: EarCategoryRow[] = [
     {
       key: "afa",
       label: "Abschreibungen (AfA) lt. Anlagenverzeichnis",
       e1aKz: "9130",
-      hint: "Lineare AfA der Anlagegüter, Halbjahresregel im Jahr der Inbetriebnahme",
-      amountCents: afa.reduce((t, a) => t + a.afaCents, 0),
-      assets: afa.filter((a) => a.afaCents).map((a) => ({ id: a.id, number: formatAssetNumber(a.number), name: a.name, amountCents: a.afaCents, note: "" })),
+      hint: "Lineare AfA der Anlagegüter, Halbjahresregel im Jahr der Inbetriebnahme; bei Privatanteil nur der betriebliche Teil",
+      amountCents: afa.reduce((t, a) => t + a.businessAfaCents, 0),
+      assets: afa
+        .filter((a) => a.afaCents)
+        .map((a) => ({ id: a.id, number: formatAssetNumber(a.number), name: a.name, amountCents: a.businessAfaCents, note: shareNote(a, a.afaCents, a.businessAfaCents) })),
     },
     {
       key: "afa_abgang",
       label: "Restbuchwert ausgeschiedener Anlagen",
       e1aKz: "9130",
-      hint: "Beim Verkauf / Ausscheiden abgeschriebener Restbuchwert",
-      amountCents: afa.reduce((t, a) => t + a.disposalCents, 0),
+      hint: "Beim Verkauf / Ausscheiden abgeschriebener Restbuchwert; bei Privatanteil nur der betriebliche Teil",
+      amountCents: afa.reduce((t, a) => t + a.businessDisposalCents, 0),
       assets: afa
         .filter((a) => a.disposalCents)
-        .map((a) => ({ id: a.id, number: formatAssetNumber(a.number), name: a.name, amountCents: a.disposalCents, note: a.disposalDate ? `ausgeschieden ${formatDate(a.disposalDate)}` : "" })),
+        .map((a) => ({
+          id: a.id,
+          number: formatAssetNumber(a.number),
+          name: a.name,
+          amountCents: a.businessDisposalCents,
+          note: [a.disposalDate ? `ausgeschieden ${formatDate(a.disposalDate)}` : "", shareNote(a, a.disposalCents, a.businessDisposalCents)].filter(Boolean).join(" · "),
+        })),
     },
   ].filter((r) => r.amountCents !== 0);
+  // private part of the AfA (info, like the expenses' Privatanteile)
+  const privateAfa = afa
+    .map((a) => ({ a, cents: a.afaCents + a.disposalCents - a.businessAfaCents - a.businessDisposalCents }))
+    .filter((x) => x.cents !== 0);
+  if (privateAfa.length) {
+    privateRows.push({
+      key: "afa",
+      label: "AfA-Privatanteil (Anlagen)",
+      amountCents: privateAfa.reduce((t, x) => t + x.cents, 0),
+      sources: [],
+      assets: privateAfa.map(({ a, cents }) => ({ id: a.id, number: formatAssetNumber(a.number), name: a.name, amountCents: cents, note: `${formatBp(a.businessShareBp)} betrieblich` })),
+    });
+  }
   if (afaRows.length) {
     let g = groups.find((x) => x.group === "Anlagen");
     if (!g) groups.push((g = { group: "Anlagen", amountCents: 0, categories: [] }));
@@ -991,8 +1030,8 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
     for (const l of e.lines) {
       if (l.category !== GWG_CATEGORY) continue;
       const ku = status.smallBusinessAt(e.ref.issueDate);
-      // Anschaffungskosten of the whole item (a Privatanteil doesn't lower them)
-      const cost = expenseCostCents({ ...l, privateCents: 0 }, e.ref.vatTreatment, ku);
+      // Anschaffungskosten of the whole item (a Privatanteil doesn't lower them); Kleinunternehmer: gross
+      const cost = ku ? expenseFullCents(l, e.ref.vatTreatment) : l.acquisitionCents;
       if (cost <= GWG_LIMIT_CENTS) continue;
       warnings.push(
         `${e.ref.number || e.ref.supplierName}: Geringwertiges Wirtschaftsgut mit ${formatCents(cost)} ${ku ? "brutto" : "netto"} über der GWG-Grenze von ${formatCents(GWG_LIMIT_CENTS)} — voll als Ausgabe enthalten; als Anlagegut (Kategorie „Anlagegüter“) erfassen und abschreiben, sofern es kein Sammelposten mehrerer Geräte ist.`,

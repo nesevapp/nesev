@@ -342,14 +342,15 @@ describe("Privatanteil (businessShareBp)", () => {
   const internet = { netCents: 5000, taxCents: 1000, deductibleBp: 10000, businessShareBp: 5000 };
 
   test("Internet 60 € at 50 % betrieblich: Vorsteuer 5 €, Betriebsausgabe 25 €, privat 30 €", () => {
-    expect(splitExpenseLine(internet, "domestic", false)).toEqual({ deductibleCents: 500, costCents: 2500, privateCents: 3000 });
-    expect(splitExpenseLine({ ...internet, businessShareBp: 10000 }, "domestic", false)).toEqual({ deductibleCents: 1000, costCents: 5000, privateCents: 0 });
-    expect(splitExpenseLine({ ...internet, businessShareBp: 0 }, "domestic", false)).toEqual({ deductibleCents: 0, costCents: 0, privateCents: 6000 });
+    expect(splitExpenseLine(internet, "domestic", false)).toEqual({ capitalizedCents: 0, deductibleCents: 500, costCents: 2500, privateCents: 3000 });
+    expect(splitExpenseLine({ ...internet, businessShareBp: 10000 }, "domestic", false)).toEqual({ capitalizedCents: 0, deductibleCents: 1000, costCents: 5000, privateCents: 0 });
+    expect(splitExpenseLine({ ...internet, businessShareBp: 0 }, "domestic", false)).toEqual({ capitalizedCents: 0, deductibleCents: 0, costCents: 0, privateCents: 6000 });
   });
 
   test("reverse charge: self-assessed tax deductible × share, Privatanteil includes its share of the owed tax", () => {
     // 100 € net + 20 € self-assessed, 50 %: Vorsteuer 10, cost 50, privat 60 (= 50 % of 120)
     expect(splitExpenseLine({ netCents: 10000, taxCents: 2000, deductibleBp: 10000, businessShareBp: 5000 }, "reverse_charge", false)).toEqual({
+      capitalizedCents: 0,
       deductibleCents: 1000,
       costCents: 5000,
       privateCents: 6000,
@@ -357,16 +358,16 @@ describe("Privatanteil (businessShareBp)", () => {
   });
 
   test("Kleinunternehmer: no Vorsteuer, business share of gross is cost", () => {
-    expect(splitExpenseLine(internet, "domestic", true)).toEqual({ deductibleCents: 0, costCents: 3000, privateCents: 3000 });
+    expect(splitExpenseLine(internet, "domestic", true)).toEqual({ capitalizedCents: 0, deductibleCents: 0, costCents: 3000, privateCents: 3000 });
   });
 
   test('treatment "none": no VAT at all', () => {
-    expect(splitExpenseLine({ ...internet, taxCents: 999 }, "none", false)).toEqual({ deductibleCents: 0, costCents: 2500, privateCents: 2500 });
+    expect(splitExpenseLine({ ...internet, taxCents: 999 }, "none", false)).toEqual({ capitalizedCents: 0, deductibleCents: 0, costCents: 2500, privateCents: 2500 });
   });
 
   test("deductible share and business share combine (KFZ-like 0 % VSt.)", () => {
-    expect(splitExpenseLine({ ...internet, deductibleBp: 0 }, "domestic", false)).toEqual({ deductibleCents: 0, costCents: 3000, privateCents: 3000 });
-    expect(splitExpenseLine({ ...internet, deductibleBp: 5000 }, "domestic", false)).toEqual({ deductibleCents: 250, costCents: 2750, privateCents: 3000 });
+    expect(splitExpenseLine({ ...internet, deductibleBp: 0 }, "domestic", false)).toEqual({ capitalizedCents: 0, deductibleCents: 0, costCents: 3000, privateCents: 3000 });
+    expect(splitExpenseLine({ ...internet, deductibleBp: 5000 }, "domestic", false)).toEqual({ capitalizedCents: 0, deductibleCents: 250, costCents: 2750, privateCents: 3000 });
   });
 
   test("rounding identity: Betriebsausgabe + Vorsteuer + Privatanteil = full amount, cost within 1 cent of s × (full − tax × d)", () => {
@@ -382,6 +383,9 @@ describe("Privatanteil (businessShareBp)", () => {
           const sp = splitExpenseLine(line, t, ku);
           const tax = t === "none" ? 0 : line.taxCents;
           expect(sp.costCents + sp.deductibleCents + sp.privateCents).toBe(expenseFullCents({ ...line, taxCents: tax }, t));
+          const asset = splitExpenseLine({ ...line, category: "anlagen" }, t, ku);
+          expect(asset.capitalizedCents + asset.deductibleCents + asset.privateCents).toBe(expenseFullCents({ ...line, taxCents: tax }, t));
+          expect(asset.costCents).toBe(0);
           const d = t === "none" || ku ? 0 : line.deductibleBp / 10000;
           const exact = (line.businessShareBp / 10000) * (line.netCents + tax - tax * d);
           expect(Math.abs(sp.costCents - exact)).toBeLessThanOrEqual(1.5);
@@ -401,12 +405,16 @@ describe("Privatanteil (businessShareBp)", () => {
     expect(createExpense(db, { supplierName: "X", lines: [withoutShare] }).lines[0]!.businessShareBp).toBe(10000);
   });
 
-  test("anlagen lines can't have a Privatanteil (422)", () => {
+  test("anlagen lines may have a Privatanteil: capitalized in full, Vorsteuer × share, the rest of the VAT private", () => {
     const db = createTestDb();
-    expect(statusOf(() => createExpense(db, { supplierName: "Huber", lines: [line({ category: "anlagen", businessShareBp: 6000 })] }))).toBe(422);
-    const e = createExpense(db, { supplierName: "Huber", lines: [line({ category: "anlagen" })] });
-    expect(statusOf(() => updateExpense(db, e.id, { lines: [line(), line({ category: "anlagen", businessShareBp: 9999 })] }))).toBe(422);
-    expect(() => createExpense(db, { supplierName: "Huber", lines: [line({ category: "anlagen", businessShareBp: 6000 })] })).toThrow(/Anlagegüter/);
+    const e = createExpense(db, { supplierName: "Huber", lines: [line({ category: "anlagen", netCents: 150000, taxCents: 30000, businessShareBp: 7000 })] });
+    expect(e.lines[0]!.businessShareBp).toBe(7000);
+    // laptop 1.500 + 300 USt, 70 %: Vorsteuer 210, AK 1.500 (AfA basis), USt privat 90
+    expect(splitExpenseLine(e.lines[0]!, "domestic", false)).toEqual({ costCents: 0, capitalizedCents: 150000, deductibleCents: 21000, privateCents: 9000 });
+    // Kleinunternehmer: no Vorsteuer, AK gross, nothing private on the line (the AfA is split)
+    expect(splitExpenseLine(e.lines[0]!, "domestic", true)).toEqual({ costCents: 0, capitalizedCents: 180000, deductibleCents: 0, privateCents: 0 });
+    // KFZ-like 0 % VSt.: AK gross, nothing private on the line
+    expect(splitExpenseLine({ ...e.lines[0]!, deductibleBp: 0 }, "domestic", false)).toEqual({ costCents: 0, capitalizedCents: 180000, deductibleCents: 0, privateCents: 0 });
   });
 
   test("supplier suggestions and shares per category: latest line of each category", () => {

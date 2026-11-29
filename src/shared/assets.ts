@@ -11,8 +11,11 @@
 //   and the remaining book value is written off in that year as well (disposalCents). Nothing after that.
 //   Disposal proceeds are revenue; the app only shows them, they are not added to any revenue figure.
 // - AfA is booked at year end: the book value at a date only drops for years that ended on or before it.
+// - Privatanteil (fixed_assets.businessShareBp, 10000 = 100 % betrieblich): the schedule (book values, half-year
+//   rule, remaining value) always runs on the full cost. Only the Betriebsausgabe is scaled: round(AfA × s) and, on
+//   disposal, round(remaining book value × s) (businessShareOf); the rest is private (Privatanteil, info only).
 
-import { roundHalfAwayFromZero } from "./money";
+import { BP_SCALE, roundHalfAwayFromZero } from "./money";
 
 /** GWG limit (net) since 2023: up to 1.000 € an asset can be expensed in full. */
 export const GWG_LIMIT_CENTS = 100000;
@@ -92,6 +95,25 @@ export function assetSchedule(a: AssetInput): AfaYear[] {
   return rows;
 }
 
+/** Business part of an AfA amount: round(cents × businessShareBp). */
+export function businessShareOf(cents: number, businessShareBp: number): number {
+  if (businessShareBp >= BP_SCALE) return cents;
+  return roundHalfAwayFromZero((cents * businessShareBp) / BP_SCALE);
+}
+
+export interface AfaShare {
+  /** Betriebsausgabe: round(AfA × s) + round(disposal write-off × s) */
+  businessCents: number;
+  /** Privatanteil of AfA + disposal write-off */
+  privateCents: number;
+}
+
+/** AfA of a year (regular + disposal write-off) split into the business and the private part. */
+export function afaShare(row: { afaCents: number; disposalCents: number }, businessShareBp: number): AfaShare {
+  const businessCents = businessShareOf(row.afaCents, businessShareBp) + businessShareOf(row.disposalCents, businessShareBp);
+  return { businessCents, privateCents: row.afaCents + row.disposalCents - businessCents };
+}
+
 /** AfA and disposal write-off of one year (zeros outside the schedule). */
 export function afaForYear(a: AssetInput, year: number): { afaCents: number; disposalCents: number } {
   const row = assetSchedule(a).find((r) => r.year === year);
@@ -131,17 +153,30 @@ export function halfYearAfa(a: AssetInput, year: number): [number, number] {
 /**
  * AfA of `year` per month (index 0 = January), consistent with halfYearAfa: each half-year's amount spread evenly
  * over its six months (cent remainder in June / December), so an asset put into service in H2 of its first year
- * starts in July; the disposal write-off goes into the month of disposal.
+ * starts in July; the disposal write-off goes into the month of disposal. With a business share below 100 % only
+ * the business part (Betriebsausgabe, see businessShareOf).
  */
-export function monthlyAfaOf(a: AssetInput, year: number): number[] {
+export function monthlyAfaOf(a: AssetInput, year: number, businessShareBp = BP_SCALE): number[] {
   const [h1, h2] = halfYearAfa({ ...a, disposalDate: null }, year);
   const half = (cents: number) => {
     const m = Math.trunc(cents / 6);
     return [m, m, m, m, m, cents - m * 5];
   };
-  const out = [...half(h1), ...half(h2)];
+  let out = [...half(h1), ...half(h2)];
+  // business share: cumulative rounding, so the months add up to round(AfA × s) exactly
+  if (businessShareBp < BP_SCALE) {
+    let cum = 0;
+    let prev = 0;
+    out = out.map((c) => {
+      cum += c;
+      const next = businessShareOf(cum, businessShareBp);
+      const m = next - prev;
+      prev = next;
+      return m;
+    });
+  }
   const { disposalCents } = afaForYear(a, year);
-  if (disposalCents && a.disposalDate) out[Number(a.disposalDate.slice(5, 7)) - 1]! += disposalCents;
+  if (disposalCents && a.disposalDate) out[Number(a.disposalDate.slice(5, 7)) - 1]! += businessShareOf(disposalCents, businessShareBp);
   return out;
 }
 

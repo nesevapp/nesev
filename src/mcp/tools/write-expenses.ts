@@ -101,7 +101,7 @@ export function registerExpenseWriteTools(server: McpServer, ctx: ToolContext) {
             .min(0)
             .max(100)
             .default(100)
-            .describe("betrieblicher Anteil in % for mixed-use costs (Privatanteil = 100 − it, e.g. 50 for Internet half private); not for category anlagen"),
+            .describe("betrieblicher Anteil in % for mixed-use costs (Privatanteil = 100 − it, e.g. 50 for Internet half private; for anlagen it is the share of the asset's AfA, carried into the asset)"),
         }),
       )
       .min(1)

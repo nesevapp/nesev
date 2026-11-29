@@ -10,7 +10,7 @@ import {
 } from "../../shared/accounting-export";
 import { formatDate } from "../../shared/dates";
 import { DOCUMENT_TYPE_LABELS } from "../../shared/documents";
-import { categoryLabel, deductibleTaxCents, type ExpenseCategoryKey, expensePrivateCents, getExpenseCategory, VAT_TREATMENT_SHORT_LABELS, type VatTreatment } from "../../shared/expenses";
+import { categoryLabel, deductibleTaxCents, type ExpenseCategoryKey, expensePrivateCents, getExpenseCategory, isCapitalized, VAT_TREATMENT_SHORT_LABELS, type VatTreatment } from "../../shared/expenses";
 import { BP_SCALE, roundHalfAwayFromZero } from "../../shared/money";
 import { formatClientNumber } from "../../shared/schemas/client";
 import { isEuCountry, TAX_MODE_LABELS, type TaxMode } from "../../shared/tax";
@@ -95,7 +95,7 @@ interface ExpenseRow {
     /** Vorsteuer (× deductibleBp × businessShareBp; 0 for Kleinunternehmer / "none") */
     deductibleCents: number;
     businessShareBp: number;
-    /** Privatanteil (gross, Privatentnahme): expensePrivateCents */
+    /** Privatanteil (Privatentnahme): expensePrivateCents (for anlagen lines: the private part of the VAT) */
     privateCents: number;
   }[];
   /** file name inside belege/, null without receipt */
@@ -184,7 +184,7 @@ function loadExpenses(db: DbOrTx, range: ExportRange, status: TaxStatusTimeline)
           // Kleinunternehmer (at the Belegdatum): no Vorsteuer at all
           deductibleCents: treatment === "none" || smallBusiness ? 0 : deductibleTaxCents({ ...l, taxCents }),
           businessShareBp: l.businessShareBp,
-          privateCents: expensePrivateCents({ ...l, taxCents }, treatment),
+          privateCents: expensePrivateCents({ ...l, taxCents }, treatment, smallBusiness),
         };
       }),
       fileName: e.attachmentPath ? `${safeFileName(number)}${extname(e.attachmentPath).toLowerCase() || ".pdf"}` : null,
@@ -372,7 +372,11 @@ export function expenseBookings(e: ExpenseRow, s: AccountingExportSettings): Bmd
     dokument: e.fileName ?? "",
   };
   const out: BmdBooking[] = [];
-  for (const l of e.lines) {
+  for (const raw of e.lines) {
+    // Anlagegüter: capitalized in full on the asset account (the AfA, split by the asset's share, is the
+    // accountant's); the private part of the VAT is moved from the asset account to the Privatkonto afterwards
+    const capitalized = isCapitalized(raw.category);
+    const l = capitalized ? { ...raw, privateCents: 0 } : raw;
     const konto = s.expenseAccounts[l.category as ExpenseCategoryKey] ?? s.expenseAccounts.sonstiges;
     const text = bmdText(e.supplierName, l.description || e.description || categoryLabel(l.category));
     const line = (betragCents: number, steuerCents: number, steuercode: string, prozent: number | null, account = konto, lineText = text) =>
@@ -419,6 +423,9 @@ export function expenseBookings(e: ExpenseRow, s: AccountingExportSettings): Bmd
         if (l.netCents - l.privateCents || !l.privateCents) line(l.netCents - l.privateCents, 0, "", null);
         if (l.privateCents) line(l.privateCents, 0, "", null, s.privateAccount, privateText);
         break;
+    }
+    if (capitalized && raw.privateCents) {
+      out.push({ ...base, konto: s.privateAccount, gkonto: konto, text: privateText, betragCents: raw.privateCents, steuerCents: 0, steuercode: "", prozent: null });
     }
   }
   return out;
@@ -706,6 +713,9 @@ Hinweise:
   - Anlagegüter werden auf das Anlagenkonto gebucht; die AfA ist nicht enthalten.
   - Privatanteile von Ausgaben (z.B. Internet 50 % privat) stehen brutto ohne Vorsteuer auf dem
     Privatkonto (Privatentnahme), bei Reverse Charge / ig. Erwerb mit der geschuldeten Steuer ohne VSt-Abzug.
+  - Anlagegüter mit Privatanteil: voll auf dem Anlagenkonto (Anschaffungskosten), der private Teil der
+    Vorsteuer wird vom Anlagenkonto auf das Privatkonto umgebucht; die AfA (nur der betriebliche Teil ist
+    Betriebsausgabe) bucht die Kanzlei.
   - Keine Steuerberatung: alle Werte vor der Übernahme prüfen.
 `;
 

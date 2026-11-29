@@ -517,4 +517,27 @@ describe("Privatanteil (businessShareBp)", () => {
     expect(ear.privateShares).toEqual({ amountCents: 0, categories: [] });
     expect(earCsv(ear)).not.toContain("Privatanteile");
   });
+
+  test("Anlagegut 70 % betrieblich: Vorsteuer × share in the UVA, AfA × share in KZ 9130, private AfA listed", () => {
+    const { db, expense } = setup();
+    const e = expense("domestic", [{ net: 150000, category: "anlagen", businessShareBp: 7000 }], { issueDate: "2026-03-01", paidAt: "2026-03-01" });
+    expect(v(db)["060"]!.amount).toBe(21000);
+    createAsset(db, { name: "Laptop", expenseId: e.id, acquisitionDate: "2026-03-01", inServiceDate: "2026-03-01", costCents: 150000, usefulLifeYears: 3, businessShareBp: 7000 });
+    const ear = computeEar(db, 2026);
+    expect(ear.expensesCents).toBe(35000);
+    expect(ear.e1a.find((x) => x.kz === "9130")!.amountCents).toBe(35000);
+    const afa = ear.groups.find((g) => g.group === "Anlagen")!.categories.find((c) => c.key === "afa")!;
+    expect(afa.assets).toMatchObject([{ id: 1, number: "AV-0001", name: "Laptop", amountCents: 35000 }]);
+    expect(afa.assets![0]!.note.replace(/\s/g, " ")).toBe("70 % betrieblich (gesamt € 500,00, privat € 150,00)");
+    expect(ear.privateShares).toMatchObject({ amountCents: 15000, categories: [{ key: "afa", label: "AfA-Privatanteil (Anlagen)", amountCents: 15000 }] });
+    expect(ear.monthly.reduce((s, m) => s + m.expensesCents, 0)).toBe(35000);
+  });
+
+  test("GWG limit is checked against the full cost, not the business share", () => {
+    const { db, expense } = setup();
+    expense("domestic", [{ net: 150000, category: "hardware_gwg", businessShareBp: 5000 }], { paidAt: "2026-03-01" });
+    const ear = computeEar(db, 2026);
+    expect(ear.expensesCents).toBe(75000);
+    expect(ear.warnings.some((w) => w.includes("GWG-Grenze") && w.includes("1.500,00"))).toBe(true);
+  });
 });

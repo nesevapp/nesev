@@ -2,11 +2,14 @@ import { and, asc, eq, max, ne, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import {
   afaForYear,
+  type AfaShare,
+  afaShare,
   type AfaYear,
   type AssetInput,
   assetSchedule,
   annualAfaCents,
   bookValueAtYearEnd,
+  businessShareOf,
   formatAssetNumber,
   GWG_LIMIT_CENTS,
   halfYearAfa,
@@ -14,11 +17,11 @@ import {
   monthlyAfaOf,
 } from "../../shared/assets";
 import { formatDate, todayIso } from "../../shared/dates";
-import { splitExpenseLine, type VatTreatment } from "../../shared/expenses";
+import { acquisitionCostCents, FULL_BUSINESS_SHARE_BP, type VatTreatment } from "../../shared/expenses";
 import type { AssetCreate, AssetDisposal, AssetUpdate } from "../../shared/schemas/asset";
 import type { DbOrTx } from "../db/client";
 import { expenseLines, expenses, type FixedAsset, fixedAssets } from "../db/schema";
-import { csvAmount, toCsv } from "./export";
+import { csvAmount, csvRate, toCsv } from "./export";
 import { taxStatusAt } from "./tax-status";
 
 // Anlagenverzeichnis (fixed_assets). Depreciation math lives in src/shared/assets.ts; this service adds
@@ -40,7 +43,10 @@ export type AssetWithExpense = FixedAsset & { expense: ExpenseRef | null };
 
 export interface AssetDetail extends AssetWithExpense {
   annualAfaCents: number;
-  schedule: AfaYear[];
+  /** business part of the annual AfA (round(AfA × businessShareBp)) */
+  annualBusinessAfaCents: number;
+  /** AfA on the full cost; businessCents / privateCents split AfA + write-off by businessShareBp */
+  schedule: (AfaYear & AfaShare)[];
   /** cost at or below the GWG limit (could have been expensed at once) */
   gwg: boolean;
 }
@@ -53,6 +59,9 @@ export interface AssetRegisterRow extends AssetWithExpense {
   disposalCents: number;
   /** AfA up to and including this year (incl. disposal write-off) */
   accumulatedCents: number;
+  /** AfA + disposal write-off of this year: business part (Betriebsausgabe) and Privatanteil */
+  businessAfaCents: number;
+  privateAfaCents: number;
   /** book value at 31.12. */
   endCents: number;
   /** disposed in this year */
@@ -63,7 +72,16 @@ export interface AssetRegister {
   year: number;
   years: number[];
   rows: AssetRegisterRow[];
-  totals: { costCents: number; startCents: number; afaCents: number; disposalCents: number; endCents: number; proceedsCents: number };
+  totals: {
+    costCents: number;
+    startCents: number;
+    afaCents: number;
+    disposalCents: number;
+    endCents: number;
+    proceedsCents: number;
+    businessAfaCents: number;
+    privateAfaCents: number;
+  };
   /** assets not in this year's register (put in service later or disposed earlier) */
   hiddenCount: number;
   /**
@@ -115,7 +133,14 @@ export function requireAsset(db: DbOrTx, id: number): AssetWithExpense {
 
 export function getAssetDetail(db: DbOrTx, id: number): AssetDetail {
   const a = requireAsset(db, id);
-  return { ...a, annualAfaCents: annualAfaCents(a), schedule: assetSchedule(assetInput(a)), gwg: a.costCents <= GWG_LIMIT_CENTS };
+  const annual = annualAfaCents(a);
+  return {
+    ...a,
+    annualAfaCents: annual,
+    annualBusinessAfaCents: businessShareOf(annual, a.businessShareBp),
+    schedule: assetSchedule(assetInput(a)).map((r) => ({ ...r, ...afaShare(r, a.businessShareBp) })),
+    gwg: a.costCents <= GWG_LIMIT_CENTS,
+  };
 }
 
 export function nextAssetNumber(db: DbOrTx): number {
@@ -218,6 +243,9 @@ export function assetRegister(db: DbOrTx, year: number, today = todayIso()): Ass
       afaCents,
       disposalCents,
       accumulatedCents: a.costCents - endCents,
+      ...(({ businessCents, privateCents }) => ({ businessAfaCents: businessCents, privateAfaCents: privateCents }))(
+        afaShare({ afaCents, disposalCents }, a.businessShareBp),
+      ),
       endCents,
       disposedThisYear: !!a.disposalDate && yearOf(a.disposalDate) === year,
     });
@@ -237,6 +265,8 @@ export function assetRegister(db: DbOrTx, year: number, today = todayIso()): Ass
       disposalCents: sum((r) => r.disposalCents),
       endCents: sum((r) => r.endCents),
       proceedsCents: sum((r) => (r.disposedThisYear ? (r.disposalProceedsCents ?? 0) : 0)),
+      businessAfaCents: sum((r) => r.businessAfaCents),
+      privateAfaCents: sum((r) => r.privateAfaCents),
     },
     hiddenCount: all.length - rows.length,
     halves,
@@ -256,12 +286,33 @@ export function assetsCsv(r: AssetRegister): string {
     csvAmount(a.disposalCents),
     csvAmount(a.accumulatedCents),
     csvAmount(a.endCents),
+    csvRate(a.businessShareBp),
+    csvAmount(a.businessAfaCents),
+    csvAmount(a.privateAfaCents),
     a.disposalDate ? formatDate(a.disposalDate) : "",
     a.disposedThisYear && a.disposalProceedsCents != null ? csvAmount(a.disposalProceedsCents) : "",
     a.expense?.number ?? "",
   ]);
   const t = r.totals;
-  rows.push(["Summe", "", "", "", csvAmount(t.costCents), "", csvAmount(t.startCents), csvAmount(t.afaCents), csvAmount(t.disposalCents), "", csvAmount(t.endCents), "", csvAmount(t.proceedsCents), ""]);
+  rows.push([
+    "Summe",
+    "",
+    "",
+    "",
+    csvAmount(t.costCents),
+    "",
+    csvAmount(t.startCents),
+    csvAmount(t.afaCents),
+    csvAmount(t.disposalCents),
+    "",
+    csvAmount(t.endCents),
+    "",
+    csvAmount(t.businessAfaCents),
+    csvAmount(t.privateAfaCents),
+    "",
+    csvAmount(t.proceedsCents),
+    "",
+  ]);
   return toCsv(
     [
       "Nr.",
@@ -275,6 +326,9 @@ export function assetsCsv(r: AssetRegister): string {
       "Restbuchwert-Abgang",
       "AfA kumuliert",
       `Buchwert 31.12.${r.year}`,
+      "Betrieblich %",
+      `AfA ${r.year} betrieblich (inkl. Abgang)`,
+      `AfA ${r.year} privat (inkl. Abgang)`,
       "Ausgeschieden am",
       "Erlös",
       "Ausgabe",
@@ -314,8 +368,10 @@ export interface AssetPrefill {
   inServiceDate: string;
   /** cost of the "anlagen" lines not yet covered by linked assets */
   costCents: number;
-  /** cost of all "anlagen" lines: net + non-deductible tax (Kleinunternehmer: + all tax) */
+  /** cost of all "anlagen" lines: net + non-deductible tax (Kleinunternehmer: + all tax), regardless of the share */
   totalCostCents: number;
+  /** the lines' betrieblicher Anteil (cost-weighted when the lines differ) */
+  businessShareBp: number;
   /** cost of assets already linked to this expense */
   linkedCostCents: number;
 }
@@ -333,8 +389,15 @@ export function assetPrefillFromExpense(db: DbOrTx, expenseId: number): AssetPre
   if (lines.length === 0) throw new HTTPException(400, { message: "Die Ausgabe hat keine Position der Kategorie „Anlagegüter“" });
   // Kleinunternehmer at the Belegdatum: no Vorsteuer, the asset costs gross
   const smallBusiness = taxStatusAt(db, e.issueDate).smallBusiness;
-  // net + non-deductible VAT (anlagen lines are always 100 % betrieblich, see privateShareProblem)
-  const totalCostCents = lines.reduce((s, l) => s + splitExpenseLine(l, e.vatTreatment as VatTreatment, smallBusiness).costCents, 0);
+  // net + non-deductible VAT (tax × (1 − d)), regardless of the business share: the AfA runs on the full cost and
+  // only its Betriebsausgabe is scaled by the asset's share (src/shared/assets.ts)
+  const costs = lines.map((l) => acquisitionCostCents(l, e.vatTreatment as VatTreatment, smallBusiness));
+  const totalCostCents = costs.reduce((s, c) => s + c, 0);
+  const shares = new Set(lines.map((l) => l.businessShareBp));
+  const businessShareBp =
+    shares.size === 1 || totalCostCents <= 0
+      ? lines[0]!.businessShareBp
+      : Math.round(lines.reduce((s, l, i) => s + l.businessShareBp * costs[i]!, 0) / totalCostCents);
   const linkedCostCents = db
     .select({ cents: sql<number>`coalesce(sum(${fixedAssets.costCents}), 0)` })
     .from(fixedAssets)
@@ -350,6 +413,7 @@ export function assetPrefillFromExpense(db: DbOrTx, expenseId: number): AssetPre
     inServiceDate: e.issueDate,
     costCents: Math.max(0, totalCostCents - linkedCostCents),
     totalCostCents,
+    businessShareBp: Math.min(FULL_BUSINESS_SHARE_BP, Math.max(0, businessShareBp)),
     linkedCostCents,
   };
 }
@@ -360,10 +424,15 @@ export interface AfaEntry {
   id: number;
   number: number;
   name: string;
+  /** AfA and disposal write-off on the full cost */
   afaCents: number;
   disposalCents: number;
   disposalDate: string | null;
-  /** afaCents + disposalCents per month (monthlyAfaOf) */
+  businessShareBp: number;
+  /** Betriebsausgabe: round(afaCents × s), round(disposalCents × s) */
+  businessAfaCents: number;
+  businessDisposalCents: number;
+  /** business part of afaCents + disposalCents per month (monthlyAfaOf) */
   months: number[];
 }
 
@@ -373,13 +442,24 @@ export function afaEntries(db: DbOrTx, year: number): AfaEntry[] {
   for (const a of db.select().from(fixedAssets).orderBy(asc(fixedAssets.number)).all()) {
     const { afaCents, disposalCents } = afaForYear(assetInput(a), year);
     if (afaCents || disposalCents)
-      out.push({ id: a.id, number: a.number, name: a.name, afaCents, disposalCents, disposalDate: a.disposalDate, months: monthlyAfaOf(assetInput(a), year) });
+      out.push({
+        id: a.id,
+        number: a.number,
+        name: a.name,
+        afaCents,
+        disposalCents,
+        disposalDate: a.disposalDate,
+        businessShareBp: a.businessShareBp,
+        businessAfaCents: businessShareOf(afaCents, a.businessShareBp),
+        businessDisposalCents: businessShareOf(disposalCents, a.businessShareBp),
+        months: monthlyAfaOf(assetInput(a), year, a.businessShareBp),
+      });
   }
   return out;
 }
 
 /**
- * AfA of `year` per month (index 0 = January), summed over the assets: each half-year's AfA spread over its
+ * Business AfA (Betriebsausgabe) of `year` per month (index 0 = January), summed over the assets: each half-year's AfA spread over its
  * months (an asset put into service in H2 starts in July, like the Anlagen half-year chart), the disposal
  * write-off in the month of disposal.
  */

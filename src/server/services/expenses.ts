@@ -9,7 +9,6 @@ import {
   calcExpenseTotals,
   FULL_BUSINESS_SHARE_BP,
   isExpenseIncomplete,
-  privateShareProblem,
   RECEIPT_MAX_BYTES,
   RECEIPT_MIME_TYPES,
   type VatTreatment,
@@ -151,17 +150,8 @@ export type ExpenseLineValues = Omit<ExpenseLineInput, "category" | "businessSha
 export type ExpenseCreateInput = Omit<ExpenseCreate, "lines"> & { lines?: ExpenseLineValues[] };
 export type ExpenseUpdateInput = Omit<ExpenseUpdate, "lines"> & { lines?: ExpenseLineValues[] };
 
-/** 422 when a line can't carry its Privatanteil (anlagen lines must be 100 % betrieblich). */
-function assertLineShares(lines: readonly ExpenseLineValues[]) {
-  for (const [i, l] of lines.entries()) {
-    const problem = privateShareProblem({ category: l.category, businessShareBp: l.businessShareBp ?? FULL_BUSINESS_SHARE_BP });
-    if (problem) throw new HTTPException(422, { message: lines.length > 1 ? `Position ${i + 1}: ${problem}` : problem });
-  }
-}
-
 /** Replaces all lines and rewrites the cached totals. "none" carries no VAT: lines get rate 0 and tax 0. */
 function writeLines(tx: DbOrTx, expenseId: number, lines: readonly ExpenseLineValues[], treatment: VatTreatment) {
-  assertLineShares(lines);
   const values = lines.map((l, position) => ({
     expenseId,
     position,
