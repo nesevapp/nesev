@@ -95,14 +95,17 @@ export function checkLatestJson(json: unknown, o: { version: string; tag: string
 }
 
 /**
- * Checks a Tauri updater signature (.sig content) of `data` against the app's pubkey (tauri.conf.json): both are
- * base64 of minisign files. "ED" signatures are over BLAKE2b-512(data) (Tauri's default), "Ed" over the data itself.
- * Catches a signing secret that doesn't belong to the app's public key (installed apps would reject every update).
+ * Checks a Tauri updater signature (.sig content) of `data` against the app's pubkey (tauri.conf.json), like the
+ * app's updater (minisign-verify) does: both are base64 of minisign files. The signature (line 2) is over
+ * BLAKE2b-512(data) for "ED" (Tauri's default) or over the data itself for "Ed"; the global signature (line 4) is over
+ * the 64 signature bytes followed by the trusted comment (line 3 after "trusted comment: "). Catches a signing secret
+ * that doesn't belong to the app's public key, or a damaged .sig (installed apps would reject every update).
  */
 export function verifyUpdaterSignature(data: Uint8Array, sigB64: string, pubkeyB64: string): string | null {
-  const second = (b64: string) => Buffer.from(Buffer.from(b64.trim(), "base64").toString("utf8").split("\n")[1] ?? "", "base64");
-  const pub = second(pubkeyB64);
-  const sig = second(sigB64);
+  const lines = (b64: string) => Buffer.from(b64.trim(), "base64").toString("utf8").split(/\r?\n/);
+  const pub = Buffer.from(lines(pubkeyB64)[1] ?? "", "base64");
+  const [, sigLine = "", commentLine = "", globalLine = ""] = lines(sigB64);
+  const sig = Buffer.from(sigLine, "base64");
   if (pub.length !== 42 || pub.subarray(0, 2).toString() !== "Ed") return "pubkey is not a minisign Ed25519 key";
   if (sig.length !== 74) return "signature is not a minisign signature";
   const alg = sig.subarray(0, 2).toString();
@@ -110,7 +113,13 @@ export function verifyUpdaterSignature(data: Uint8Array, sigB64: string, pubkeyB
   if (!sig.subarray(2, 10).equals(pub.subarray(2, 10))) return "signed with another key (key id differs from the app's pubkey)";
   const key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: pub.subarray(10).toString("base64url") }, format: "jwk" });
   const message = alg === "ED" ? new Uint8Array(new Bun.CryptoHasher("blake2b512").update(data).digest()) : data;
-  return verifySignature(null, message, key, sig.subarray(10)) ? null : "signature doesn't match the file";
+  if (!verifySignature(null, message, key, sig.subarray(10))) return "signature doesn't match the file";
+  const PREFIX = "trusted comment: ";
+  if (!commentLine.startsWith(PREFIX)) return "trusted comment missing";
+  const global = Buffer.from(globalLine, "base64");
+  if (global.length !== 64) return "global signature missing";
+  const signed = Buffer.concat([sig.subarray(10), Buffer.from(commentLine.slice(PREFIX.length), "utf8")]);
+  return verifySignature(null, signed, key, global) ? null : "global signature doesn't match the trusted comment";
 }
 
 /** plugins.updater.pubkey from desktop/src-tauri/tauri.conf.json, if the updater is configured. */

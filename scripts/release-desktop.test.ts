@@ -78,6 +78,18 @@ describe("release-desktop", () => {
       expect(verifyUpdaterSignature(data, sig, pubA)).toBeNull();
       expect(verifyUpdaterSignature(new TextEncoder().encode("tampered"), sig, pubA)).toBe("signature doesn't match the file");
       expect(verifyUpdaterSignature(data, sig, pubB)).toContain("another key");
+      // the .sig is base64 of a minisign file: untrusted comment, signature, trusted comment, global signature
+      const lines = Buffer.from(sig, "base64").toString("utf8").split("\n");
+      const reencode = (l: string[]) => Buffer.from(l.join("\n")).toString("base64");
+      const comment = [...lines];
+      comment[2] = `${comment[2]} (edited)`;
+      expect(verifyUpdaterSignature(data, reencode(comment), pubA)).toBe("global signature doesn't match the trusted comment");
+      const global = [...lines];
+      const g = Buffer.from(global[3]!, "base64");
+      g[0] = g[0]! ^ 0xff;
+      global[3] = g.toString("base64");
+      expect(verifyUpdaterSignature(data, reencode(global), pubA)).toBe("global signature doesn't match the trusted comment");
+      expect(verifyUpdaterSignature(data, reencode(lines.slice(0, 2)), pubA)).toBe("trusted comment missing");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
