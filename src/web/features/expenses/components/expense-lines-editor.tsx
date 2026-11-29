@@ -4,16 +4,21 @@ import {
   DEFAULT_EXPENSE_CATEGORY,
   EXPENSE_TAX_RATES_BP,
   expenseTaxCents,
+  FULL_BUSINESS_SHARE_BP,
   getExpenseCategory,
   isSelfAssessed,
+  MIN_BUSINESS_SHARE_FOR_VAT_BP,
   netFromGross,
+  NO_PRIVATE_SHARE_CATEGORY,
+  splitExpenseLine,
   type VatTreatment,
 } from "@shared/expenses";
-import { formatBp } from "@shared/money";
+import { formatBp, formatCents } from "@shared/money";
 import type { ExpenseFormData, ExpenseFormValues, ExpenseLineInput } from "@shared/schemas/expense";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { CODECS, NumericInput } from "@/features/documents/components/numeric-input";
 import { cn } from "@/lib/utils";
 import { CategorySelect } from "./category-select";
@@ -22,18 +27,22 @@ type Form = UseFormReturn<ExpenseFormValues, unknown, ExpenseFormData>;
 type Line = ExpenseFormValues["lines"][number];
 
 /**
- * Row grid. A wide editor (≥ 40rem, container query) has one row per line; a narrower one (the right column
+ * Row grid. A wide editor (≥ 44rem, container query) has one row per line; a narrower one (the right column
  * of the expense editor on most screens) puts category + description on the first row and the amounts on a
  * second row, so nothing overflows. DOM (and Tab) order is the same in both.
  */
 const GRID =
-  "grid grid-cols-[repeat(5,minmax(0,1fr))_28px] gap-x-1.5 gap-y-1.5 @min-[40rem]/lines:grid-cols-[minmax(0,1fr)_92px_74px_84px_96px_58px_28px]";
+  "grid grid-cols-[repeat(6,minmax(0,1fr))_28px] gap-x-1.5 gap-y-1.5 @min-[44rem]/lines:grid-cols-[minmax(0,1fr)_92px_74px_84px_96px_58px_58px_28px]";
 /** category/description: the whole first row in the narrow layout */
-const TEXT_CELL = "col-span-5 @min-[40rem]/lines:col-span-1";
+const TEXT_CELL = "col-span-6 @min-[44rem]/lines:col-span-1";
 /** delete button: top right in the narrow layout, last column otherwise */
-const ACTIONS_CELL = "col-start-6 row-start-1 @min-[40rem]/lines:col-start-auto @min-[40rem]/lines:row-start-auto";
+const ACTIONS_CELL = "col-start-7 row-start-1 @min-[44rem]/lines:col-start-auto @min-[44rem]/lines:row-start-auto";
 
-export function newLine(category: string = DEFAULT_EXPENSE_CATEGORY, taxRateBp = 2000): ExpenseLineInput {
+/**
+ * A new line. businessShareBp stays unset (= 100 % betrieblich on save) so the editor can still fill in the
+ * supplier's usual share for the category (see ExpenseEditor).
+ */
+export function newLine(category: string = DEFAULT_EXPENSE_CATEGORY, taxRateBp = 2000): Line {
   const cat = getExpenseCategory(category);
   return {
     category: (cat?.key ?? DEFAULT_EXPENSE_CATEGORY) as ExpenseLineInput["category"],
@@ -44,6 +53,8 @@ export function newLine(category: string = DEFAULT_EXPENSE_CATEGORY, taxRateBp =
     deductibleBp: cat?.defaultDeductibleBp ?? 10000,
   };
 }
+
+export const lineShare = (l: { businessShareBp?: number }) => l.businessShareBp ?? FULL_BUSINESS_SHARE_BP;
 
 /** Amount payable to the supplier for a line: net + tax, or net for self-assessed treatments. */
 export function linePayable(l: { netCents: number; taxCents: number }, treatment: VatTreatment): number {
@@ -59,10 +70,16 @@ export function ExpenseLinesEditor({
   form,
   treatment,
   grossMode,
+  smallBusiness,
+  suggestShare,
 }: {
   form: Form;
   treatment: VatTreatment;
   grossMode: boolean;
+  /** Kleinunternehmer at the Belegdatum (no Vorsteuer: the whole VAT of the business share is cost) */
+  smallBusiness: boolean;
+  /** the supplier's usual business share for a category, applied when a line's category changes */
+  suggestShare?: (category: string) => number | undefined;
 }) {
   const { control, setValue } = form;
   const { fields, append, remove } = useFieldArray({ control, name: "lines" });
@@ -115,9 +132,19 @@ export function ExpenseLinesEditor({
           {selfAssessed ? "USt. (RC)" : "USt."}
         </span>
         <span className="text-right">{selfAssessed ? "Betrag" : "Brutto"}</span>
-        <span className="text-right" title="Vorsteuer abzugsfähig in %">
+        <span className="text-right" title="Anteil der USt., der als Vorsteuer abzugsfähig ist (z. B. PKW 0 %)">
           VSt. %
         </span>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span className="cursor-help text-right underline decoration-dotted underline-offset-2">Betr. %</span>
+          </TooltipTrigger>
+          <TooltipContent side="top" className="max-w-72">
+            Betrieblicher Anteil bei gemischt genutzten Kosten (z. B. Internet 50 % privat): nur dieser Teil ist
+            Betriebsausgabe, und nur auf ihn entfällt Vorsteuer. Der Rest ist Privatanteil. „VSt. %“ legt dagegen fest,
+            wie viel der USt. des betrieblichen Teils abziehbar ist.
+          </TooltipContent>
+        </Tooltip>
         <span className={ACTIONS_CELL} />
       </div>
 
@@ -134,21 +161,26 @@ export function ExpenseLinesEditor({
           const cat = getExpenseCategory(l.category ?? DEFAULT_EXPENSE_CATEGORY);
           const expected = expenseTaxCents(l.netCents, rateOf(l));
           const taxOverridden = !noVat && l.taxCents !== expected;
+          const isAsset = l.category === NO_PRIVATE_SHARE_CATEGORY;
+          const share = lineShare(l);
           return (
             <li key={field.id} className={cn(GRID, "group items-start border-b py-2")}>
               <div
                 className={cn(
                   TEXT_CELL,
-                  "grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] gap-1.5 @min-[40rem]/lines:grid-cols-1",
+                  "grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] gap-1.5 @min-[44rem]/lines:grid-cols-1",
                 )}
               >
                 <CategorySelect
                   value={l.category ?? DEFAULT_EXPENSE_CATEGORY}
                   onChange={(key) => {
                     const next = getExpenseCategory(key);
+                    // Anlagegüter: no Privatanteil; otherwise the supplier's usual share for the category, if known
+                    const share = key === NO_PRIVATE_SHARE_CATEGORY ? FULL_BUSINESS_SHARE_BP : suggestShare?.(key);
                     set(i, {
                       category: key as ExpenseLineInput["category"],
                       ...(next ? { deductibleBp: next.defaultDeductibleBp } : {}),
+                      ...(share !== undefined ? { businessShareBp: share } : {}),
                     });
                   }}
                   className="w-full px-2.5"
@@ -158,7 +190,7 @@ export function ExpenseLinesEditor({
                   {...form.register(`lines.${i}.description`)}
                   placeholder="Beschreibung (optional)"
                   aria-label={`Position ${i + 1}: Beschreibung`}
-                  className="h-9 text-muted-foreground focus-visible:text-foreground @min-[40rem]/lines:h-8"
+                  className="h-9 text-muted-foreground focus-visible:text-foreground @min-[44rem]/lines:h-8"
                 />
                 {cat?.hint && <p className="col-span-full text-[11px] leading-tight text-muted-foreground">{cat.hint}</p>}
               </div>
@@ -212,6 +244,17 @@ export function ExpenseLinesEditor({
                 tabIndex={-1}
                 aria-label={`Position ${i + 1}: Vorsteuer abzugsfähig %`}
               />
+              <NumericInput
+                value={lineShare(l)}
+                onChange={(v) => set(i, { businessShareBp: Math.max(0, Math.min(FULL_BUSINESS_SHARE_BP, v)) })}
+                codec={CODECS.percent}
+                min={0}
+                disabled={isAsset}
+                tabIndex={-1}
+                title={isAsset ? "Anlagegüter: kein Privatanteil in nesev (mit der Steuerberatung klären)" : "Betrieblicher Anteil in %"}
+                aria-label={`Position ${i + 1}: betrieblicher Anteil %`}
+                className={cn(share < FULL_BUSINESS_SHARE_BP && "border-info-border")}
+              />
               <Button
                 type="button"
                 variant="ghost"
@@ -226,6 +269,9 @@ export function ExpenseLinesEditor({
               >
                 <Trash2 />
               </Button>
+              {share < FULL_BUSINESS_SHARE_BP && (
+                <PrivateShareNote line={{ ...l, deductibleBp: l.deductibleBp ?? 10000, businessShareBp: share }} treatment={treatment} smallBusiness={smallBusiness} />
+              )}
             </li>
           );
         })}
@@ -236,6 +282,32 @@ export function ExpenseLinesEditor({
         Position hinzufügen
       </Button>
     </div>
+  );
+}
+
+/** Below a line with a Privatanteil: what stays private and what is Betriebsausgabe. */
+function PrivateShareNote({
+  line,
+  treatment,
+  smallBusiness,
+}: {
+  line: { category?: string; netCents: number; taxCents: number; deductibleBp: number; businessShareBp: number };
+  treatment: VatTreatment;
+  smallBusiness: boolean;
+}) {
+  const split = splitExpenseLine(line, treatment, smallBusiness);
+  const noVatShare = treatment !== "none" && !smallBusiness && line.taxCents !== 0 && line.businessShareBp < MIN_BUSINESS_SHARE_FOR_VAT_BP && split.deductibleCents !== 0;
+  return (
+    <p className="col-span-full text-xs text-muted-foreground tabular">
+      {formatBp(FULL_BUSINESS_SHARE_BP - line.businessShareBp)} privat: {formatCents(split.privateCents)} · Betriebsausgabe{" "}
+      {formatCents(split.costCents)}
+      {treatment !== "none" && !smallBusiness && <> · Vorsteuer {formatCents(split.deductibleCents)}</>}
+      {noVatShare && (
+        <span className="block text-warning">
+          Unter 10 % betrieblicher Nutzung ist kein Vorsteuerabzug möglich (§ 12 Abs 2 UStG) – ggf. „VSt. %“ auf 0 setzen.
+        </span>
+      )}
+    </p>
   );
 }
 

@@ -9,18 +9,19 @@ import { COUNTRY_OPTIONS } from "@shared/countries";
 import { todayIso } from "@shared/dates";
 import {
   calcExpenseTotals,
-  deductibleTaxCents,
   defaultVatTreatment,
   expenseTaxCents,
   getExpenseCategory,
   isSelfAssessed,
   netFromGross,
+  splitExpenseLines,
   VAT_TREATMENT_LABELS,
   VAT_TREATMENTS,
   type VatTreatment,
 } from "@shared/expenses";
 import { formatBp, formatCents } from "@shared/money";
 import { isCroppablePath } from "@shared/receipt-crop";
+import { TaxStatusTimeline } from "@shared/tax-status";
 import { type ExpenseFormData, type ExpenseFormValues, expenseFormSchema } from "@shared/schemas/expense";
 import { Page } from "@/components/page";
 import {
@@ -55,6 +56,8 @@ import {
   useLinkFixedCostPayment,
   useDeleteExpense,
   receiptAnalysisQuery,
+  supplierSharesQuery,
+  taxStatusQuery,
   useMarkAnalysisApplied,
   useRemoveReceipt,
   useRestoreReceipt,
@@ -64,7 +67,7 @@ import {
 import { AssetHint } from "./components/asset-hint";
 import { FixedCostHint } from "./components/fixed-cost-hint";
 import { ExpenseBadges } from "./components/expense-badges";
-import { ExpenseLinesEditor, newLine } from "./components/expense-lines-editor";
+import { ExpenseLinesEditor, lineShare, newLine } from "./components/expense-lines-editor";
 import { ReceiptCropDialog } from "./components/receipt-crop-dialog";
 import { type ReceiptCropActions, type ReceiptSource, ReceiptPane, receiptKind } from "./components/receipt-pane";
 import { splitReceiptFiles } from "./components/file-drop";
@@ -91,6 +94,7 @@ export function toFormValues(e: Expense): ExpenseFormValues {
       taxRateBp: l.taxRateBp,
       taxCents: l.taxCents,
       deductibleBp: l.deductibleBp,
+      businessShareBp: l.businessShareBp,
     })),
   };
 }
@@ -191,7 +195,25 @@ export function ExpenseEditor({
     defaultValues: expense ? toFormValues(expense) : (initialValues ?? emptyFormValues()),
   });
   const { control, formState } = form;
-  const [treatment, lines] = useWatch({ control, name: ["vatTreatment", "lines"] });
+  const [treatment, lines, issueDate, supplierName] = useWatch({ control, name: ["vatTreatment", "lines", "issueDate", "supplierName"] });
+  // Kleinunternehmer at the Belegdatum (Steuerstatus history): no Vorsteuer, VAT of the business share is cost
+  const { data: taxStatus } = useQuery(taxStatusQuery);
+  const smallBusiness = useMemo(
+    () => (taxStatus ? new TaxStatusTimeline(taxStatus.periods).smallBusinessAt(issueDate || todayIso()) : false),
+    [taxStatus, issueDate],
+  );
+  const businessShares = useSupplierShares(supplierName ?? "");
+  // Lines without a business share yet (new lines, lines from the receipt analysis) get the supplier's usual share
+  // for their category (a suggestion; anlagen stays 100 %).
+  useEffect(() => {
+    if (!businessShares) return;
+    form.getValues("lines").forEach((l, i) => {
+      const share = businessShares[l.category ?? ""];
+      if (l.businessShareBp === undefined && share !== undefined && l.category !== "anlagen") {
+        form.setValue(`lines.${i}.businessShareBp`, share, { shouldDirty: true });
+      }
+    });
+  }, [businessShares, lines, form]);
 
   const leaving = useRef(false);
   const dirty = formState.isDirty || !!pendingFile;
@@ -596,13 +618,19 @@ export function ExpenseEditor({
                 </div>
               </div>
               <div className={cn("rounded-md", hl("lines", "category"))}>
-                <ExpenseLinesEditor form={form} treatment={treatment} grossMode={grossMode} />
+                <ExpenseLinesEditor
+                  form={form}
+                  treatment={treatment}
+                  grossMode={grossMode}
+                  smallBusiness={smallBusiness}
+                  suggestShare={(category) => businessShares?.[category]}
+                />
               </div>
               {(lines ?? []).some((l) => l.category === "anlagen") && (
                 <AssetHint expenseId={expense?.id ?? null} number={expense?.number ?? null} dirty={dirty} />
               )}
               <div className="mt-6 flex justify-end">
-                <ExpenseTotals lines={lines ?? []} treatment={treatment} />
+                <ExpenseTotals lines={lines ?? []} treatment={treatment} smallBusiness={smallBusiness} />
               </div>
             </section>
 
@@ -774,17 +802,19 @@ function PaidField({ form }: { form: Form }) {
   );
 }
 
-function ExpenseTotals({ lines, treatment }: { lines: ExpenseFormValues["lines"]; treatment: VatTreatment }) {
+function ExpenseTotals({ lines, treatment, smallBusiness }: { lines: ExpenseFormValues["lines"]; treatment: VatTreatment; smallBusiness: boolean }) {
   const normalized = lines.map((l) => ({
     netCents: l.netCents,
     taxRateBp: treatment === "none" ? 0 : l.taxRateBp,
     taxCents: treatment === "none" ? 0 : l.taxCents,
     deductibleBp: l.deductibleBp ?? 10000,
+    businessShareBp: lineShare(l),
   }));
   const totals = calcExpenseTotals(normalized, treatment);
   const byRate = new Map<number, number>();
   for (const l of normalized) if (l.taxRateBp > 0) byRate.set(l.taxRateBp, (byRate.get(l.taxRateBp) ?? 0) + l.taxCents);
-  const deductible = normalized.reduce((s, l) => s + deductibleTaxCents(l), 0);
+  // Vorsteuer × deductible × business share; Kleinunternehmer: none
+  const split = splitExpenseLines(normalized, treatment, smallBusiness);
   const selfAssessed = isSelfAssessed(treatment);
 
   return (
@@ -805,10 +835,27 @@ function ExpenseTotals({ lines, treatment }: { lines: ExpenseFormValues["lines"]
         <span className="tabular">{formatCents(totals.grossCents)}</span>
       </div>
       {treatment !== "none" && (
-        <Row label="davon abziehbare Vorsteuer" value={formatCents(deductible)} muted />
+        <Row label={smallBusiness ? "abziehbare Vorsteuer (Kleinunternehmer)" : "davon abziehbare Vorsteuer"} value={formatCents(split.deductibleCents)} muted />
+      )}
+      {split.privateCents !== 0 && (
+        <>
+          <Row label="davon privat (keine Betriebsausgabe)" value={formatCents(split.privateCents)} muted />
+          <Row label="Betriebsausgabe" value={formatCents(split.costCents)} muted />
+        </>
       )}
     </div>
   );
+}
+
+/** The supplier's usual business share per category (debounced by name), null while unknown. */
+function useSupplierShares(name: string): Record<string, number> | null {
+  const [debounced, setDebounced] = useState(name);
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(name), 400);
+    return () => clearTimeout(t);
+  }, [name]);
+  const { data } = useQuery(supplierSharesQuery(debounced));
+  return debounced.trim() ? (data ?? null) : null;
 }
 
 function Row({ label, value, muted }: { label: string; value: string; muted?: boolean }) {

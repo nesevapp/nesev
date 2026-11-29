@@ -198,6 +198,7 @@ function Breakdown({ data }: { data: EarReport }) {
               <TableCell className="py-2">{data.profitCents >= 0 ? "Gewinn" : "Verlust"}</TableCell>
               <TableCell className="py-2 text-right tabular">{formatCents(data.profitCents)}</TableCell>
             </TableRow>
+            {data.privateShares.categories.length > 0 && <PrivateShareRows data={data} />}
           </TableBody>
         </Table>
       </div>
@@ -206,6 +207,48 @@ function Breakdown({ data }: { data: EarReport }) {
 }
 
 type EarCategory = EarReport["groups"][number]["categories"][number];
+
+/** Info only: Privatanteile of the paid expenses, not part of the Ausgaben above (Privatentnahme). */
+function PrivateShareRows({ data }: { data: EarReport }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const p = data.privateShares;
+  return (
+    <>
+      <TableRow className="bg-muted/30 hover:bg-muted/30">
+        <TableCell className="py-1.5 text-xs font-medium text-muted-foreground" title="Privater Teil gemischt genutzter Ausgaben (z. B. Internet 50 % privat): Privatentnahme, nicht in den Ausgaben enthalten">
+          Privatanteile (keine Betriebsausgabe)
+        </TableCell>
+        <TableCell className="py-1.5 text-right text-xs font-medium text-muted-foreground tabular">{formatCents(p.amountCents)}</TableCell>
+      </TableRow>
+      {p.categories.map((c) => (
+        <Fragment key={c.key}>
+          <TableRow className="cursor-pointer" onClick={() => setOpen(open === c.key ? null : c.key)} aria-expanded={open === c.key}>
+            <TableCell className="py-1 pl-4 text-muted-foreground">
+              <span className="flex items-center gap-1">
+                <ChevronRight className={cn("size-3.5 transition-transform", open === c.key && "rotate-90")} />
+                {c.label}
+                <span className="text-xs">({c.sources.length})</span>
+              </span>
+            </TableCell>
+            <TableCell className="py-1 text-right text-muted-foreground tabular">{formatCents(c.amountCents)}</TableCell>
+          </TableRow>
+          {open === c.key &&
+            c.sources.map((x) => (
+              <TableRow key={`${x.id}-${x.date}`} className="hover:bg-transparent">
+                <TableCell className="bg-muted/20 py-1 pl-10 text-xs">
+                  <Link to="/expenses/$id" params={{ id: x.id }} className="font-medium tabular hover:underline">
+                    {x.number || "Ausgabe"}
+                  </Link>{" "}
+                  <span className="tabular">{formatDate(x.date)}</span> · {x.party}
+                </TableCell>
+                <TableCell className="bg-muted/20 py-1 text-right text-xs tabular">{formatCents(x.amountCents)}</TableCell>
+              </TableRow>
+            ))}
+        </Fragment>
+      ))}
+    </>
+  );
+}
 
 /** AfA rows: expandable to the assets of the Anlagenverzeichnis behind the amount. */
 function AssetCategoryRows({ category: c }: { category: EarCategory }) {

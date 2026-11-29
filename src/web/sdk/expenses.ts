@@ -26,6 +26,8 @@ export const expensesApi = {
   /** Supplier autocomplete: previous suppliers with their latest uid/country/treatment/category. */
   suppliers: (q: string, limit: number) =>
     parseResponse(expenses.suppliers.$get({ query: { q: q || undefined, limit: String(limit) } })),
+  /** Business share (businessShareBp) per category from the supplier's latest lines: a suggestion for new expenses. */
+  supplierShares: (name: string) => parseResponse(expenses.suppliers.shares.$get({ query: { name } })),
   create: (json: ExpenseCreateInput) => parseResponse(expenses.index.$post({ json })),
   update: (id: number, json: ExpenseUpdateInput) => parseResponse(expenses[":id"].$put({ param: idParam(id), json })),
   setPaid: (id: number, paidAt: string | null) =>
@@ -70,6 +72,15 @@ export const supplierSuggestionsQuery = (q: string, limit = 8) =>
     queryKey: keys.expenses.suppliers(q, limit),
     queryFn: () => expensesApi.suppliers(q, limit),
     placeholderData: keepPreviousData,
+    staleTime: 30_000,
+  });
+
+/** Business shares of a supplier's previous lines; disabled for an empty name. */
+export const supplierSharesQuery = (name: string) =>
+  queryOptions({
+    queryKey: keys.expenses.supplierShares(name.trim().toLowerCase()),
+    queryFn: () => expensesApi.supplierShares(name.trim()),
+    enabled: name.trim().length > 0,
     staleTime: 30_000,
   });
 
