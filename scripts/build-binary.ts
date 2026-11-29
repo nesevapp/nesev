@@ -99,6 +99,10 @@ function compile(target: Target, entry: string): string {
     process.execPath,
     "build",
     "--compile",
+    // the binary must not pick up a .env or bunfig.toml (preload = code execution) from whatever folder it's started
+    // in; configuration comes from the real environment and the per-user config file
+    "--no-compile-autoload-dotenv",
+    "--no-compile-autoload-bunfig",
     // x64: the baseline runtime runs on CPUs without AVX2 (older Intel Macs/PCs, Rosetta)
     `--target=bun-${target}${target.endsWith("-x64") ? "-baseline" : ""}`,
     "--define",
