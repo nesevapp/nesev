@@ -112,6 +112,8 @@ export const keys = {
     list: (status: string) => ["document-imports", "list", status] as const,
     detail: (id: number) => ["document-imports", "detail", id] as const,
     numbering: ["document-imports", "numbering"] as const,
+    /** finalized invoices a storno can be imported for */
+    creditTargets: ["document-imports", "credit-targets"] as const,
     /** import info of an imported document (undo blockers) */
     document: (documentId: number) => ["document-imports", "document", documentId] as const,
   },

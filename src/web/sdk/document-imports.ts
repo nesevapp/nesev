@@ -10,6 +10,7 @@ export const documentImportsApi = {
   list: (status: "open" | "all" = "open") => parseResponse(documentImports.index.$get({ query: { status } })),
   get: (id: number) => parseResponse(documentImports[":id"].$get({ param: idParam(id) })),
   numbering: () => parseResponse(documentImports.numbering.$get()),
+  creditTargets: () => parseResponse(documentImports["credit-targets"].$get()),
   /** Staged only, never analysed. */
   upload: (files: File[]) => parseResponse(documentImports.upload.$post({ form: { files } })),
   analyze: (ids: number[]) => parseResponse(documentImports.analyze.$post({ json: { ids } })),
@@ -23,6 +24,7 @@ export const documentImportsApi = {
 export type DocumentImportListItem = Awaited<ReturnType<typeof documentImportsApi.list>>[number];
 export type DocumentImportDetail = Awaited<ReturnType<typeof documentImportsApi.get>>;
 export type DocumentImportClientMatch = DocumentImportDetail["clientMatches"][number];
+export type DocumentImportCreditTarget = Awaited<ReturnType<typeof documentImportsApi.creditTargets>>[number];
 export type DocumentImportNumbering = Awaited<ReturnType<typeof documentImportsApi.numbering>>;
 export type DocumentImportUploadResult = Awaited<ReturnType<typeof documentImportsApi.upload>>;
 export type DocumentImportCommitInput = ImportCommitInput;
@@ -52,6 +54,12 @@ export const documentImportQuery = (id: number) =>
 export const documentImportNumberingQuery = queryOptions({
   queryKey: keys.documentImports.numbering,
   queryFn: () => documentImportsApi.numbering(),
+});
+
+/** Finalized invoices (own and imported) a storno can be imported for. */
+export const documentImportCreditTargetsQuery = queryOptions({
+  queryKey: keys.documentImports.creditTargets,
+  queryFn: () => documentImportsApi.creditTargets(),
 });
 
 export const documentImportInfoQuery = (documentId: number) =>

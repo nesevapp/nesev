@@ -49,6 +49,36 @@ const REVERSE_CHARGE_RE =
   /reverse[\s-]?charge|steuerschuldnerschaft|übergang der steuerschuld|uebergang der steuerschuld|steuerschuld geht .{0,30}über|art\.?\s*196|§\s*19\s*abs\.?\s*1\s*ustg|autoliquidation|vat to be accounted for by the recipient/i;
 const SMALL_BUSINESS_RE = /kleinunternehmer|§\s*6\s*abs\.?\s*1\s*z\.?\s*27|umsatzsteuerbefreit|unecht\s+steuerbefreit/i;
 const THIRD_COUNTRY_RE = /nicht\s+(im\s+inland\s+)?steuerbar|drittland|not\s+taxable\s+in\s+austria|outside the scope of (austrian )?vat/i;
+/** a storno / correction heading ("Stornorechnung", "Storno Nr. …", "Rechnungskorrektur", "Gutschrift") at a line start */
+const STORNO_RE = /^\s*(storno(?:rechnung)?|stornierung|rechnungskorrektur|korrekturrechnung|gutschrift|credit\s+note|cancellation)\b/im;
+/** the cancelled invoice's number: "Storno zu Rechnung RE-7/2026", "Korrektur der Rechnung Nr. 2026-015", "zu Rechnung RE-7/2026" */
+const REFERENCE_RES = [
+  /(?:zu|zur|für|betrifft|bezug\s+auf|ersetzt|storniert)\s+(?:der\s+|die\s+|unsere\s+)?rechnung\s*(?:nr\.?|nummer|no\.?)?\s*[:#]?\s*([A-Z0-9][A-Z0-9\-/._]{0,30}\d[A-Z0-9\-/._]*)/gi,
+  /(?:storno|stornierung|korrektur|gutschrift)[^\n]{0,40}?(?:rechnung|re\.|rg\.)\s*(?:nr\.?|nummer|no\.?)?\s*[:#]?\s*([A-Z0-9][A-Z0-9\-/._]{0,30}\d[A-Z0-9\-/._]*)/gi,
+];
+
+/**
+ * Storno hints in the text: heading and the referenced invoice number (rules; the model reports them too). The
+ * document's own number ("Stornorechnung Nr. RE-8/2026") is skipped when given.
+ */
+export function stornoHints(text: string, ownNumber?: string | null): { storno: boolean; referencedNumber: string | null } {
+  let referencedNumber: string | null = null;
+  for (const re of REFERENCE_RES) {
+    for (const m of text.matchAll(re)) {
+      const n = m[1]!.replace(/[.,:;]+$/, "");
+      if (n !== ownNumber) {
+        referencedNumber = n;
+        break;
+      }
+    }
+    if (referencedNumber) break;
+  }
+  return { storno: STORNO_RE.test(text), referencedNumber };
+}
+
+/** A minus in front of an amount ("-1.284,00", "€ -50,00") removed, so the receipt rules read a storno's amounts. */
+const stripMinus = (text: string) => text.replace(/(^|[\s€(:])[-−–](?=\s?\d)/gm, "$1");
+
 const PAID_RE = /(betrag\s+(dankend\s+)?erhalten|dankend\s+erhalten|bereits\s+(be)?zahlt|bezahlt\s+am|bar\s+bezahlt|zahlung\s+erhalten|\bpaid\b(?!\s+(by|within|until|bis)))/i;
 
 /** Tax-mode hints in the text (rules; the model reports them too). */
@@ -112,10 +142,34 @@ export function finishExtraction(
   ctx: ImportPromptContext & { smallBusinessAt?: (date: string | undefined) => boolean },
 ): { fields: ImportFields; warnings: string[]; itemsMatchTotals: boolean; fallbackItems: ImportItem[] | null } {
   const warnings: string[] = [];
-  const rules = extractWithRules(text, { ownName: ctx.ownName, ownUid: ctx.ownUid, ownIban: ctx.ownIban }).fields;
+  // storno / correction: the rules read its (negative) amounts as positive ones, like credit notes store them
+  const sh = stornoHints(text, model.number?.value ?? extractWithRules(text, { ownUid: ctx.ownUid }).fields.supplierInvoiceNumber?.value);
+  const modelStorno = model.kind?.value === "credit_note";
+  const rulesNegative = /(gesamt|summe|betrag|total)[^\n]*[\s€(:][-−–]\s?\d/i.test(text);
+  const storno = modelStorno || sh.storno || rulesNegative;
+  const rules = extractWithRules(storno ? stripMinus(text) : text, { ownName: ctx.ownName, ownUid: ctx.ownUid, ownIban: ctx.ownIban }).fields;
   let fields: ImportFields = { ...model };
 
   // number: verbatim; a model number that isn't in the text is suspicious
+  if (storno) {
+    const agree = modelStorno && (sh.storno || rulesNegative);
+    fields.kind = {
+      value: "credit_note",
+      confidence: agree ? 0.95 : modelStorno ? Math.min(model.kind!.confidence, 0.7) : 0.75,
+      source: modelStorno ? "llm" : "rules",
+      note: modelStorno && !agree ? "nur vom Modell erkannt" : !modelStorno ? "Storno-Hinweis im Text" : undefined,
+    };
+    // the cancelled invoice: verbatim in the text and not this document's own number
+    const ownNumber = model.number?.value ?? rules.supplierInvoiceNumber?.value;
+    const candidates = [model.referencedNumber, sh.referencedNumber ? { value: sh.referencedNumber, confidence: 0.75, source: "rules" as const } : undefined];
+    const ref = candidates.find((r) => r && r.value !== ownNumber && compactText(text).includes(compactText(r.value)));
+    if (ref) fields.referencedNumber = sh.referencedNumber && ref.value === sh.referencedNumber && ref.source === "llm" ? { ...ref, confidence: 0.95 } : ref;
+    else delete fields.referencedNumber;
+    if (!fields.referencedNumber) warnings.push("Storno erkannt, aber keine Nummer der stornierten Rechnung – bitte die Rechnung wählen");
+  } else {
+    fields.kind = { value: "invoice", confidence: model.kind?.confidence ?? 0.7, source: model.kind ? "llm" : "rules" };
+    delete fields.referencedNumber;
+  }
   fields.number = combine(model.number, rules.supplierInvoiceNumber);
   if (fields.number && !compactText(text).includes(compactText(fields.number.value))) {
     fields.number = { ...fields.number, confidence: Math.min(fields.number.confidence, 0.4), note: "nicht wörtlich im PDF-Text gefunden" };
@@ -218,11 +272,12 @@ export function finishExtraction(
   }
   if (items) fields.items = items;
   else delete fields.items;
-  const fallback = printed ? fallbackItems(printed, taxMode.value, fields.number?.value) : null;
+  const fallback = printed ? fallbackItems(printed, taxMode.value, fields.number?.value, fields.kind?.value, fields.referencedNumber?.value) : null;
   if (!items && !fallback) warnings.push("Weder Positionen noch Summen erkannt – Positionen bitte von Hand erfassen");
 
-  // paid
-  const paidRule = paidHint(text);
+  // paid (a storno isn't paid; it settles its invoice)
+  const paidRule = storno ? null : paidHint(text);
+  if (storno) delete fields.paid;
   if (!fields.paid && paidRule) fields.paid = { value: paidRule, confidence: 0.6, source: "rules" };
   else if (fields.paid && !fields.paid.value.paidAt && paidRule?.paidAt) fields.paid = { ...fields.paid, value: { paid: true, paidAt: paidRule.paidAt } };
 

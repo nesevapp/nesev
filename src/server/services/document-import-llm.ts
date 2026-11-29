@@ -9,13 +9,15 @@ import { eurToCents, normalizeUid, parseDate } from "./receipt-parse";
 
 const nullable = (type: string) => ({ type: [type, "null"] });
 
-const CONFIDENCE_KEYS = ["invoiceNumber", "issueDate", "dueDate", "servicePeriod", "client", "items", "totals", "taxMode", "paid"] as const;
+const CONFIDENCE_KEYS = ["documentKind", "invoiceNumber", "issueDate", "dueDate", "servicePeriod", "client", "items", "totals", "taxMode", "paid"] as const;
 type ConfidenceKey = (typeof CONFIDENCE_KEYS)[number];
 
 export const IMPORT_SCHEMA = {
   type: "object",
   properties: {
+    documentKind: { type: "string", enum: ["invoice", "storno"] },
     invoiceNumber: nullable("string"),
+    referencedInvoiceNumber: nullable("string"),
     issueDate: nullable("string"),
     dueDate: nullable("string"),
     servicePeriodStart: nullable("string"),
@@ -75,7 +77,9 @@ export const IMPORT_SCHEMA = {
     },
   },
   required: [
+    "documentKind",
     "invoiceNumber",
+    "referencedInvoiceNumber",
     "issueDate",
     "dueDate",
     "servicePeriodStart",
@@ -111,7 +115,9 @@ export function buildImportPrompt(text: string, ctx: ImportPromptContext): { sys
     "Du liest eine AUSGANGSRECHNUNG aus und antwortest ausschließlich mit JSON nach dem vorgegebenen Schema.",
     `Die Rechnung haben wir selbst ausgestellt${own ? ` (${own})` : ""}: wir sind der Rechnungsaussteller/Verkäufer. Unsere eigenen Daten (Name, Adresse, UID, IBAN, Bankverbindung) gehören NIE in „client“.`,
     "Regeln:",
-    "- invoiceNumber: Rechnungsnummer genau wie gedruckt (z. B. „RE-1/2026“, „2026-015“), keine Kundennummer, keine Auftragsnummer.",
+    "- documentKind: „storno“, wenn das Dokument eine Rechnung storniert oder korrigiert (Stornorechnung, Storno, Rechnungskorrektur, Gutschrift, negative Beträge), sonst „invoice“.",
+    "- invoiceNumber: Nummer DIESES Dokuments genau wie gedruckt (z. B. „RE-1/2026“, „2026-015“), keine Kundennummer, keine Auftragsnummer.",
+    "- referencedInvoiceNumber: bei einem Storno die Nummer der stornierten/korrigierten Rechnung (z. B. aus „Storno zu Rechnung RE-7/2026“), sonst null.",
     "- issueDate, dueDate, servicePeriodStart, servicePeriodEnd, paidDate: Datum im Format YYYY-MM-DD. Leistungsdatum an einem Tag: Beginn = Ende. Monat als Zeitraum: erster bis letzter Tag.",
     "- subject: Betreff der Rechnung, falls vorhanden (z. B. „Website-Relaunch“), sonst null.",
     "- client: Rechnungsempfänger (Kunde) mit Name (Firma oder Person), Ansprechperson (z. B. „z. H. …“), Straße, PLZ, Ort, ISO-Ländercode (AT, DE, …), UID des Kunden ohne Leerzeichen, E-Mail. Was nicht gedruckt ist: null.",
@@ -121,7 +127,7 @@ export function buildImportPrompt(text: string, ctx: ImportPromptContext): { sys
     "- items: jede Rechnungsposition in Reihenfolge: title (Bezeichnung), description (Zusatztext oder null), quantity (Menge, Zahl), unit (Einheit wie „Std.“, „Stk.“, „Pauschal“), unitPrice (Einzelpreis NETTO), taxRatePercent (z. B. 20, 10, 13, 0), discountPercent (Rabatt in Prozent oder null), lineTotal (Positionssumme netto). Keine Summenzeilen als Position.",
     "- netTotal, taxTotal, grossTotal: Nettosumme, Umsatzsteuer gesamt, Gesamtbetrag (brutto) wie gedruckt.",
     "- taxLines: USt-Aufschlüsselung je Steuersatz (ratePercent, net, tax). Ohne USt (Reverse Charge, Kleinunternehmer): ein Eintrag mit ratePercent 0.",
-    "- Beträge als Zahl mit Punkt als Dezimaltrennzeichen (z. B. 1250.5), keine Tausendertrennzeichen, kein Währungszeichen.",
+    "- Beträge als Zahl mit Punkt als Dezimaltrennzeichen (z. B. 1250.5), keine Tausendertrennzeichen, kein Währungszeichen. Negative Beträge (z. B. bei einem Storno) mit Minus übernehmen.",
     "- paid: true nur, wenn die Rechnung als bezahlt ausgewiesen ist (z. B. „Betrag dankend erhalten“, „bereits bezahlt“, „Bezahlt am …“); dann paidDate, falls gedruckt.",
     "- confidence: deine Sicherheit je Bereich zwischen 0 und 1.",
     "- Was nicht auf der Rechnung steht: null. Nichts erfinden.",
@@ -131,7 +137,9 @@ export function buildImportPrompt(text: string, ctx: ImportPromptContext): { sys
 }
 
 export interface ImportLlmOutput {
+  documentKind?: string | null;
   invoiceNumber?: string | null;
+  referencedInvoiceNumber?: string | null;
   issueDate?: string | null;
   dueDate?: string | null;
   servicePeriodStart?: string | null;
@@ -197,6 +205,11 @@ export function mapItem(r: NonNullable<ImportLlmOutput["items"]>[number]): Impor
   const lineTotal = eurToCents(r.lineTotal);
   const discountBp = percentBp(r.discountPercent) ?? 0;
   if (quantity === 0) quantity = 1000;
+  // "-1 x 100,00": the sign belongs to the price (quantities stay positive)
+  if (quantity < 0) {
+    quantity = -quantity;
+    if (unitPrice != null) unitPrice = -unitPrice;
+  }
   if (unitPrice == null) {
     if (lineTotal == null) return null;
     // only the line total: one unit at that price, unless the quantity divides it exactly
@@ -271,9 +284,23 @@ export function mapImportOutput(out: ImportLlmOutput): MappedImport {
     tax ??= Math.round((net * rate) / 10000);
     taxLines.push({ taxRateBp: rate, netCents: net, taxCents: tax, grossCents: net + tax });
   }
-  const netTotal = eurToCents(out.netTotal);
-  const taxTotal = eurToCents(out.taxTotal);
-  const grossTotal = eurToCents(out.grossTotal);
+  let netTotal = eurToCents(out.netTotal);
+  let taxTotal = eurToCents(out.taxTotal);
+  let grossTotal = eurToCents(out.grossTotal);
+  // a storno: negative totals (or the model says so). Credit notes store POSITIVE amounts: flip every sign.
+  const negative = (grossTotal ?? netTotal ?? 0) < 0;
+  const storno = out.documentKind === "storno" || negative;
+  fields.kind = { value: storno ? "credit_note" : "invoice", confidence: storno && negative ? Math.max(c("documentKind"), 0.85) : c("documentKind"), source: "llm" };
+  if (storno && negative) {
+    const flip = (n: number | null) => (n == null ? null : -n);
+    netTotal = flip(netTotal);
+    taxTotal = flip(taxTotal);
+    grossTotal = flip(grossTotal);
+    for (const r of taxLines) Object.assign(r, { netCents: -r.netCents, taxCents: -r.taxCents, grossCents: -r.grossCents });
+    if (fields.items) fields.items = { ...fields.items, value: fields.items.value.map((i) => ({ ...i, unitPriceCents: -i.unitPriceCents })) };
+  }
+  const ref = str(out.referencedInvoiceNumber);
+  if (storno && ref && ref !== number) fields.referencedNumber = llm(ref.slice(0, 60), "documentKind");
   if (netTotal != null || grossTotal != null || taxLines.length) {
     fields.totals = llm(
       { netCents: netTotal, taxCents: taxTotal, grossCents: grossTotal, taxLines: taxLines.sort((a, b) => b.taxRateBp - a.taxRateBp) },

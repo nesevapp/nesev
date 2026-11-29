@@ -60,8 +60,20 @@ export interface ImportClient {
   email: string;
 }
 
+/**
+ * What the PDF is: an invoice, or a cancellation / correction (Stornorechnung, Rechnungskorrektur, Gutschrift) that the
+ * old tool may have numbered in the invoice series. A storno is imported as a credit note of its invoice.
+ */
+export type ImportKind = "invoice" | "credit_note";
+
+export const IMPORT_KIND_LABELS: Record<ImportKind, string> = { invoice: "Rechnung", credit_note: "Storno (Gutschrift)" };
+
 export interface ImportFields {
-  /** invoice number, verbatim as printed ("RE-1/2026") */
+  /** invoice or storno/correction; amounts of a storno are stored positive (credit notes store positive amounts) */
+  kind?: FieldSuggestion<ImportKind>;
+  /** a storno's invoice number, verbatim ("RE-7/2026") */
+  referencedNumber?: FieldSuggestion<string>;
+  /** document number, verbatim as printed ("RE-1/2026") */
   number?: FieldSuggestion<string>;
   issueDate?: FieldSuggestion<string>;
   dueDate?: FieldSuggestion<string>;
@@ -102,6 +114,8 @@ export interface ImportExtraction {
 }
 
 export const IMPORT_FIELD_LABELS: Record<ImportFieldKey, string> = {
+  kind: "Art",
+  referencedNumber: "Zu Rechnung",
   number: "Rechnungsnummer",
   issueDate: "Rechnungsdatum",
   dueDate: "Fällig am",
@@ -122,16 +136,24 @@ export const IMPORT_FIELD_LABELS: Record<ImportFieldKey, string> = {
   paid: "Bezahlt",
 };
 
-/** Title of the fallback lines. */
-export const fallbackItemTitle = (number: string | null | undefined) =>
-  number?.trim() ? `Leistungen lt. Rechnung ${number.trim()}` : "Leistungen lt. Rechnung";
+/** Title of the fallback lines; a storno names the invoice it cancels. */
+export const fallbackItemTitle = (number: string | null | undefined, kind: ImportKind = "invoice", referencedNumber?: string | null) => {
+  if (kind === "credit_note") return referencedNumber?.trim() ? `Storno zu Rechnung ${referencedNumber.trim()}` : number?.trim() ? `Storno lt. Beleg ${number.trim()}` : "Storno";
+  return number?.trim() ? `Leistungen lt. Rechnung ${number.trim()}` : "Leistungen lt. Rechnung";
+};
 
 /**
  * One line per tax rate with the printed net amount, so the totals match the PDF (apart from cent differences
  * when the other tool rounded tax per line). Outside AT_DOMESTIC every line is 0 %.
  */
-export function fallbackItems(totals: ImportTotals, taxMode: TaxMode, number?: string | null): ImportItem[] | null {
-  const title = fallbackItemTitle(number);
+export function fallbackItems(
+  totals: ImportTotals,
+  taxMode: TaxMode,
+  number?: string | null,
+  kind: ImportKind = "invoice",
+  referencedNumber?: string | null,
+): ImportItem[] | null {
+  const title = fallbackItemTitle(number, kind, referencedNumber);
   const line = (netCents: number, taxRateBp: number): ImportItem => ({
     title,
     description: "",
@@ -204,6 +226,8 @@ export interface ImportListItem {
   clientName: string | null;
   issueDate: string | null;
   grossCents: number | null;
+  /** storno / correction (from the analysis) */
+  kind: ImportKind | null;
   /** the imported document's number (status imported) */
   documentNumber: string | null;
 }
@@ -213,6 +237,22 @@ export type ImportTextSource = TextSource;
 /** Highest imported invoice number per year (for the numbering hint). */
 export interface ImportNumberingYear {
   year: number;
+  /** imported invoices and credit notes (stornos numbered in the invoice series count too) */
   count: number;
+  /** of which credit notes */
+  creditNotes: number;
   highest: string;
+}
+
+/** A finalized invoice a storno can be imported for (GET /api/document-imports/credit-targets). */
+export interface CreditTarget {
+  id: number;
+  number: string;
+  issueDate: string;
+  clientName: string;
+  taxMode: TaxMode;
+  grossCents: number;
+  /** finalized credit notes so far */
+  creditedCents: number;
+  source: "nesev" | "import";
 }

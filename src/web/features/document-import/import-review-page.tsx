@@ -7,7 +7,7 @@ import { AlertTriangle, ArrowLeft, Check, FileDown, Loader2, Rows3, ScanText, Sk
 import { toast } from "sonner";
 import { COUNTRY_OPTIONS } from "@shared/countries";
 import { todayIso } from "@shared/dates";
-import { compareTotals, fallbackItems, type ImportFields, type ImportItem } from "@shared/document-import";
+import { compareTotals, fallbackItems, IMPORT_KIND_LABELS, type ImportFields, type ImportItem } from "@shared/document-import";
 import { formatCents } from "@shared/money";
 import { formatClientNumber } from "@shared/schemas/client";
 import { importCommitSchema } from "@shared/schemas/document-import";
@@ -27,6 +27,7 @@ import {
   apiErrorMessage,
   type Client,
   type DocumentImportDetail,
+  documentImportCreditTargetsQuery,
   documentImportFileUrl,
   documentImportQuery,
   documentImportsQuery,
@@ -53,18 +54,24 @@ function defaultsFrom(d: DocumentImportDetail): Values {
   // the model's lines when they reproduce the totals (or there is nothing else), else one line per rate
   const items = f.items && (d.result?.itemsMatchTotals || !d.result?.fallbackItems) ? f.items.value : (d.result?.fallbackItems ?? f.items?.value);
   const issueDate = f.issueDate?.value ?? todayIso();
+  const storno = f.kind?.value === "credit_note";
+  const parent = storno ? d.referencedInvoice : null;
   return {
+    type: storno ? "credit_note" : "invoice",
+    parentId: parent?.id ?? null,
     number: f.number?.value ?? "",
     issueDate,
     dueDate: f.dueDate?.value ?? null,
     servicePeriodStart: f.servicePeriodStart?.value ?? null,
     servicePeriodEnd: f.servicePeriodEnd?.value ?? null,
     title: f.title?.value ?? "",
-    taxMode,
+    // a storno keeps its invoice's tax mode
+    taxMode: parent?.taxMode ?? taxMode,
     clientId: best?.id ?? null,
     client: {
       type: f.clientUid || LEGAL_FORM.test(name) || !name ? "company" : "person",
-      name,
+      // a storno takes the invoice's client (the server uses the invoice's snapshot)
+      name: name || parent?.clientName || "",
       contactPerson: f.clientContactPerson?.value ?? "",
       street: f.clientStreet?.value ?? "",
       zip: f.clientZip?.value ?? "",
@@ -74,7 +81,7 @@ function defaultsFrom(d: DocumentImportDetail): Values {
       email: f.clientEmail?.value ?? "",
     },
     items: items?.length ? toForm(items) : [newItem()],
-    paidAt: f.paid?.value.paid ? (f.paid.value.paidAt ?? issueDate) : null,
+    paidAt: !storno && f.paid?.value.paid ? (f.paid.value.paidAt ?? issueDate) : null,
     confirmDifference: false,
   };
 }
@@ -126,6 +133,15 @@ function Review({ d }: { d: DocumentImportDetail }) {
   const paidAt = useWatch({ control, name: "paidAt" });
   const number = useWatch({ control, name: "number" });
   const confirmDifference = useWatch({ control, name: "confirmDifference" });
+  const type = useWatch({ control, name: "type" });
+  const parentId = useWatch({ control, name: "parentId" });
+  const isStorno = type === "credit_note";
+  const { data: targets = [] } = useQuery({ ...documentImportCreditTargetsQuery, enabled: isStorno });
+  const parent = targets.find((t) => t.id === parentId) ?? (d.referencedInvoice?.id === parentId ? d.referencedInvoice : null);
+  const refNumber = f.referencedNumber?.value ?? null;
+  /** referenced invoice not in nesev yet: import it first */
+  const missingParent = isStorno && !parent && refNumber && !d.referencedInvoice ? refNumber : null;
+  const creditLeft = parent ? parent.grossCents - parent.creditedCents : null;
   const [clientMode, setClientMode] = useState<"existing" | "new">(form.getValues("clientId") ? "existing" : "new");
   const [itemsKey, setItemsKey] = useState(0);
 
@@ -135,7 +151,23 @@ function Review({ d }: { d: DocumentImportDetail }) {
     printed,
   );
   const grossDiff = cmp.grossDiffCents != null && cmp.grossDiffCents !== 0;
-  const fallback = printed ? fallbackItems(printed, taxMode, number) : null;
+  const overCredit = isStorno && creditLeft != null && cmp.computed.grossCents > creditLeft;
+  const fallback = printed ? fallbackItems(printed, taxMode, number, type ?? "invoice", parent?.number ?? refNumber) : null;
+
+  const setType = (next: "invoice" | "credit_note") => {
+    form.setValue("type", next, { shouldDirty: true });
+    if (next === "credit_note") {
+      form.setValue("paidAt", null);
+      if (!form.getValues("parentId") && d.referencedInvoice) pickParent(d.referencedInvoice);
+    } else form.setValue("parentId", null);
+  };
+
+  const pickParent = (t: { id: number; taxMode: TaxMode; clientName: string } | null) => {
+    form.setValue("parentId", t?.id ?? null, { shouldDirty: true });
+    if (!t) return;
+    form.setValue("taxMode", t.taxMode);
+    if (!form.getValues("client.name")) form.setValue("client.name", t.clientName);
+  };
 
   const setItems = (next: ImportItem[]) => {
     form.setValue("items", toForm(next), { shouldDirty: true });
@@ -162,6 +194,26 @@ function Review({ d }: { d: DocumentImportDetail }) {
   };
 
   const onSubmit = form.handleSubmit((values) => {
+    if (values.type === "credit_note") {
+      commit.mutate(
+        { id: d.id, json: { ...values, clientId: null, paidAt: null } },
+        {
+          onSuccess: (res) => {
+            toast.success(`Storno ${res.number} importiert`, {
+              description: parent ? `Gutschrift zu Rechnung ${parent.number}` : undefined,
+              action: { label: "Öffnen", onClick: () => void navigate({ to: "/credit-notes/$id", params: { id: res.documentId } }) },
+            });
+            void goNext();
+          },
+          onError: (err) => {
+            const message = apiErrorMessage(err);
+            if (/Nummer/.test(message)) form.setError("number", { message });
+            toast.error(message);
+          },
+        },
+      );
+      return;
+    }
     if (clientMode === "existing" && !values.clientId) {
       form.setError("clientId", { message: "Bitte einen Kunden wählen oder „Neuen Kunden anlegen“" });
       return;
@@ -258,7 +310,11 @@ function Review({ d }: { d: DocumentImportDetail }) {
               {d.status === "imported" && d.documentId ? (
                 <p>
                   Bereits importiert als{" "}
-                  <Link to="/invoices/$id" params={{ id: d.documentId }} className="font-medium underline underline-offset-2">
+                  <Link
+                    to={f.kind?.value === "credit_note" ? "/credit-notes/$id" : "/invoices/$id"}
+                    params={{ id: d.documentId }}
+                    className="font-medium underline underline-offset-2"
+                  >
                     {d.documentNumber ?? "Rechnung"}
                   </Link>
                   .
@@ -308,6 +364,25 @@ function Review({ d }: { d: DocumentImportDetail }) {
                   </div>
                 )}
 
+                <section className="flex flex-wrap items-center gap-3">
+                  <span className="text-sm font-medium">
+                    <SuggestedLabel label="Art" s={f.kind} />
+                  </span>
+                  <div className="inline-flex rounded-md border p-0.5 text-sm">
+                    {(["invoice", "credit_note"] as const).map((k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        className={cn("rounded px-2.5 py-1", type === k ? "bg-secondary font-medium" : "text-muted-foreground hover:text-foreground")}
+                        onClick={() => setType(k)}
+                      >
+                        {IMPORT_KIND_LABELS[k]}
+                      </button>
+                    ))}
+                  </div>
+                  {f.kind?.note && <span className="text-xs text-muted-foreground">{f.kind.note}</span>}
+                </section>
+
                 <section className="grid gap-4 sm:grid-cols-2">
                   <TextInput control={control} name="number" label="Rechnungsnummer" s={f.number} className="tabular" />
                   <TextInput control={control} name="title" label="Betreff" s={f.title} placeholder="optional" />
@@ -317,6 +392,62 @@ function Review({ d }: { d: DocumentImportDetail }) {
                   <DateInput control={control} name="servicePeriodEnd" label="Leistung bis" s={f.servicePeriodEnd} />
                 </section>
 
+                {isStorno ? (
+                  <section className="space-y-3 border-t pt-5">
+                    <h2 className="text-sm font-semibold">Storno zu Rechnung</h2>
+                    <FormField
+                      control={control}
+                      name="parentId"
+                      render={({ fieldState }) => (
+                        <FormItem>
+                          <FormLabel>
+                            <SuggestedLabel label="Zu Rechnung" s={f.referencedNumber} />
+                          </FormLabel>
+                          <Select value={parentId ? String(parentId) : ""} onValueChange={(v) => pickParent(targets.find((t) => t.id === Number(v)) ?? null)}>
+                            <FormControl>
+                              <SelectTrigger className="w-full" aria-invalid={!!fieldState.error}>
+                                <SelectValue placeholder="Rechnung wählen" />
+                              </SelectTrigger>
+                            </FormControl>
+                            <SelectContent>
+                              {targets.map((t) => (
+                                <SelectItem key={t.id} value={String(t.id)}>
+                                  <span className="tabular">{t.number}</span> · {t.clientName} · {formatCents(t.grossCents)}
+                                  {t.creditedCents > 0 && ` (noch ${formatCents(t.grossCents - t.creditedCents)})`}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    {missingParent && (
+                      <div className="flex gap-2 rounded-lg border border-danger-border bg-danger-muted px-4 py-3 text-sm text-danger">
+                        <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                        Zuerst Rechnung {missingParent} importieren – das Storno bezieht sich auf sie.
+                      </div>
+                    )}
+                    {parent && (
+                      <p className="text-sm text-muted-foreground">
+                        Kunde und Steuermodus kommen von der Rechnung: {parent.clientName} · {TAX_MODE_LABELS[parent.taxMode]} · Rechnungsbetrag{" "}
+                        <span className="tabular">{formatCents(parent.grossCents)}</span>
+                        {parent.creditedCents > 0 && (
+                          <>
+                            , bereits gutgeschrieben <span className="tabular">{formatCents(parent.creditedCents)}</span>
+                          </>
+                        )}
+                        . Ein Teilstorno ist möglich; die Rechnung gilt erst als erledigt, wenn sie ganz storniert oder bezahlt ist.
+                      </p>
+                    )}
+                    {overCredit && (
+                      <div className="flex gap-2 rounded-lg border border-danger-border bg-danger-muted px-4 py-3 text-sm text-danger">
+                        <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                        Das Storno ({formatCents(cmp.computed.grossCents)}) übersteigt, was von Rechnung {parent!.number} noch offen ist ({formatCents(creditLeft!)}).
+                      </div>
+                    )}
+                  </section>
+                ) : (
                 <section className="space-y-3 border-t pt-5">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="mr-auto text-sm font-semibold">Kunde</h2>
@@ -432,6 +563,7 @@ function Review({ d }: { d: DocumentImportDetail }) {
                     <TextInput control={control} name="client.email" label="E-Mail" s={f.clientEmail} />
                   </div>
                 </section>
+                )}
 
                 <section className="space-y-3 border-t pt-5">
                   <div className="flex flex-wrap items-end gap-3">
@@ -443,9 +575,9 @@ function Review({ d }: { d: DocumentImportDetail }) {
                           <FormLabel>
                             <SuggestedLabel label="Steuermodus" s={f.taxMode} />
                           </FormLabel>
-                          <Select value={field.value} onValueChange={(v) => field.onChange(v as TaxMode)}>
+                          <Select value={field.value} onValueChange={(v) => field.onChange(v as TaxMode)} disabled={isStorno && !!parent}>
                             <FormControl>
-                              <SelectTrigger className="w-full">
+                              <SelectTrigger className="w-full" title={isStorno && parent ? "wie die Rechnung" : undefined}>
                                 <SelectValue />
                               </SelectTrigger>
                             </FormControl>
@@ -504,6 +636,7 @@ function Review({ d }: { d: DocumentImportDetail }) {
                   )}
                 </section>
 
+                {!isStorno && (
                 <section className="flex flex-wrap items-end gap-4 border-t pt-5">
                   <label className="flex h-9 items-center gap-2 text-sm">
                     <Switch checked={paidAt != null} onCheckedChange={(v) => form.setValue("paidAt", v ? (form.getValues("issueDate") || todayIso()) : null)} />
@@ -518,11 +651,15 @@ function Review({ d }: { d: DocumentImportDetail }) {
                       : "Bleibt offen – eine spätere Zahlung kann im Bankabgleich zugeordnet werden."}
                   </p>
                 </section>
+                )}
 
                 <div className="sticky bottom-0 flex flex-wrap items-center gap-3 border-t bg-background py-4">
-                  <Button type="submit" disabled={commit.isPending || (grossDiff && !confirmDifference)}>
+                  <Button
+                    type="submit"
+                    disabled={commit.isPending || (grossDiff && !confirmDifference) || (isStorno && (!parent || overCredit))}
+                  >
                     {commit.isPending ? <Loader2 className="animate-spin" /> : <Check />}
-                    Importieren
+                    {isStorno ? "Als Storno importieren" : "Importieren"}
                   </Button>
                   <span className="text-xs text-muted-foreground">Danach geht es mit der nächsten Rechnung weiter.</span>
                 </div>

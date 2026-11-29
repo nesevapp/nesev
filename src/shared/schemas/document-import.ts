@@ -30,6 +30,10 @@ export const importClientSchema = z.object({
 /** POST /api/document-imports/:id/import – the reviewed values. */
 export const importCommitSchema = z
   .object({
+    /** "credit_note": a storno/correction of `parentId` (client and tax mode come from that invoice) */
+    type: z.enum(["invoice", "credit_note"]).default("invoice"),
+    /** the invoice a storno belongs to (finalized, nesev's own or imported) */
+    parentId: z.number().int().positive().nullable().default(null),
     /** verbatim as on the PDF (user-editable); unique across all documents */
     number: text(60).min(1, "Rechnungsnummer ist erforderlich"),
     issueDate: isoDate(),
@@ -47,6 +51,8 @@ export const importCommitSchema = z
     /** the user accepts that the computed gross differs from the gross printed on the PDF */
     confirmDifference: z.boolean().default(false),
   })
+  .refine((v) => v.type === "invoice" || v.parentId != null, { message: "Bitte die Rechnung wählen, zu der das Storno gehört", path: ["parentId"] })
+  .refine((v) => v.type === "invoice" || !v.paidAt, { message: "Ein Storno wird nicht bezahlt", path: ["paidAt"] })
   .refine((v) => !v.servicePeriodStart || !v.servicePeriodEnd || v.servicePeriodEnd >= v.servicePeriodStart, {
     message: "Leistungszeitraum: Ende liegt vor dem Beginn",
     path: ["servicePeriodEnd"],

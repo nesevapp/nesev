@@ -71,8 +71,9 @@ export function NumberingHint({ className }: { className?: string }) {
           {years.map((y, i) => (
             <span key={y.year}>
               {i > 0 && " · "}
-              {y.year}: höchste importierte Nummer <span className="tabular font-medium">{y.highest}</span> ({y.count}{" "}
-              {y.count === 1 ? "Rechnung" : "Rechnungen"})
+              {y.year}: höchste importierte Nummer <span className="tabular font-medium">{y.highest}</span> ({y.count - y.creditNotes}{" "}
+              {y.count - y.creditNotes === 1 ? "Rechnung" : "Rechnungen"}
+              {y.creditNotes > 0 && `, ${y.creditNotes} ${y.creditNotes === 1 ? "Storno" : "Stornos"}`})
             </span>
           ))}
         </div>

@@ -7,7 +7,11 @@ import { compareTotals, fallbackItems, type ImportExtraction } from "../../share
 import { DEFAULT_OCR_SETTINGS } from "../../shared/receipts";
 import { importCommitSchema, type ImportCommitInput } from "../../shared/schemas/document-import";
 import { createTestDb } from "../db/client";
-import { bankAccounts, bankMatches, bankTransactions, documentImports, documentItems, documents } from "../db/schema";
+import { bankAccounts, bankMatches, bankTransactions, documentImports, documentItems, documents, settings } from "../db/schema";
+import { nextNumber } from "../lib/numbering";
+import { parsePeriod } from "../../shared/tax-report";
+import { computeEar, computeUva } from "./tax";
+import { getDashboard } from "./dashboard";
 import type { LlamaEndpoint } from "../lib/llama/server";
 import { createClient } from "./clients";
 import {
@@ -351,7 +355,7 @@ describe("import", () => {
     expect(existsSync(join(dataDir, item.storedPath!))).toBe(false);
     const row = getImport(db, item.id);
     expect(row).toMatchObject({ status: "imported", documentId: res.documentId, storedPath: null, documentNumber: "RE-3/2026" });
-    expect(importNumbering(db)).toEqual([{ year: 2026, count: 1, highest: "RE-3/2026" }]);
+    expect(importNumbering(db)).toEqual([{ year: 2026, count: 1, creditNotes: 0, highest: "RE-3/2026" }]);
   });
 
   test("paid on a date: status paid via the hand-marked payment, nothing open", async () => {
@@ -493,5 +497,188 @@ describe("queue", () => {
     claimNextImport(db);
     expect(recoverStaleImports(db)).toBe(1);
     expect(getImport(db, a.id).status).toBe("queued");
+  });
+});
+
+// --- stornos (cancellations numbered in the invoice series) ------------------------------------------------------
+
+const STORNO_TEXT = `Muster e.U.
+Musterstraße 1, 1010 Wien
+UID: ATU12345675
+
+Beispiel GmbH
+Hauptplatz 3
+8010 Graz
+
+Stornorechnung Nr. RE-8/2026
+Rechnungsdatum: 20.03.2026
+Storno zu Rechnung RE-7/2026 vom 15.03.2026
+
+1 Webdesign 10 Std. -95,00 -950,00
+2 Hosting 1 Pauschal -120,00 -120,00
+
+Summe netto -1.070,00
+USt 20 % -214,00
+Gesamtbetrag -1.284,00`;
+
+const STORNO_MODEL: ImportLlmOutput = {
+  ...MODEL,
+  documentKind: "storno",
+  invoiceNumber: "RE-8/2026",
+  referencedInvoiceNumber: "RE-7/2026",
+  issueDate: "2026-03-20",
+  dueDate: null,
+  servicePeriodStart: null,
+  servicePeriodEnd: null,
+  items: [
+    { title: "Webdesign", description: null, quantity: 10, unit: "Std.", unitPrice: -95, taxRatePercent: 20, discountPercent: null, lineTotal: -950 },
+    { title: "Hosting", description: null, quantity: 1, unit: "Pauschal", unitPrice: -120, taxRatePercent: 20, discountPercent: null, lineTotal: -120 },
+  ],
+  netTotal: -1070,
+  taxTotal: -214,
+  grossTotal: -1284,
+  taxLines: [{ ratePercent: 20, net: -1070, tax: -214 }],
+};
+
+/** RE-7/2026 imported as an invoice (same lines as commitInput) */
+async function importedInvoice(db: ReturnType<typeof setupDb>, number = "RE-7/2026", over: Partial<ImportCommitInput> = {}) {
+  const item = await staged(db, `inv-${number}`, await analyze({ ...MODEL, invoiceNumber: number }, TEXT.replace("RE-3/2026", number)));
+  return commitImport(db, item.id, commitInput({ number, ...over }), { dataDir });
+}
+
+const stornoInput = (parentId: number | null, over: Partial<ImportCommitInput> = {}) =>
+  commitInput({ type: "credit_note", parentId, number: "RE-8/2026", issueDate: "2026-03-20", dueDate: null, servicePeriodStart: null, servicePeriodEnd: null, ...over });
+
+describe("storno import", () => {
+  test("model: negative amounts become a credit note with positive lines and totals, referenced invoice", async () => {
+    const out = await analyze(STORNO_MODEL, STORNO_TEXT);
+    const f = out.result.fields;
+    expect(f.kind).toMatchObject({ value: "credit_note" });
+    expect(f.kind!.confidence).toBeGreaterThanOrEqual(0.9);
+    expect(f.referencedNumber?.value).toBe("RE-7/2026");
+    expect(f.number?.value).toBe("RE-8/2026");
+    expect(f.items?.value.map((i) => i.unitPriceCents)).toEqual([9500, 12000]);
+    expect(f.totals?.value).toMatchObject({ netCents: 107_000, taxCents: 21_400, grossCents: 128_400 });
+    expect(f.totals?.value.taxLines[0]).toMatchObject({ netCents: 107_000, taxCents: 21_400 });
+    expect(out.result.itemsMatchTotals).toBe(true);
+    expect(out.result.fallbackItems?.[0]?.title).toBe("Storno zu Rechnung RE-7/2026");
+    expect(f.paid).toBeUndefined();
+  });
+
+  test("rules only: storno heading, referenced number and amounts read positive", async () => {
+    const out = await analyze(null, STORNO_TEXT);
+    const f = out.result.fields;
+    expect(f.kind?.value).toBe("credit_note");
+    expect(f.referencedNumber?.value).toBe("RE-7/2026");
+    expect(f.number?.value).toBe("RE-8/2026");
+    expect(f.totals?.value.grossCents).toBe(128_400);
+    expect(out.result.fallbackItems).toEqual([
+      { title: "Storno zu Rechnung RE-7/2026", description: "", quantity: 1000, unit: "", unitPriceCents: 107_000, taxRateBp: 2000, discountBp: 0 },
+    ]);
+  });
+
+  test("a normal invoice with a discount line stays an invoice", async () => {
+    const out = await analyze({ ...MODEL, items: [...MODEL.items!, { title: "Rabatt", quantity: 1, unitPrice: -50, taxRatePercent: 20, lineTotal: -50 }], netTotal: 1020, taxTotal: 204, grossTotal: 1224, taxLines: [{ ratePercent: 20, net: 1020, tax: 204 }] });
+    expect(out.result.fields.kind?.value).toBe("invoice");
+    expect(out.result.fields.items?.value.at(-1)?.unitPriceCents).toBe(-5000);
+  });
+
+  test("import links the invoice and settles it (fully credited → paid via credit, not cash)", async () => {
+    const db = setupDb();
+    const inv = await importedInvoice(db);
+    const item = await staged(db, "storno", await analyze(STORNO_MODEL, STORNO_TEXT));
+    const detail = getImport(db, item.id);
+    expect(detail.referencedInvoice).toMatchObject({ id: inv.documentId, number: "RE-7/2026", grossCents: 128_400, creditedCents: 0, source: "import" });
+    const res = await commitImport(db, item.id, stornoInput(inv.documentId, { clientId: 999 }), { dataDir });
+    expect(res).toMatchObject({ type: "credit_note", number: "RE-8/2026", clientId: getDocument(db, inv.documentId).clientId });
+    const cn = getDocument(db, res.documentId);
+    expect(cn).toMatchObject({ type: "credit_note", status: "final", source: "import", parentId: inv.documentId, taxMode: "AT_DOMESTIC", netCents: 107_000, taxCents: 21_400, grossCents: 128_400 });
+    expect(cn.title).toBe("Storno zu Rechnung RE-7/2026");
+    // the invoice's client snapshot, not the form's client data
+    expect(cn.clientSnapshot).toEqual(getDocument(db, inv.documentId).clientSnapshot);
+    expect(cn.pdfPath).toBe("pdfs/import-RE-8_2026.pdf");
+    const invoice = getDocument(db, inv.documentId);
+    expect(invoice).toMatchObject({ status: "paid", paidAt: "2026-03-20", openCents: 0 });
+    expect(importNumbering(db)).toEqual([{ year: 2026, count: 2, creditNotes: 1, highest: "RE-8/2026" }]);
+
+    // reports: revenue reduced, EAR counts no payment for a credit
+    const uva = computeUva(db, parsePeriod("2026-Q1")!);
+    expect(uva.lines.find((l) => l.kz === "000")!.amountCents).toBe(0);
+    expect(computeEar(db, 2026).incomeCents).toBe(0);
+    expect(getDashboard(db, 2026, "2026-11-29").kpis.revenue.cents).toBe(0);
+  });
+
+  test("partial storno: invoice stays open with the rest", async () => {
+    const db = setupDb();
+    const inv = await importedInvoice(db);
+    const item = await staged(db, "storno-part");
+    const res = await commitImport(db, item.id, stornoInput(inv.documentId, { items: [{ title: "Hosting", quantity: 1000, unitPriceCents: 12000, taxRateBp: 2000 }] }), { dataDir });
+    expect(getDocument(db, res.documentId).grossCents).toBe(14_400);
+    expect(getDocument(db, inv.documentId)).toMatchObject({ status: "final", openCents: 128_400 - 14_400 });
+  });
+
+  test("tax mode must be the invoice's; credit notes may not exceed the invoice (422)", async () => {
+    const db = setupDb();
+    const inv = await importedInvoice(db);
+    const a = await staged(db, "storno-a");
+    await expect(commitImport(db, a.id, stornoInput(inv.documentId, { taxMode: "THIRD_COUNTRY" }), { dataDir })).rejects.toMatchObject({
+      status: 422,
+      message: expect.stringContaining("Steuerart der Rechnung RE-7/2026"),
+    });
+    await expect(
+      commitImport(db, a.id, stornoInput(inv.documentId, { items: [{ title: "Zu viel", quantity: 1000, unitPriceCents: 200_000, taxRateBp: 2000 }], confirmDifference: true }), { dataDir }),
+    ).rejects.toMatchObject({ status: 422, message: expect.stringContaining("Gutschriften übersteigen die Rechnung RE-7/2026") });
+    // two partial stornos together may not exceed it either
+    await commitImport(db, a.id, stornoInput(inv.documentId, { items: [{ title: "Teil", quantity: 1000, unitPriceCents: 100_000, taxRateBp: 2000 }] }), { dataDir });
+    const b = await staged(db, "storno-b");
+    await expect(
+      commitImport(db, b.id, stornoInput(inv.documentId, { number: "RE-9/2026", items: [{ title: "Teil", quantity: 1000, unitPriceCents: 10_000, taxRateBp: 2000 }] }), { dataDir }),
+    ).rejects.toMatchObject({ status: 422 });
+    expect(readdirPdfs().sort()).toEqual(["import-RE-7_2026.pdf", "import-RE-8_2026.pdf"]);
+  });
+
+  test("storno before its invoice: no referenced invoice, import blocked", async () => {
+    const db = setupDb();
+    const item = await staged(db, "storno", await analyze(STORNO_MODEL, STORNO_TEXT));
+    expect(getImport(db, item.id).referencedInvoice).toBeNull();
+    expect(() => importCommitSchema.parse({ ...stornoInput(null) })).toThrow(/Rechnung wählen/);
+    await expect(commitImport(db, item.id, { ...stornoInput(1), parentId: 12345 }, { dataDir })).rejects.toMatchObject({
+      status: 422,
+      message: expect.stringContaining("zuerst die Rechnung importieren"),
+    });
+    expect(getImport(db, item.id).status).toBe("analyzed");
+  });
+
+  test("undo: the storno can go (invoice open again), the invoice can't while the storno exists", async () => {
+    const db = setupDb();
+    const inv = await importedInvoice(db);
+    const item = await staged(db, "storno", await analyze(STORNO_MODEL, STORNO_TEXT));
+    const cn = await commitImport(db, item.id, stornoInput(inv.documentId), { dataDir });
+    expect(undoBlockers(db, inv.documentId)).toEqual(["Gutschrift RE-8/2026"]);
+    await expect(undoImport(db, inv.documentId, { dataDir })).rejects.toMatchObject({ status: 409 });
+    expect(undoBlockers(db, cn.documentId)).toEqual([]);
+    await undoImport(db, cn.documentId, { dataDir });
+    expect(getDocument(db, inv.documentId)).toMatchObject({ status: "final", paidAt: null, openCents: 128_400 });
+    expect(getImport(db, item.id)).toMatchObject({ status: "analyzed", documentId: null });
+    // a hand-marked payment is never reverted by the undo
+    const paid = await importedInvoice(db, "RE-10/2026", { paidAt: "2026-03-18" });
+    const s2 = await staged(db, "storno-2");
+    const cn2 = await commitImport(db, s2.id, stornoInput(paid.documentId, { number: "RE-11/2026" }), { dataDir });
+    await undoImport(db, cn2.documentId, { dataDir });
+    expect(getDocument(db, paid.documentId)).toMatchObject({ status: "paid", paidAt: "2026-03-18" });
+  });
+
+  test("numbering: RE-7 invoice and RE-8 storno imported → the next nesev invoice is RE-9/2026", async () => {
+    const db = setupDb();
+    db.update(settings).set({ numberFormats: { invoice: "RE-{N}/{JJJJ}" } }).run();
+    const client = createClient(db, { type: "company", name: "Früher" } as never);
+    for (let n = 1; n <= 6; n++) {
+      db.insert(documents).values({ type: "invoice", status: "final", number: `RE-${n}/2026`, clientId: client.id, issueDate: "2026-01-10", taxMode: "AT_DOMESTIC", source: "import" }).run();
+    }
+    const inv = await importedInvoice(db);
+    const item = await staged(db, "storno", await analyze(STORNO_MODEL, STORNO_TEXT));
+    await commitImport(db, item.id, stornoInput(inv.documentId), { dataDir });
+    expect(db.transaction((tx) => nextNumber(tx, "invoice", 2026)).number).toBe("RE-9/2026");
+    expect(importNumbering(db)[0]).toMatchObject({ count: 8, creditNotes: 1, highest: "RE-8/2026" });
   });
 });

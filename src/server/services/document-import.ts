@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { copyFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { and, asc, desc, eq, gte, isNotNull, notInArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, ne, notInArray, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { DOCUMENT_TYPE_LABELS } from "../../shared/documents";
 import {
   compareTotals,
+  type CreditTarget,
   IMPORT_MAX_BYTES,
   type ImportExtraction,
   type ImportListItem,
@@ -17,16 +18,17 @@ import { formatCents } from "../../shared/money";
 import type { TextSource } from "../../shared/receipts";
 import type { ImportCommit } from "../../shared/schemas/document-import";
 import { missingSellerFields, sellerMissingMessage } from "../../shared/seller";
-import { requiresClientUid } from "../../shared/tax";
+import { requiresClientUid, TAX_MODE_LABELS, type TaxMode } from "../../shared/tax";
 import type { ClientSnapshot } from "../../shared/types";
 import { calcTotals } from "../../shared/totals";
 import type { DbOrTx } from "../db/client";
-import { bankMatches, type Client, clients, type DocumentImport, documentImports, documentItems, documents, reminders } from "../db/schema";
+import { bankMatches, type Client, clients, type Document, type DocumentImport, documentImports, documentItems, documents, reminders } from "../db/schema";
 import { DATA_DIR } from "../lib/paths";
 import { AbortedError } from "../lib/ocr/run";
-import { createClient, getClient } from "./clients";
+import { clientSnapshot, createClient, getClient } from "./clients";
 import { analyzeImport, type ImportAnalyzeOutput } from "./document-import-pipeline";
-import { changeStatus } from "./documents";
+import { creditedCentsByInvoice, lastPaymentDate } from "./bank";
+import { changeStatus, settleInvoice } from "./documents";
 import { getLlamaLease, getLlamaServer } from "./receipt-llama";
 import { normalizeSupplierName, normalizeUid } from "./receipt-parse";
 import { getReceiptWorker } from "./receipt-queue";
@@ -67,6 +69,8 @@ export type ImportDetail = ImportRowDTO & {
   documentNumber: string | null;
   /** the suggested number already belongs to a document (e.g. the same invoice uploaded twice) */
   numberConflict: string | null;
+  /** a storno's invoice, found by the referenced number (null: not found / not imported yet) */
+  referencedInvoice: CreditTarget | null;
 };
 
 const now = () => new Date().toISOString();
@@ -207,6 +211,7 @@ export function listImports(db: DbOrTx, status: "open" | "all" = "open"): Import
       clientName: f?.clientName?.value ?? null,
       issueDate: f?.issueDate?.value ?? null,
       grossCents: f?.totals?.value.grossCents ?? null,
+      kind: f?.kind?.value ?? null,
       documentNumber: documentNumber ?? null,
     };
   });
@@ -258,30 +263,79 @@ export function getImport(db: DbOrTx, id: number): ImportDetail {
     ? (db.select({ number: documents.number }).from(documents).where(eq(documents.id, row.documentId)).get()?.number ?? null)
     : null;
   const suggested = row.status === "imported" ? null : f?.number?.value?.trim();
+  const ref = f?.kind?.value === "credit_note" ? f.referencedNumber?.value?.trim() : undefined;
   return {
     ...row,
     clientMatches: matchClients(db, f?.clientName?.value, f?.clientUid?.value),
     documentNumber,
     numberConflict: suggested ? numberTaken(db, suggested) : null,
+    referencedInvoice: ref ? (creditTargets(db, { number: ref })[0] ?? null) : null,
   };
 }
 
-/** Highest imported invoice number per year of the issue date (natural order), for the numbering hint. */
+/**
+ * Finalized invoices (nesev's own and imported) a storno can be imported for, newest first, with what their credit
+ * notes already cover. `number` narrows to one invoice.
+ */
+export function creditTargets(db: DbOrTx, filter: { number?: string } = {}): CreditTarget[] {
+  const rows = db
+    .select({
+      id: documents.id,
+      number: documents.number,
+      issueDate: documents.issueDate,
+      snapshot: documents.clientSnapshot,
+      clientName: clients.name,
+      taxMode: documents.taxMode,
+      grossCents: documents.grossCents,
+      source: documents.source,
+    })
+    .from(documents)
+    .leftJoin(clients, eq(clients.id, documents.clientId))
+    .where(
+      and(
+        eq(documents.type, "invoice"),
+        ne(documents.status, "draft"),
+        isNotNull(documents.number),
+        filter.number ? eq(documents.number, filter.number) : undefined,
+      ),
+    )
+    .orderBy(desc(documents.issueDate), desc(documents.id))
+    .all();
+  const credited = creditedCentsByInvoice(db, rows.map((r) => r.id));
+  return rows.map((r) => ({
+    id: r.id,
+    number: r.number!,
+    issueDate: r.issueDate,
+    clientName: r.snapshot?.name ?? r.clientName ?? "",
+    taxMode: r.taxMode,
+    grossCents: r.grossCents,
+    creditedCents: credited.get(r.id) ?? 0,
+    source: r.source,
+  }));
+}
+
+/**
+ * Highest imported number per year of the issue date (natural order), for the numbering hint. Imported stornos
+ * count too: the old tool may have numbered them in the invoice series (RE-8/2026 = storno of RE-7/2026).
+ */
 export function importNumbering(db: DbOrTx): ImportNumberingYear[] {
   const rows = db
-    .select({ number: documents.number, issueDate: documents.issueDate })
+    .select({ number: documents.number, issueDate: documents.issueDate, type: documents.type })
     .from(documents)
-    .where(and(eq(documents.source, "import"), eq(documents.type, "invoice"), isNotNull(documents.number)))
+    .where(and(eq(documents.source, "import"), inArray(documents.type, ["invoice", "credit_note"]), isNotNull(documents.number)))
     .all();
-  const byYear = new Map<number, string[]>();
+  const byYear = new Map<number, { numbers: string[]; creditNotes: number }>();
   for (const r of rows) {
     const year = Number(r.issueDate.slice(0, 4));
-    byYear.set(year, [...(byYear.get(year) ?? []), r.number!]);
+    const y = byYear.get(year) ?? { numbers: [], creditNotes: 0 };
+    y.numbers.push(r.number!);
+    if (r.type === "credit_note") y.creditNotes++;
+    byYear.set(year, y);
   }
   const collator = new Intl.Collator("de", { numeric: true });
   return [...byYear.entries()]
     .sort((a, b) => b[0] - a[0])
-    .map(([year, numbers]) => ({ year, count: numbers.length, highest: [...numbers].sort(collator.compare).at(-1)! }));
+    .map(([year, y]) => ({ year, count: y.numbers.length, creditNotes: y.creditNotes, highest: [...y.numbers].sort(collator.compare).at(-1)! }));
 }
 
 // --- queue -----------------------------------------------------------------------------------------------
@@ -517,15 +571,42 @@ function numberTaken(db: DbOrTx, number: string): string | null {
 
 export interface ImportCommitResult {
   documentId: number;
+  type: "invoice" | "credit_note";
   number: string;
   clientId: number;
   createdClient: boolean;
 }
 
 /**
+ * The invoice a storno is imported for. Mirrors checkCreditNote in services/documents.ts (same German 422s): a
+ * finalized invoice, the same tax mode, and all its finalized credit notes plus this one within its gross.
+ */
+function checkStornoParent(db: DbOrTx, parentId: number, taxMode: TaxMode, grossCents: number): Document {
+  const parent = db.select().from(documents).where(eq(documents.id, parentId)).get();
+  if (!parent || parent.type !== "invoice" || parent.status === "draft") {
+    throw unprocessable("Die Gutschrift gehört zu keiner finalisierten Rechnung – zuerst die Rechnung importieren");
+  }
+  if (taxMode !== parent.taxMode) {
+    throw unprocessable(
+      `Die Gutschrift muss die Steuerart der Rechnung ${parent.number} übernehmen (${TAX_MODE_LABELS[parent.taxMode]} statt ${TAX_MODE_LABELS[taxMode]})`,
+    );
+  }
+  const credited = creditedCentsByInvoice(db, [parent.id]).get(parent.id) ?? 0;
+  if (credited + grossCents > parent.grossCents) {
+    const left = Math.max(0, parent.grossCents - credited);
+    throw unprocessable(
+      `Gutschriften übersteigen die Rechnung ${parent.number}: ${formatCents(credited + grossCents)} gutgeschrieben, Rechnungsbetrag ${formatCents(parent.grossCents)} (noch offen für Gutschriften: ${formatCents(left)})`,
+    );
+  }
+  return parent;
+}
+
+/**
  * Creates the finalized invoice from the reviewed values: client (new or existing), verbatim number (409 when taken),
  * snapshots, items + cached totals via calcTotals, status final or paid (marked by hand), source "import", the
  * original PDF as its frozen PDF. A gross that differs from the PDF's printed gross needs `confirmDifference`.
+ * A storno (`type: "credit_note"`) becomes a finalized credit note of `parentId` with positive amounts, the invoice's
+ * client snapshot and tax mode (checkStornoParent), and settles the invoice like a finalized credit note does.
  */
 export async function commitImport(db: DbOrTx, id: number, input: ImportCommit, opts: { dataDir?: string } = {}): Promise<ImportCommitResult> {
   const dataDir = opts.dataDir ?? DATA_DIR;
@@ -542,8 +623,10 @@ export async function commitImport(db: DbOrTx, id: number, input: ImportCommit, 
   const settings = getSettings(db);
   const missingSeller = missingSellerFields(settings);
   if (missingSeller.length > 0) throw unprocessable(sellerMissingMessage(missingSeller));
-  if (requiresClientUid(input.taxMode) && !input.client.uid.trim()) throw unprocessable("Reverse Charge erfordert die UID-Nummer des Kunden");
-  if (input.clientId != null && !getClient(db, input.clientId)) throw unprocessable("Kunde nicht gefunden");
+  const storno = input.type === "credit_note";
+  if (storno && input.parentId == null) throw unprocessable("Bitte die Rechnung wählen, zu der das Storno gehört");
+  if (!storno && requiresClientUid(input.taxMode) && !input.client.uid.trim()) throw unprocessable("Reverse Charge erfordert die UID-Nummer des Kunden");
+  if (!storno && input.clientId != null && !getClient(db, input.clientId)) throw unprocessable("Kunde nicht gefunden");
   if (input.dueDate && input.dueDate < input.issueDate) throw unprocessable("Fälligkeit liegt vor dem Rechnungsdatum");
   if (input.paidAt && input.paidAt < input.issueDate) throw unprocessable("Zahlungsdatum liegt vor dem Rechnungsdatum");
 
@@ -551,6 +634,10 @@ export async function commitImport(db: DbOrTx, id: number, input: ImportCommit, 
   const untitled = items.findIndex((i) => !i.title.trim());
   if (untitled >= 0) throw unprocessable(`Position ${untitled + 1}: Bezeichnung fehlt`);
   const totals = calcTotals(items, input.taxMode);
+  if (storno) {
+    const parent = checkStornoParent(db, input.parentId!, input.taxMode, totals.grossCents);
+    if (parent.issueDate > input.issueDate) throw unprocessable(`Das Storno ist älter als die Rechnung ${parent.number} – Datum oder Rechnung prüfen`);
+  }
   const printed = (row.result as ImportExtraction | null)?.fields.totals?.value;
   const cmp = compareTotals(items, input.taxMode, printed);
   if (cmp.grossDiffCents != null && cmp.grossDiffCents !== 0 && !input.confirmDifference) {
@@ -570,6 +657,8 @@ export async function commitImport(db: DbOrTx, id: number, input: ImportCommit, 
       if (current.status !== row.status || current.storedPath !== row.storedPath) throw conflict("Der Import wurde zwischenzeitlich geändert – bitte neu laden");
       const again = numberTaken(tx, number);
       if (again) throw conflict(again);
+
+      if (storno) return importCreditNote(tx, id, input, { number, totals, pdfPath, settings });
 
       let client: Client;
       let createdClient = false;
@@ -628,7 +717,7 @@ export async function commitImport(db: DbOrTx, id: number, input: ImportCommit, 
         .set({ status: "imported", documentId: doc.id, storedPath: null, finishedAt: now() })
         .where(eq(documentImports.id, id))
         .run();
-      return { documentId: doc.id, number, clientId: client.id, createdClient };
+      return { documentId: doc.id, type: "invoice" as const, number, clientId: client.id, createdClient };
     });
   } catch (err) {
     await unlink(join(dataDir, pdfPath)).catch(() => {});
@@ -637,6 +726,57 @@ export async function commitImport(db: DbOrTx, id: number, input: ImportCommit, 
   }
   await unlink(staged).catch(() => {});
   return result;
+}
+
+/** The storno part of commitImport, inside its transaction. */
+function importCreditNote(
+  tx: DbOrTx,
+  importId: number,
+  input: ImportCommit,
+  c: { number: string; totals: { netCents: number; taxCents: number; grossCents: number }; pdfPath: string; settings: ReturnType<typeof getSettings> },
+): ImportCommitResult {
+  const parent = checkStornoParent(tx, input.parentId!, input.taxMode, c.totals.grossCents);
+  const client = getClient(tx, parent.clientId)!;
+  const items = input.items.map(({ articleId: _articleId, ...i }) => i);
+  const doc = tx
+    .insert(documents)
+    .values({
+      type: "credit_note",
+      status: "final",
+      number: c.number,
+      clientId: parent.clientId,
+      // the invoice's client as frozen on the invoice
+      clientSnapshot: parent.clientSnapshot ?? clientSnapshot(client),
+      sellerSnapshot: sellerSnapshot(c.settings),
+      issueDate: input.issueDate,
+      servicePeriodStart: input.servicePeriodStart ?? parent.servicePeriodStart,
+      servicePeriodEnd: input.servicePeriodEnd ?? parent.servicePeriodEnd,
+      dueDate: input.dueDate,
+      taxMode: parent.taxMode,
+      title: input.title || `Storno zu Rechnung ${parent.number}`,
+      introText: "",
+      closingText: "",
+      parentId: parent.id,
+      buyerReference: parent.buyerReference,
+      netCents: c.totals.netCents,
+      taxCents: c.totals.taxCents,
+      grossCents: c.totals.grossCents,
+      finalizedAt: now(),
+      pdfPath: c.pdfPath,
+      source: "import",
+    })
+    .returning({ id: documents.id })
+    .get();
+  tx.insert(documentItems)
+    .values(items.map((item, position) => ({ ...item, articleId: null, documentId: doc.id, position })))
+    .run();
+  // like finalizing a credit note: a fully credited invoice becomes paid (via credit, not cash)
+  settleInvoice(tx, parent.id);
+  tx.update(documentImports)
+    .set({ status: "imported", documentId: doc.id, storedPath: null, finishedAt: now() })
+    .where(eq(documentImports.id, importId))
+    .run();
+  return { documentId: doc.id, type: "credit_note", number: c.number, clientId: parent.clientId, createdClient: false };
 }
 
 // --- undo ------------------------------------------------------------------------------------------------
@@ -680,6 +820,12 @@ export async function undoImport(db: DbOrTx, documentId: number, opts: { dataDir
       // references without ON DELETE in older databases: none point at documents except the ones checked above
       tx.update(documentImports).set({ documentId: null }).where(eq(documentImports.documentId, documentId)).run();
       tx.delete(documents).where(eq(documents.id, documentId)).run();
+      // an imported storno: its invoice is no longer (fully) credited. A paidAt that came from this credit note (or the
+      // invoice's own last bank payment) counts as automatic, so settleInvoice reverts or moves it; a hand-marked one stays.
+      if (doc.type === "credit_note" && doc.parentId != null) {
+        const own = lastPaymentDate(tx, { documentId: doc.parentId });
+        settleInvoice(tx, doc.parentId, new Set([doc.issueDate, ...(own ? [own] : [])]));
+      }
       if (row) {
         tx.update(documentImports)
           .set({ status: row.result ? "analyzed" : "new", storedPath: moved ? back : null, documentId: null, error: "" })

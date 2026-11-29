@@ -9,6 +9,7 @@ import { validate } from "../lib/validate";
 import {
   cancelImport,
   commitImport,
+  creditTargets,
   dismissImports,
   enqueueImports,
   getImport,
@@ -44,7 +45,9 @@ const uploadLimit = bodyLimit({
 
 const app = new Hono()
   .get("/", validate("query", importListQuerySchema), (c) => c.json(listImports(db, c.req.valid("query").status)))
-  /** Highest imported invoice number per year (numbering hint). */
+  /** Finalized invoices a storno can be imported for, with what their credit notes already cover. */
+  .get("/credit-targets", (c) => c.json(creditTargets(db)))
+  /** Highest imported number per year, incl. stornos numbered in the invoice series (numbering hint). */
   .get("/numbering", (c) => c.json(importNumbering(db)))
   /** Imported document: its import and why it can't be undone (credit notes, reminders, bank allocations). */
   .get("/documents/:id", idParam, (c) => c.json(importInfo(db, c.req.valid("param").id)))

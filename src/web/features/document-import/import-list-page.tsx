@@ -209,6 +209,7 @@ export function ImportListPage() {
                       <span className="truncate font-medium" title={item.fileName}>
                         {item.documentNumber ?? item.number ?? item.fileName}
                       </span>
+                      {item.kind === "credit_note" && <span className="shrink-0 text-xs text-warning">Storno</span>}
                       <ImportStatusBadge status={item.status} className="ml-auto" />
                     </div>
                     <div className="flex gap-2 text-xs text-muted-foreground">
@@ -248,9 +249,9 @@ export function ImportListPage() {
               {active?.status === "imported" && active.documentId && (
                 <>
                   <Button size="sm" variant="outline" asChild>
-                    <Link to="/invoices/$id" params={{ id: active.documentId }}>
+                    <Link to={active.kind === "credit_note" ? "/credit-notes/$id" : "/invoices/$id"} params={{ id: active.documentId }}>
                       <FileText />
-                      Rechnung öffnen
+                      {active.kind === "credit_note" ? "Storno öffnen" : "Rechnung öffnen"}
                     </Link>
                   </Button>
                   <Button size="sm" variant="ghost" disabled={undo.isPending} onClick={() => onUndo(active)}>
