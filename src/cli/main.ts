@@ -107,15 +107,21 @@ export function rememberedDesktopPort(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) && value >= 1024 && value <= 65535 ? value : null;
 }
 
+/** DESKTOP_PORT; tests replace it (NESEV_DESKTOP_DEFAULT_PORT) so they never take or depend on the real app's port. */
+function defaultDesktopPort(): number {
+  const v = Number(process.env.NESEV_DESKTOP_DEFAULT_PORT);
+  return Number.isInteger(v) && v > 0 && v <= 65535 ? v : DESKTOP_PORT;
+}
+
 /** Ports to try in order: the remembered fallback, the default, then a free one chosen by the OS. */
-export function desktopPorts(remembered: number | null): number[] {
-  return [...new Set([remembered ?? DESKTOP_PORT, DESKTOP_PORT, 0])];
+export function desktopPorts(remembered: number | null, dflt = defaultDesktopPort()): number[] {
+  return [...new Set([remembered ?? dflt, dflt, 0])];
 }
 
 /** What to store as "desktopPort" after starting on `used` (undefined = no change; null = back on the default, forget it). */
-export function desktopPortToRemember(remembered: number | null, used: number): number | null | undefined {
-  if (used === (remembered ?? DESKTOP_PORT)) return undefined;
-  return used === DESKTOP_PORT ? null : used;
+export function desktopPortToRemember(remembered: number | null, used: number, dflt = defaultDesktopPort()): number | null | undefined {
+  if (used === (remembered ?? dflt)) return undefined;
+  return used === dflt ? null : used;
 }
 
 /**

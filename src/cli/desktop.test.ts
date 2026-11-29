@@ -30,11 +30,11 @@ function env(o: { dataDir?: string; configDir: string }): Record<string, string>
   };
 }
 
-function spawn(args: string[], o: { dataDir?: string; configDir: string }) {
+function spawn(args: string[], o: { dataDir?: string; configDir: string }, extraEnv: Record<string, string> = {}) {
   // production like the release binary: the server serves the web app too (ui: true in server.json)
   const p = Bun.spawn([process.execPath, "src/cli/main.ts", ...args], {
     cwd: ROOT,
-    env: { ...env(o), NODE_ENV: "production" },
+    env: { ...env(o), NODE_ENV: "production", ...extraEnv },
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
@@ -262,29 +262,50 @@ describe("stable desktop port (the web view's storage is per origin incl. port)"
     for (const bad of [0, 80, 70000, 1.5, "41234", null, undefined]) expect(rememberedDesktopPort(bad)).toBeNull();
   });
 
-  test("a taken port falls back to a free one, which is remembered and used again next launch", async () => {
+  test("a taken port falls back to a free one, which is remembered and used again; back on the default it's dropped", async () => {
+    // the default port is replaced by a test port: the test must neither take nor depend on 3997 (the real app's)
     const dirs = freshDirs("port");
-    const blocker = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("other") });
+    const remembered = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("other") });
+    const dflt = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("other") });
+    const defaultPort = dflt.port!;
+    const portEnv = { NESEV_DESKTOP_DEFAULT_PORT: String(defaultPort) };
     const configFile = join(dirs.configDir, "config.json");
+    const desktopPort = () => JSON.parse(readFileSync(configFile, "utf8")).desktopPort;
     mkdirSync(dirs.configDir, { recursive: true });
-    writeFileSync(configFile, JSON.stringify({ desktopPort: blocker.port }));
+    writeFileSync(configFile, JSON.stringify({ desktopPort: remembered.port }));
     let fallback = 0;
     try {
-      const one = spawn(["desktop"], dirs);
+      // remembered and default both taken → a free port, remembered
+      const one = spawn(["desktop"], dirs, portEnv);
       const { data } = await one.line();
       fallback = Number((data.url as string).split(":")[2]);
-      expect(fallback).not.toBe(blocker.port);
-      expect(JSON.parse(readFileSync(configFile, "utf8")).desktopPort).toBe(fallback);
+      expect([remembered.port, defaultPort]).not.toContain(fallback);
+      expect(desktopPort()).toBe(fallback);
       one.p.stdin.end();
       expect(await one.p.exited).toBe(0);
+
+      // next launch: the remembered fallback again
+      const two = spawn(["desktop"], dirs, portEnv);
+      expect((await two.line()).data.url).toBe(`http://127.0.0.1:${fallback}`);
+      two.p.stdin.end();
+      expect(await two.p.exited).toBe(0);
+      expect(desktopPort()).toBe(fallback);
     } finally {
-      blocker.stop(true);
+      remembered.stop(true);
+      dflt.stop(true);
     }
-    const two = spawn(["desktop"], dirs);
-    expect((await two.line()).data.url).toBe(`http://127.0.0.1:${fallback}`);
-    two.p.stdin.end();
-    expect(await two.p.exited).toBe(0);
-    expect(JSON.parse(readFileSync(configFile, "utf8")).desktopPort).toBe(fallback);
+
+    // the remembered port is taken now, the default is free → back on the default, the remembered one is dropped
+    const taken = Bun.serve({ hostname: "127.0.0.1", port: fallback, fetch: () => new Response("other") });
+    try {
+      const three = spawn(["desktop"], dirs, portEnv);
+      expect((await three.line()).data.url).toBe(`http://127.0.0.1:${defaultPort}`);
+      three.p.stdin.end();
+      expect(await three.p.exited).toBe(0);
+      expect(desktopPort()).toBeUndefined();
+    } finally {
+      taken.stop(true);
+    }
   }, 60_000);
 });
 
