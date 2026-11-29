@@ -19,6 +19,7 @@
 // Never prints the signing key.
 
 import { spawnSync } from "node:child_process";
+import { createPublicKey, verify as verifySignature } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
@@ -93,6 +94,32 @@ export function checkLatestJson(json: unknown, o: { version: string; tag: string
   return problems;
 }
 
+/**
+ * Checks a Tauri updater signature (.sig content) of `data` against the app's pubkey (tauri.conf.json): both are
+ * base64 of minisign files. "ED" signatures are over BLAKE2b-512(data) (Tauri's default), "Ed" over the data itself.
+ * Catches a signing secret that doesn't belong to the app's public key (installed apps would reject every update).
+ */
+export function verifyUpdaterSignature(data: Uint8Array, sigB64: string, pubkeyB64: string): string | null {
+  const second = (b64: string) => Buffer.from(Buffer.from(b64.trim(), "base64").toString("utf8").split("\n")[1] ?? "", "base64");
+  const pub = second(pubkeyB64);
+  const sig = second(sigB64);
+  if (pub.length !== 42 || pub.subarray(0, 2).toString() !== "Ed") return "pubkey is not a minisign Ed25519 key";
+  if (sig.length !== 74) return "signature is not a minisign signature";
+  const alg = sig.subarray(0, 2).toString();
+  if (alg !== "ED" && alg !== "Ed") return `unknown signature algorithm ${alg}`;
+  if (!sig.subarray(2, 10).equals(pub.subarray(2, 10))) return "signed with another key (key id differs from the app's pubkey)";
+  const key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: pub.subarray(10).toString("base64url") }, format: "jwk" });
+  const message = alg === "ED" ? new Uint8Array(new Bun.CryptoHasher("blake2b512").update(data).digest()) : data;
+  return verifySignature(null, message, key, sig.subarray(10)) ? null : "signature doesn't match the file";
+}
+
+/** plugins.updater.pubkey from desktop/src-tauri/tauri.conf.json, if the updater is configured. */
+function updaterPubkey(): string | null {
+  const conf = JSON.parse(readFileSync(join(TAURI_DIR, "tauri.conf.json"), "utf8")) as { plugins?: { updater?: { pubkey?: unknown } } };
+  const key = conf.plugins?.updater?.pubkey;
+  return typeof key === "string" && key.trim() ? key.trim() : null;
+}
+
 // ---- CLI -------------------------------------------------------------------------------------------------------
 
 function fail(message: string): never {
@@ -132,14 +159,15 @@ function build(arches: Arch[], tag: string, requireUpdater: boolean) {
   if (process.platform !== "darwin") fail("the desktop app is built on macOS");
   if (!existsSync(TAURI_CLI)) fail("tauri CLI missing: bun install");
   const version = pkg.version;
-  const key = process.env.TAURI_SIGNING_PRIVATE_KEY?.trim();
-  if (!key && requireUpdater) {
-    fail(
-      "TAURI_SIGNING_PRIVATE_KEY is not set: a release needs the updater signing key (repository secrets " +
-        "TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD, see docs/releasing.md).",
-    );
-  }
-  if (!key) console.warn("release-desktop: warning: no TAURI_SIGNING_PRIVATE_KEY – building without updater artifacts (no latest.json)");
+  const hasKey = Boolean(process.env.TAURI_SIGNING_PRIVATE_KEY?.trim());
+  const pubkey = updaterPubkey();
+  const missing = [
+    hasKey ? null : "TAURI_SIGNING_PRIVATE_KEY is not set (repository secrets TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD)",
+    pubkey ? null : "desktop/src-tauri/tauri.conf.json has no plugins.updater.pubkey (the app's updater isn't configured)",
+  ].filter((m): m is string => m !== null);
+  if (missing.length && requireUpdater) fail(`a release needs the updater artifacts: ${missing.join("; ")}. See docs/releasing.md.`);
+  if (missing.length) console.warn(`release-desktop: warning: building without updater artifacts (no latest.json): ${missing.join("; ")}`);
+  const key = missing.length === 0;
   mkdirSync(RELEASE, { recursive: true });
   // nothing left over from an earlier run (e.g. signed updater files next to an unsigned build)
   const ours = ["latest.json", ...arches.flatMap((a) => [dmgName(version, a), updaterName(a), `${updaterName(a)}.sig`])];
@@ -222,6 +250,17 @@ function verify(arches: Arch[], tag: string) {
   }
 
   const latestFile = join(RELEASE, "latest.json");
+  const pubkey = updaterPubkey();
+  for (const arch of arches) {
+    const tarball = join(RELEASE, updaterName(arch));
+    if (!existsSync(tarball)) continue;
+    const problem = !pubkey
+      ? "no plugins.updater.pubkey in tauri.conf.json"
+      : !existsSync(`${tarball}.sig`)
+        ? `${updaterName(arch)}.sig missing`
+        : verifyUpdaterSignature(new Uint8Array(readFileSync(tarball)), readFileSync(`${tarball}.sig`, "utf8"), pubkey);
+    check(problem === null, `${arch}: ${updaterName(arch)} signature valid for the app's updater pubkey${problem ? ` (${problem})` : ""}`);
+  }
   if (existsSync(latestFile)) {
     let json: unknown = null;
     try {

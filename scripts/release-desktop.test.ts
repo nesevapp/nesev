@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { buildLatestJson, changelogSection, checkLatestJson, dmgName, updaterName, updaterUrl } from "./release-desktop";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { buildLatestJson, changelogSection, checkLatestJson, dmgName, updaterName, updaterUrl, verifyUpdaterSignature } from "./release-desktop";
+
+const TAURI = resolve(import.meta.dir, "../node_modules/.bin/tauri");
 
 describe("release-desktop", () => {
   test("stable asset names", () => {
@@ -51,4 +57,29 @@ describe("release-desktop", () => {
       "x64: signature ≠ nesev_x64.app.tar.gz.sig",
     ]);
   });
+
+  test("updater signatures are checked against the app's pubkey (throwaway keys made here)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nesev-sig-"));
+    try {
+      const env = { ...process.env };
+      for (const k of ["TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PATH", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"]) delete env[k];
+      const run = (args: string[]) => {
+        const r = spawnSync(TAURI, args, { encoding: "utf8", env });
+        if (r.status !== 0) throw new Error(r.stderr);
+      };
+      for (const k of ["a", "b"]) run(["signer", "generate", "--ci", "-p", "pw", "-w", join(dir, `${k}.key`)]);
+      const file = join(dir, "nesev.app.tar.gz");
+      writeFileSync(file, "the app archive");
+      run(["signer", "sign", "-f", join(dir, "a.key"), "-p", "pw", file]);
+      const data = new Uint8Array(readFileSync(file));
+      const sig = readFileSync(`${file}.sig`, "utf8");
+      const pubA = readFileSync(join(dir, "a.key.pub"), "utf8");
+      const pubB = readFileSync(join(dir, "b.key.pub"), "utf8");
+      expect(verifyUpdaterSignature(data, sig, pubA)).toBeNull();
+      expect(verifyUpdaterSignature(new TextEncoder().encode("tampered"), sig, pubA)).toBe("signature doesn't match the file");
+      expect(verifyUpdaterSignature(data, sig, pubB)).toContain("another key");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
