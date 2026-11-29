@@ -20,6 +20,7 @@ src/shared/            used by server AND web; no server- or DOM-only imports
   tax-status.ts        Steuerstatus history (Kleinunternehmer, Soll/Ist by valid-from date): TaxStatusTimeline, checks.
                        Figures never read settings.smallBusiness/vatBasis (= today's status); use loadTaxStatus(db).
   documents.ts         DocumentType/Status, German labels, formatDocumentNumber()
+  numbering.ts         Nummernkreise: number patterns ({JJJJ}/{JJ}/{N}…), formatNumber, parseNumber, defaults
   countries.ts         COUNTRY_OPTIONS (German names) for pickers
   types.ts             ClientSnapshot, SellerSnapshot
   schemas/*.ts         zod DTOs (settings, client, document). Import `z` from ./zod (German messages).
@@ -29,7 +30,8 @@ src/server/
   main.ts              the app once a data dir is known: opens the DB, prod static/SPA fallback, background work (schedulers, queues)
   routes/<x>.ts        one sub-app per resource, mounted at /api/<x>
   services/<x>.ts      DB logic reused across routes (e.g. getSettings, sellerSnapshot)
-  lib/numbering.ts     nextNumber(tx, type, year): gapless, must run inside the finalize transaction
+  lib/numbering.ts     nextNumber(tx, type, year): gapless, in the configured format, skips numbers already in use;
+                       must run inside the finalize transaction
   lib/validate.ts      validate(target, schema): zValidator returning a uniform 400
   lib/data-location.ts data dir resolution (NESEV_DATA_DIR > config file > <checkout>/data), setup folder checks
   lib/app-files.ts     shipped files (migrations, fonts, dist/web), DEFAULT_PORT

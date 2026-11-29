@@ -7,6 +7,16 @@ they are called out here, and database migrations always run automatically on st
 
 ## [Unreleased]
 
+### Added
+
+- **Nummernkreise:** the number format and the next number can be set per document type (Einstellungen → Belege →
+  Nummernkreise), e.g. `RE-{N}/{JJJJ}` starting at 16 to continue the numbers from another program. Numbers already
+  in use (also imported ones) are skipped. Search, bank matching and the assistant recognise numbers in every format.
+- **Privatanteil** for expenses and fixed assets: e.g. internet 50 % private, laptop 70 % business. Only the business
+  share is a Betriebsausgabe (for assets: of the AfA) and only it gets Vorsteuer; the private part is listed
+  separately in the EAR and booked to a Privatkonto in the BMD export (configurable, default 9600). New expense lines
+  get the share of the supplier's last expense in the same category.
+
 ## [0.1.2] – 2026-10-24
 
 Security release: please update.

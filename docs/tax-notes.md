@@ -46,7 +46,7 @@ If you know the answer to one of these, or find a rule nesev gets wrong, please 
     - Halbjahresregel in the disposal year (currently full AfA plus the remaining book value, same total);
     - whether the remaining book value belongs in KZ 9130;
     - the useful-life defaults (Computer 3, Software 4, Büromöbel 10, Maschinen 8, PKW 8 years);
-    - PKW Angemessenheitsgrenze (€ 40.000) and private use (not modelled);
+    - PKW Angemessenheitsgrenze (€ 40.000) (not modelled; a business share can be entered, see 13);
     - Investitionsfreibetrag and degressive AfA (not modelled);
     - GWG ≤ € 1.000 may also be capitalized (allowed; the form only warns).
 
@@ -60,9 +60,25 @@ If you know the answer to one of these, or find a rule nesev gets wrong, please 
     - Steuercodes (77 vs. 21 for EU services, 81 vs. 20 for third-country revenue, EUSt 34; BMD can remap them per
       client) and the 13 % revenue account (4013 vs. 4011);
     - the receipt column name (`dokument`), the sign of `steuer` for self-assessed tax, encoding;
-    - Istbesteuerung (BMD codes 903/904 are not used) and whether bank payments should be booked.
+    - Istbesteuerung (BMD codes 903/904 are not used) and whether bank payments should be booked;
+    - Privatanteile: the private part (with its share of owed reverse-charge tax) and the private VAT of assets go to
+      one Privatkonto (default 9600);
+    - belegnr = digits of the number, so a configured format like RE-16/2026 gives 162026 (year last).
 
 ## FinanzOnline
 
 12. The UVA (U30) and ZM (U13) upload files are checked against the BMF XML schemas and plausibility rules, but nesev
     transmits nothing: you upload the file in FinanzOnline yourself and check the values there.
+
+## Privatanteil (mixed private and business use)
+
+13. Expenses and assets can carry a business share („Betr. %“ / „Betrieblich (%)“). Only that share is a
+    Betriebsausgabe (or AfA-Betriebsausgabe), and Vorsteuer is deducted only for it. To check:
+    - rounding is per line and per year;
+    - under 10 % business use there is no Vorsteuerabzug at all (§ 12 Abs 2 Z 1 UStG); nesev only shows a hint;
+    - assets with over vs. under 50 % business use (notwendiges Betriebs- vs. Privatvermögen) differ for disposal
+      proceeds and the remaining book value; nesev doesn't split proceeds and doesn't check the 50 % line;
+    - nesev deducts Vorsteuer only for the business share; full allocation to the business with taxation of the
+      private use as Eigenverbrauch is not modelled;
+    - PKW: no Vorsteuer and no Angemessenheitsgrenze check; the share applies to the full cost;
+    - there are no default shares (e.g. for telephone/internet); the editor only suggests the supplier's last share.
