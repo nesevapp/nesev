@@ -53,7 +53,7 @@ export const PAGES: PaletteCommand[] = [
   { id: "page:articles", label: "Artikel", to: "/articles", icon: Package, key: "i", keywords: "produkte leistungen" },
   { id: "page:templates", label: "PDF-Vorlagen", to: "/templates", icon: LayoutTemplate, keywords: "designer layout" },
   { id: "page:export", label: "Export & Backup", to: "/export", icon: Archive, key: "x", keywords: "sicherung csv zip" },
-  { id: "page:settings", label: "Einstellungen", to: "/settings", icon: Settings, key: ",", keywords: "firma konfiguration" },
+  { id: "page:settings", label: "Einstellungen", to: "/settings", icon: Settings, key: ",", keywords: "firma konfiguration nummernkreise rechnungsnummer nummernformat belegnummer" },
 ];
 
 export const CREATE_ACTIONS: PaletteCommand[] = [

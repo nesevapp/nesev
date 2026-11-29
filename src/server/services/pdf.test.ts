@@ -126,6 +126,27 @@ describe("mapDocumentToPdfInput", () => {
     ]);
   });
 
+  test("credit notes read as Stornorechnung on the PDF", () => {
+    const input = mapDocumentToPdfInput({
+      document: { ...base, type: "credit_note", number: "RE-17/2026", dueDate: null, title: "Storno zu Rechnung RE-16/2026" },
+      items,
+      client,
+      seller,
+      taxNotes,
+      parentNumber: "RE-16/2026",
+    });
+    expect(input.heading).toBe("Stornorechnung RE-17/2026");
+    expect(input.documentType).toBe("Stornorechnung");
+    expect(input.grossLabel).toBe("Stornobetrag");
+    expect(input.infoLabels!.split("\n")).toEqual(["Storno-Nr.", "Datum", "Leistungszeitraum", "Storno zu Rechnung", "Kundennr.", "Ihre UID"]);
+    expect(input.infoValues!.split("\n")).toContain("RE-16/2026");
+    expect(input.epcQr).toBe("");
+    expect(input.paymentInfo).toBe("");
+    const draft = mapDocumentToPdfInput({ document: { ...base, type: "credit_note", number: null }, items, client, seller, taxNotes });
+    expect(draft.heading).toBe("Stornorechnung (Entwurf)");
+    expect(JSON.stringify(draft)).not.toContain("Gutschrift");
+  });
+
   test("no payment QR when settings.paymentQr is off", () => {
     const input = mapDocumentToPdfInput({ document: base, items, client, seller, taxNotes, paymentQr: false });
     expect(input.epcQr).toBe("");

@@ -79,6 +79,8 @@ export const accountingExportSettingsSchema = z.object({
   /** Kreditoren: one collective Personenkonto (suppliers have no numbers in nesev) */
   creditorAccount: account,
   bankAccount: account,
+  /** Privatanteile of expenses (Privatentnahme) */
+  privateAccount: account,
   symbols: z.object({ invoice: symbol, creditNote: symbol, expense: symbol, bank: symbol }),
   encoding: z.enum(BMD_ENCODINGS),
 });
@@ -91,6 +93,7 @@ export const DEFAULT_ACCOUNTING_EXPORT_SETTINGS: AccountingExportSettings = {
   debtorPerClient: false,
   creditorAccount: "33000",
   bankAccount: "2800",
+  privateAccount: "9600", // Privatentnahmen
   symbols: { invoice: "AR", creditNote: "GU", expense: "ER", bank: "BK" },
   encoding: "windows-1252",
 };
@@ -114,6 +117,7 @@ export function resolveAccountingExportSettings(stored: unknown): AccountingExpo
     debtorPerClient: pick(z.boolean(), s.debtorPerClient, d.debtorPerClient),
     creditorAccount: pick(account, s.creditorAccount, d.creditorAccount),
     bankAccount: pick(account, s.bankAccount, d.bankAccount),
+    privateAccount: pick(account, s.privateAccount, d.privateAccount),
     symbols: {
       invoice: pick(symbol, sym.invoice, d.symbols.invoice),
       creditNote: pick(symbol, sym.creditNote, d.symbols.creditNote),

@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import {
   annualAfaCents,
   assetSchedule,
+  businessShareOf,
   CAR_MIN_USEFUL_LIFE_YEARS,
   formatAssetNumber,
   GWG_LIMIT_CENTS,
@@ -13,7 +14,7 @@ import {
   USEFUL_LIFE_SUGGESTIONS,
 } from "@shared/assets";
 import { todayIso } from "@shared/dates";
-import { formatCents } from "@shared/money";
+import { formatBp, formatCents } from "@shared/money";
 import { type AssetCreate, type AssetFormValues, assetCreateSchema } from "@shared/schemas/asset";
 import { TextField, TextareaField } from "@/components/form-fields";
 import { Button } from "@/components/ui/button";
@@ -27,12 +28,12 @@ import { ScheduleTable } from "./schedule-table";
 
 export function emptyAssetValues(): AssetFormValues {
   const today = todayIso();
-  return { name: "", expenseId: null, acquisitionDate: today, inServiceDate: today, costCents: 0, usefulLifeYears: 3, notes: "" };
+  return { name: "", expenseId: null, acquisitionDate: today, inServiceDate: today, costCents: 0, usefulLifeYears: 3, businessShareBp: 10000, notes: "" };
 }
 
 function assetToFormValues(a: Asset): AssetFormValues {
-  const { number, name, expenseId, acquisitionDate, inServiceDate, costCents, usefulLifeYears, notes } = a;
-  return { number, name, expenseId, acquisitionDate, inServiceDate, costCents, usefulLifeYears, notes };
+  const { number, name, expenseId, acquisitionDate, inServiceDate, costCents, usefulLifeYears, businessShareBp, notes } = a;
+  return { number, name, expenseId, acquisitionDate, inServiceDate, costCents, usefulLifeYears, businessShareBp, notes };
 }
 
 /**
@@ -69,7 +70,11 @@ export function AssetFormDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reset only when (re)opened
   }, [open, asset?.id]);
 
-  const [costCents, usefulLifeYears, inServiceDate] = useWatch({ control: form.control, name: ["costCents", "usefulLifeYears", "inServiceDate"] });
+  const [costCents, usefulLifeYears, inServiceDate, shareBp] = useWatch({
+    control: form.control,
+    name: ["costCents", "usefulLifeYears", "inServiceDate", "businessShareBp"],
+  });
+  const businessShareBp = shareBp ?? 10000;
   const life = Number(usefulLifeYears) || 0;
   const validDate = /^\d{4}-\d{2}-\d{2}$/.test(inServiceDate ?? "");
   const schedule =
@@ -206,6 +211,32 @@ export function AssetFormDialog({
                   </FormItem>
                 )}
               />
+              <FormField
+                control={form.control}
+                name="businessShareBp"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Betrieblich (%)</FormLabel>
+                    <FormControl>
+                      <NumericInput
+                        ref={field.ref}
+                        name={field.name}
+                        value={field.value ?? 10000}
+                        onChange={(v) => field.onChange(Math.max(0, Math.min(10000, v)))}
+                        onBlur={field.onBlur}
+                        codec={CODECS.percent}
+                        min={0}
+                        className="w-24"
+                      />
+                    </FormControl>
+                    <p className="text-xs text-muted-foreground">
+                      Bei privater Mitnutzung (z. B. Laptop, PKW) ist nur dieser Anteil der AfA Betriebsausgabe; der Rest ist Privatanteil.
+                      Der AfA-Plan läuft auf die vollen Anschaffungskosten.
+                    </p>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
               <TextareaField control={form.control} name="notes" label="Notizen" rows={2} placeholder="z. B. Seriennummer, Standort" />
             </div>
 
@@ -215,12 +246,18 @@ export function AssetFormDialog({
                 {schedule.length > 0 && (
                   <span className="text-xs text-muted-foreground">
                     {formatCents(annualAfaCents({ costCents, usefulLifeYears: life }))} / Jahr
+                    {businessShareBp < 10000 &&
+                      (() => {
+                        const annual = annualAfaCents({ costCents, usefulLifeYears: life });
+                        const business = businessShareOf(annual, businessShareBp);
+                        return ` · davon ${formatBp(businessShareBp)} betrieblich ${formatCents(business)}, privat ${formatCents(annual - business)}`;
+                      })()}
                     {validDate && !isFirstHalf(inServiceDate) ? " · Halbjahres-AfA im 1. Jahr" : ""}
                   </span>
                 )}
               </div>
               <div className="rounded-lg border">
-                <ScheduleTable rows={schedule} compact />
+                <ScheduleTable rows={schedule} compact businessShareBp={businessShareBp} />
               </div>
             </div>
 

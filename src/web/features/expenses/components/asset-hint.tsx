@@ -27,7 +27,7 @@ export function AssetHint({ expenseId, number, dirty }: { expenseId: number | nu
     setLoading(true);
     try {
       const p = await qc.fetchQuery(assetPrefillQuery(expenseId));
-      setDefaults({ name: p.name, expenseId, acquisitionDate: p.acquisitionDate, inServiceDate: p.inServiceDate, costCents: p.costCents });
+      setDefaults({ name: p.name, expenseId, acquisitionDate: p.acquisitionDate, inServiceDate: p.inServiceDate, costCents: p.costCents, businessShareBp: p.businessShareBp });
     } catch (err) {
       toast.error(apiErrorMessage(err));
     } finally {

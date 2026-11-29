@@ -5,7 +5,7 @@ import { join, relative } from "node:path";
 import { Zip, ZipDeflate, ZipPassThrough } from "fflate";
 import { todayIso } from "../../shared/dates";
 import type { Db } from "../db/client";
-import { ASSETS_DIR, DATA_DIR, PDFS_DIR, RECEIPTS_DIR } from "../lib/paths";
+import { ASSETS_DIR, DATA_DIR, IMPORTS_DIR, PDFS_DIR, RECEIPTS_DIR } from "../lib/paths";
 
 export const BACKUPS_DIR = join(DATA_DIR, "backups");
 export const BACKUP_KEEP = 14;
@@ -46,6 +46,7 @@ Inhalt:
   assets/    Logo, Briefpapier, Schriften
   pdfs/      Eingefrorene Beleg-PDFs
   receipts/  Belege der Ausgaben (inkl. Originalfotos zugeschnittener Belege)
+  imports/   Rechnungs-PDFs, die zum Import bereitliegen (falls vorhanden)
 
 Wiederherstellen:
   In nesev unter Einstellungen → Export → „Backup einspielen“ dieses ZIP auswählen
@@ -59,9 +60,10 @@ Wiederherstellen:
 Manuell (nur falls nesev nicht startet):
   1. nesev beenden.
   2. Im Datenordner (Pfad unter Einstellungen angezeigt) nesev.db, nesev.db-wal,
-     nesev.db-shm sowie die Ordner assets/, pdfs/ und receipts/ in einen anderen
-     Ordner verschieben.
-  3. nesev.db, assets/, pdfs/ und receipts/ aus diesem Archiv in den Datenordner kopieren.
+     nesev.db-shm sowie die Ordner assets/, pdfs/, receipts/ und imports/ in einen
+     anderen Ordner verschieben.
+  3. nesev.db, assets/, pdfs/, receipts/ und imports/ aus diesem Archiv in den
+     Datenordner kopieren.
   4. nesev wieder starten.
 `;
 
@@ -73,7 +75,7 @@ Manuell (nur falls nesev nicht startet):
  */
 export function createBackupZip(
   db: Db,
-  dirs = { assets: ASSETS_DIR, pdfs: PDFS_DIR, receipts: RECEIPTS_DIR },
+  dirs: { assets: string; pdfs: string; receipts: string; imports?: string } = { assets: ASSETS_DIR, pdfs: PDFS_DIR, receipts: RECEIPTS_DIR, imports: IMPORTS_DIR },
 ): ReadableStream<Uint8Array> {
   const tmp = join(tmpdir(), `nesev-snapshot-${randomUUID()}.db`);
   const cleanup = () => rmSync(tmp, { force: true });
@@ -87,6 +89,8 @@ export function createBackupZip(
       // photos and PDFs are already compressed
       ...collectDir(dirs.pdfs, "pdfs", false),
       ...collectDir(dirs.receipts, "receipts", false),
+      // invoice PDFs staged for import (not imported yet)
+      ...(dirs.imports ? collectDir(dirs.imports, "imports", false) : []),
     ];
   } catch (err) {
     cleanup();

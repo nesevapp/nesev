@@ -2,6 +2,7 @@ import { app } from "./app";
 import { db } from "./db";
 import { DATA_DIR, DATA_DIR_SOURCE, DB_PATH, WEB_DIST_DIR } from "./lib/paths";
 import { startBackupScheduler } from "./services/backup";
+import { initDocumentImportQueue } from "./services/document-import";
 import { startPdfRefreeze } from "./services/pdf-refreeze";
 import { startReceiptInbox } from "./services/receipt-inbox";
 import { getLlamaServer } from "./services/receipt-llama";
@@ -33,6 +34,8 @@ if (DB_PATH !== ":memory:") startReceiptInbox(db);
 if (DB_PATH !== ":memory:") {
   // receipt analysis: recover runs interrupted by a restart, resume the queue
   initReceiptQueue(db);
+  // invoice import: same for its analyses (upload never analyses)
+  initDocumentImportQueue(db);
   // llama-server: exit handlers + reap a llama-server orphaned by a hard-killed previous instance
   getLlamaServer();
 }

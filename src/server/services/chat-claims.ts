@@ -82,8 +82,11 @@ const ERLEDIGT = re(/(^|\b(ist|sind|wurde|wurden|habe|hab|alles|das)\b[^:]{0,30}
 const DONE_ADVERB = re(/\b(erfolgreich|jetzt|soeben|nun|gerade|eben)\b/);
 /** a gap that describes data, not an action just taken: dates, amounts, "am 3.10.", "bereits", "von Ihnen" */
 const DATA_GAP = re(/\d{1,2}\.\d{1,2}\.|\d{4}-\d\d-\d\d|€|\d,\d\d|\b(am|im|vor|seit|bereits|schon|von|durch|ursprünglich|damals|automatisch|ebenfalls|zuvor|früher|jänner|januar|februar|märz|april|mai|juni|juli|august|september|oktober|november|dezember|\d{4})\b/);
-/** record numbers and ids in a gap ("der Rechnung RE-2026-0001 (id 1)") are one word, not data */
-const REFS = re(/\(?\b(id\s*\d+|[a-z]{1,3}-\d{4}-\d{3,5}|[a-z]-\d{3,5})\b\)?/g);
+/**
+ * record numbers and ids in a gap ("der Rechnung RE-2026-0001 (id 1)") are one word, not data; any letters + digit
+ * groups shape, so configured formats count too ("RE-16/2026", "ER-8/26", "R#16.2026")
+ */
+const REFS = re(/\(?\b(id\s*\d+|[a-z]{1,4}[-_#./]?\d{1,6}(?:[-_#./]\d{1,6})+|[a-z]-\d{3,5})\b\)?/g);
 const NEGATION = re(/\b(nicht|nichts|kein|keine|keinen|keinem|keiner|nie|niemals)\b/);
 /** questions, offers and conditionals: the sentence doesn't claim anything */
 const NOT_A_CLAIM =

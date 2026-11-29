@@ -17,12 +17,12 @@ import {
   transactionSummary,
 } from "./bank";
 import { commitImport, previewImport, undoImport } from "./bank-import";
-import { applyMatch, autoMatch, findDocumentNumbers, nameSimilarity, removeDocumentAllocations, searchCandidates, suggestFor, loadContext, unmatch, withSuggestions } from "./bank-matching";
+import { applyMatch, autoMatch, nameSimilarity, numberMention, removeDocumentAllocations, searchCandidates, suggestFor, loadContext, unmatch, withSuggestions } from "./bank-matching";
 import { changeStatus, createCreditNote, createDocument, finalizeDocument, getDocument, listDocuments } from "./documents";
 import { getDashboard } from "./dashboard";
 import { buildForecast } from "./forecast";
 import { createReminder, listDueInvoices } from "./reminders";
-import { updateSettings } from "./settings";
+import { updateNumbering, updateSettings } from "./settings";
 import { seedSeller } from "./test-seller";
 
 const fixture = (name: string) => new Uint8Array(readFileSync(join(import.meta.dir, "../lib/bank-parsers/fixtures", name)));
@@ -79,16 +79,72 @@ function expectHttp(fn: () => unknown, status: number) {
 }
 
 describe("invoice number detection", () => {
-  test("normalizes common spellings", () => {
-    expect(findDocumentNumbers("RE-2026-0001")).toEqual(["RE-2026-0001"]);
-    expect(findDocumentNumbers("Rechnung RE 2026 0001 danke")).toEqual(["RE-2026-0001"]);
-    expect(findDocumentNumbers("re20260001")).toEqual(["RE-2026-0001"]);
-    expect(findDocumentNumbers("Rechnungsnr. 2026/12")).toEqual(["RE-2026-0012"]);
-    expect(findDocumentNumbers("Zahlung 2026-0007")).toEqual(["*-2026-0007"]);
-    expect(findDocumentNumbers("MA-2026-0003")).toEqual(["MA-2026-0003"]);
-    expect(findDocumentNumbers("RE-2026-0001 und RE-2026-0002")).toEqual(["RE-2026-0001", "RE-2026-0002"]);
+  test("default format: common spellings", () => {
+    expect(numberMention("RE-2026-0001", "RE-2026-0001")).toBe("full");
+    expect(numberMention("Rechnung RE 2026 0001 danke", "RE-2026-0001")).toBe("full");
+    expect(numberMention("re20260001", "RE-2026-0001")).toBe("full");
+    expect(numberMention("re-2026-1", "RE-2026-0001")).toBe("full");
+    expect(numberMention("Rechnungsnr. 2026/12", "RE-2026-0012")).toBe("full");
+    expect(numberMention("Zahlung 2026-0007", "RE-2026-0007")).toBe("weak");
+    expect(numberMention("MA-2026-0003", "MA-2026-0003", new Set())).toBe("full");
+    // another record's prefix
+    expect(numberMention("MA-2026-0003", "RE-2026-0003")).toBeNull();
+    expect(numberMention("RE-2026-0001 und RE-2026-0002", "RE-2026-0002")).toBe("full");
+    expect(numberMention("RE-2026-0001", "RE-2026-0010")).toBeNull();
     // not part of a longer number
-    expect(findDocumentNumbers("AT61190430023457320120260001")).toEqual([]);
+    expect(numberMention("AT61190430023457320120260001", "RE-2026-0001")).toBeNull();
+    expect(numberMention("RE-2026-00011", "RE-2026-0001")).toBeNull();
+    expect(numberMention("RE20261", "RE-2026-0001")).toBeNull();
+  });
+
+  test("default numbers without prefix: year first is weak, month/year is not", () => {
+    expect(numberMention("Zahlung 2026-1", "RE-2026-0001")).toBe("weak");
+    expect(numberMention("Zahlung 2026/12", "RE-2026-0012")).toBe("weak");
+    expect(numberMention("2026-12", "RE-2026-0012")).toBe("weak");
+    expect(numberMention("2026 12 danke", "RE-2026-0012")).toBe("weak");
+    expect(numberMention("Miete 12/2026", "RE-2026-0012")).toBeNull();
+    expect(numberMention("Zahlung 2026-2", "RE-2026-0001")).toBeNull();
+  });
+
+  test("numbers without their own prefix: only a specific invoice word makes a full match", () => {
+    expect(numberMention("Rechnung 123", "123")).toBe("full");
+    expect(numberMention("Rechnungs-Nr. 123", "123")).toBe("full");
+    expect(numberMention("Re.-Nr. 123", "123")).toBe("full");
+    expect(numberMention("Rechnungsnr 123", "123")).toBe("full");
+    expect(numberMention("Kunden-Nr. 123 Miete", "123")).toBeNull();
+    expect(numberMention("Auftrags-Nr 123", "123")).toBeNull();
+    expect(numberMention("Bestell Nr. 123", "123")).toBeNull();
+    expect(numberMention("Nr. 123", "123")).toBeNull();
+    expect(numberMention("R 123", "123")).toBeNull();
+    // a longer imported number without an invoice word stays weak
+    expect(numberMention("Kunden-Nr. 2026-015", "2026-015")).toBe("weak");
+    // numbers with a prefix: a bare "Nr." still stands for it, "Kunden-Nr." doesn't
+    expect(numberMention("Nr. 16/2026", "RE-16/2026")).toBe("full");
+    expect(numberMention("Rechnungs-Nr. 16/2026", "RE-16/2026")).toBe("full");
+    expect(numberMention("Kunden-Nr. 16/2026", "RE-16/2026")).toBe("weak");
+  });
+
+  test("configured and imported formats", () => {
+    for (const text of ["RE-16/2026", "re 16 2026", "Rechnung 16/2026", "RE162026", "Zahlung RE 16 / 2026 danke", "Nr. 16-2026"]) {
+      expect({ text, m: numberMention(text, "RE-16/2026") }).toEqual({ text, m: "full" });
+    }
+    // without a prefix: weak, but a month/year or a short number is not enough
+    expect(numberMention("Zahlung 162026", "RE-16/2026")).toBe("weak");
+    expect(numberMention("Zahlung 16/2026", "RE-16/2026")).toBe("weak");
+    expect(numberMention("Miete 12/2026", "RE-12/2026")).toBeNull();
+    expect(numberMention("Zahlung 1/2026", "RE-1/2026")).toBeNull();
+    // year first (the default spelling without prefix) is weak even when short
+    expect(numberMention("Rate 2026-3", "RE-2026-0003")).toBe("weak");
+    // a lone 16 or another year is no match
+    expect(numberMention("RE 16", "RE-16/2026")).toBeNull();
+    expect(numberMention("16 Stück", "RE-16/2026")).toBeNull();
+    expect(numberMention("RE-16/2025", "RE-16/2026")).toBeNull();
+    expect(numberMention("RE-116/2026", "RE-16/2026")).toBeNull();
+    // imported numbers of any shape
+    expect(numberMention("Zahlung zu 2026-015", "2026-015")).toBe("weak");
+    expect(numberMention("Rechnung 2026-015", "2026-015")).toBe("full");
+    expect(numberMention("2026-15", "2026-015")).toBe("weak");
+    expect(numberMention("Re.Nr. R#26.016", "R#26.016")).toBe("full");
   });
 
   test("name similarity ignores legal forms and umlauts", () => {
@@ -176,6 +232,40 @@ describe("matching", () => {
     const t = listTransactions(db, { accountId: account.id, status: "matched" });
     expect(t).toHaveLength(1);
     expect(t[0]!.matches[0]).toMatchObject({ documentNumber: "RE-2026-0001", source: "auto", amountCents: 120000 });
+  });
+
+  test("configured format (RE-16/2026 after imported RE-1…15/2026): purpose spellings match the invoice, auto with exact amount", () => {
+    const { db, account, client } = setup();
+    const c = client("Huber KG");
+    updateNumbering(db, { year: 2026, types: { invoice: { pattern: "RE-{N}/{JJJJ}", next: 16 } } });
+    const inv = invoice(db, c.id, 36000);
+    expect(inv.number).toBe("RE-16/2026");
+    const other = invoice(db, c.id, 12000);
+    expect(other.number).toBe("RE-17/2026");
+    for (const purpose of ["RE-16/2026", "RE 16 2026", "Rechnung 16/2026", "RE162026"]) {
+      const t = tx(db, account.id, { amountCents: 36000, purpose });
+      const s = suggestFor(getTransaction(db, t.id), 36000, loadContext(db));
+      expect({ purpose, top: s[0] }).toMatchObject({ purpose, top: { id: inv.id, auto: true } });
+      expect(s[0]!.reasons.map((r) => r.code)).toEqual(["number", "amount_exact"]);
+    }
+    // a lone 16 is not the invoice number
+    const lone = tx(db, account.id, { amountCents: 100, purpose: "Bestellung 16" });
+    expect(suggestFor(getTransaction(db, lone.id), 100, loadContext(db))).toEqual([]);
+  });
+
+  test("a weak number (year first, no prefix) plus the exact amount is auto-applied in safe mode, as before", () => {
+    const { db, account, client } = setup();
+    const c = client("Huber KG");
+    const inv = invoice(db, c.id, 36000);
+    expect(inv.number).toBe("RE-2026-0001");
+    const t = tx(db, account.id, { amountCents: 36000, purpose: "Zahlung 2026-1" });
+    const s = suggestFor(getTransaction(db, t.id), 36000, loadContext(db));
+    expect(s[0]).toMatchObject({ id: inv.id, auto: true });
+    expect(s[0]!.reasons.map((r) => r.code)).toEqual(["number_weak", "amount_exact"]);
+    // a customer number in front of an imported digits-only number is no number match
+    db.update(documents).set({ number: "123" }).where(eq(documents.id, inv.id)).run();
+    const k = tx(db, account.id, { amountCents: 100, purpose: "Kunden-Nr. 123 Miete" });
+    expect(suggestFor(getTransaction(db, k.id), 100, loadContext(db))).toEqual([]);
   });
 
   test("suggestions carry reasons; partial payments are not auto-applied in safe mode", () => {

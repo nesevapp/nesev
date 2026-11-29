@@ -21,7 +21,7 @@ import { dirname, join } from "node:path";
 import { Inflate } from "fflate";
 import { fileStamp, migrationState, NEWER_DATABASE_MESSAGE } from "../db/migration-state";
 
-// "Backup einspielen": restores a backup ZIP from "Backup herunterladen" (nesev.db, assets/, pdfs/, receipts/) or a
+// "Backup einspielen": restores a backup ZIP from "Backup herunterladen" (nesev.db, assets/, pdfs/, receipts/, imports/) or a
 // bare database file (daily backups/nesev-<date>.db, backups/pre-migration-*.db; replaces only the database).
 // Takes the data dir as a parameter and imports neither lib/paths nor the db, so the first-start setup (no data dir
 // yet), the CLI (`nesev restore`) and the running app (routes/export.ts) can all use it.
@@ -32,7 +32,7 @@ import { fileStamp, migrationState, NEWER_DATABASE_MESSAGE } from "../db/migrati
 //     and removed on the next start. The web UI stages unconfirmed (the user sees the summary first) and confirms
 //     with confirmPendingRestore(); an unconfirmed staged restore is discarded on the next start.
 //  2. applyPendingRestore(), on the next start before the DB is opened (server/index.ts): moves the current nesev.db
-//     (+ -wal/-shm), assets/, pdfs/, receipts/ to <data>/backups/before-restore-<stamp>/ and the staged ones in.
+//     (+ -wal/-shm), assets/, pdfs/, receipts/, imports/ to <data>/backups/before-restore-<stamp>/ and the staged ones in.
 //     Progress is journaled in restore-pending/APPLYING.json; every step is a rename, so a crash midway is resumed on
 //     the next start. READY.json is deleted first when cleaning up, so a half-deleted pending folder counts as gone.
 
@@ -52,7 +52,7 @@ export interface BackupSummary {
   latestDocumentDate: string | null;
   latestExpenseDate: string | null;
   /** file counts in the backup (zip only) */
-  files: { assets: number; pdfs: number; receipts: number };
+  files: { assets: number; pdfs: number; receipts: number; imports: number };
   /** uncompressed size of everything restored */
   totalBytes: number;
   /** the backup is from an older nesev: these database updates run on the next start */
@@ -65,7 +65,7 @@ export interface PendingRestore {
 }
 
 const DB_FILES = ["nesev.db", "nesev.db-wal", "nesev.db-shm"] as const;
-const DATA_FOLDERS = ["assets", "pdfs", "receipts"] as const;
+const DATA_FOLDERS = ["assets", "pdfs", "receipts", "imports"] as const;
 type DataFolder = (typeof DATA_FOLDERS)[number];
 const PENDING = "restore-pending";
 const STAGING_PREFIX = "restore-staging-";
@@ -275,7 +275,7 @@ function inspectDatabase(path: string): Omit<BackupSummary, "kind" | "files" | "
 }
 
 function fileCounts(entries: ZipEntry[]): BackupSummary["files"] {
-  const files = { assets: 0, pdfs: 0, receipts: 0 };
+  const files = { assets: 0, pdfs: 0, receipts: 0, imports: 0 };
   for (const e of entries) {
     const top = e.path.split("/")[0] as DataFolder;
     if (top in files) files[top]++;
@@ -294,7 +294,7 @@ export function inspectBackupZip(bytes: Uint8Array): BackupSummary {
     const dbPath = join(tmp, "nesev.db");
     if (isSqlite(bytes)) {
       writeFileAtomicSync(dbPath, bytes);
-      return { kind: "database", ...inspectDatabase(dbPath), files: { assets: 0, pdfs: 0, receipts: 0 }, totalBytes: bytes.length };
+      return { kind: "database", ...inspectDatabase(dbPath), files: { assets: 0, pdfs: 0, receipts: 0, imports: 0 }, totalBytes: bytes.length };
     }
     if (!isZip(bytes)) throw new RestoreError(NOT_A_BACKUP);
     const entries = readZip(bytes);
@@ -383,7 +383,7 @@ export function stageRestore(
     const summary: BackupSummary = {
       kind: zip ? "zip" : "database",
       ...inspectDatabase(join(staging, "nesev.db")),
-      files: zip ? fileCounts(entries) : { assets: 0, pdfs: 0, receipts: 0 },
+      files: zip ? fileCounts(entries) : { assets: 0, pdfs: 0, receipts: 0, imports: 0 },
       totalBytes,
     };
     // inspecting may leave an empty -wal/-shm behind on some systems; they must not replace the live ones

@@ -2,7 +2,7 @@ import { and, asc, desc, eq, gte, inArray, lt, ne, sql } from "drizzle-orm";
 import { todayIso } from "../../shared/dates";
 import { missingSellerFields } from "../../shared/seller";
 import type { DocumentStatus, DocumentType } from "../../shared/documents";
-import { deductibleTaxCents, expenseCostCents, type VatTreatment } from "../../shared/expenses";
+import { splitExpenseLine, type VatTreatment } from "../../shared/expenses";
 import type { SmallBusinessLimit } from "../../shared/small-business";
 import type { DbOrTx } from "../db/client";
 import { clients, documents, expenseLines, expenses, settings } from "../db/schema";
@@ -161,6 +161,7 @@ function monthlyExpenses(db: DbOrTx, years: number[], status: TaxStatusTimeline,
       netCents: expenseLines.netCents,
       taxCents: expenseLines.taxCents,
       deductibleBp: expenseLines.deductibleBp,
+      businessShareBp: expenseLines.businessShareBp,
     })
     .from(expenseLines)
     .innerJoin(expenses, eq(expenses.id, expenseLines.expenseId))
@@ -175,7 +176,8 @@ function monthlyExpenses(db: DbOrTx, years: number[], status: TaxStatusTimeline,
   );
   for (const l of lines) {
     const bucket = out.get(Number(l.issueDate.slice(0, 4)))?.receipts;
-    if (bucket) bucket[Number(l.issueDate.slice(5, 7)) - 1]! += expenseCostCents({ ...l, deductibleCents: deductibleTaxCents(l) }, l.treatment as VatTreatment, status.smallBusinessAt(l.issueDate));
+    // Betriebsausgabe only: the Privatanteil is no cost (see splitExpenseLine)
+    if (bucket) bucket[Number(l.issueDate.slice(5, 7)) - 1]! += splitExpenseLine(l, l.treatment as VatTreatment, status.smallBusinessAt(l.issueDate)).costCents;
   }
   return out;
 }

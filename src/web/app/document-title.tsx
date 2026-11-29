@@ -51,7 +51,7 @@ const DETAIL: [RegExp, DetailKind, string][] = [
 const DRAFT_LABEL: Record<string, string> = {
   offer: "Angebotsentwurf",
   invoice: "Rechnungsentwurf",
-  credit_note: "Gutschriftsentwurf",
+  credit_note: "Stornoentwurf",
 };
 
 // ── page override ──────────────────────────────────────────────────────────────

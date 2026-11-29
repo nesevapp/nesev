@@ -1,6 +1,15 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { categoryLabel, EXPENSE_CATEGORY_KEYS, VAT_TREATMENT_LABELS, VAT_TREATMENT_SHORT_LABELS, VAT_TREATMENTS } from "../../shared/expenses";
+import {
+  categoryLabel,
+  EXPENSE_CATEGORY_KEYS,
+  splitExpenseLine,
+  splitExpenseLines,
+  VAT_TREATMENT_LABELS,
+  VAT_TREATMENT_SHORT_LABELS,
+  VAT_TREATMENTS,
+} from "../../shared/expenses";
+import { TaxStatusTimeline } from "../../shared/tax-status";
 import { intervalLabel } from "../../shared/recurring";
 import { EXPENSE_ATTACHMENT_FILTERS, EXPENSE_STATUS_FILTERS } from "../../shared/schemas/expense";
 import { call, idParam } from "../api";
@@ -91,6 +100,10 @@ export const ExpenseDetail = z.object({
       taxRatePercent: z.number(),
       tax: Money,
       deductiblePercent: z.number().describe("share of the VAT deductible as Vorsteuer"),
+      businessPercent: z.number().describe("betrieblicher Anteil in % (Privatanteil = 100 − it)"),
+      deductibleVat: Money.describe("Vorsteuer of the line (× deductible × business share; 0 for Kleinunternehmer / ohne USt)"),
+      privateShare: Money.describe("Privatanteil (Privatentnahme, no Betriebsausgabe)"),
+      businessExpense: Money.describe("Betriebsausgabe (EAR): business share of net + non-deductible VAT"),
     }),
   ),
   payment: z.object({
@@ -105,19 +118,30 @@ export const ExpenseDetail = z.object({
 /** Expense with lines, payments, Fixkosten link and receipt as text + structured data. */
 export async function expenseDetail(ctx: ToolContext, id: number): Promise<ToolOutput<z.input<typeof ExpenseDetail>>> {
   const e = await call(ctx.api.expenses[":id"].$get({ param: idParam(id) }));
-  const [payments, link] = await Promise.all([
+  const [payments, link, status] = await Promise.all([
     call(ctx.api.bank.expenses[":id"].payments.$get({ param: idParam(id) })),
     call(ctx.api.recurringExpenses.link.$get({ query: { expenseId: String(id) } })),
+    call(ctx.api.taxStatus.index.$get()),
   ]);
-  const lines = e.lines.map((l) => ({
-    category: l.category,
-    categoryLabel: categoryLabel(l.category),
-    description: l.description,
-    net: money(l.netCents),
-    taxRatePercent: percent(l.taxRateBp),
-    tax: money(l.taxCents),
-    deductiblePercent: percent(l.deductibleBp),
-  }));
+  // Kleinunternehmer at the Belegdatum: no Vorsteuer (like the UVA/EAR)
+  const smallBusiness = new TaxStatusTimeline(status.periods).smallBusinessAt(e.issueDate);
+  const lines = e.lines.map((l) => {
+    const split = splitExpenseLine(l, e.vatTreatment, smallBusiness);
+    return {
+      category: l.category,
+      categoryLabel: categoryLabel(l.category),
+      description: l.description,
+      net: money(l.netCents),
+      taxRatePercent: percent(l.taxRateBp),
+      tax: money(l.taxCents),
+      deductiblePercent: percent(l.deductibleBp),
+      businessPercent: percent(l.businessShareBp),
+      deductibleVat: money(split.deductibleCents),
+      privateShare: money(split.privateCents),
+      businessExpense: money(split.costCents),
+    };
+  });
+  const totals = splitExpenseLines(e.lines, e.vatTreatment, smallBusiness);
   const data = {
     ...expenseRow(ctx, e),
     vatTreatmentDescription: VAT_TREATMENT_LABELS[e.vatTreatment],
@@ -148,11 +172,20 @@ export async function expenseDetail(ctx: ToolContext, id: number): Promise<ToolO
     "Zeilen:",
     bullets(
       lines.map((l) =>
-        join(l.categoryLabel, l.description, `netto ${l.net.formatted}`, `${l.taxRatePercent} % = ${l.tax.formatted}`, l.deductiblePercent !== 100 && `abzugsfähig ${l.deductiblePercent} %`),
+        join(
+          l.categoryLabel,
+          l.description,
+          `netto ${l.net.formatted}`,
+          `${l.taxRatePercent} % = ${l.tax.formatted}`,
+          l.deductiblePercent !== 100 && `abzugsfähig ${l.deductiblePercent} %`,
+          l.businessPercent !== 100 && `${l.businessPercent} % betrieblich, privat ${l.privateShare.formatted}`,
+        ),
       ),
       "(keine – unvollständig)",
     ),
     `Netto ${eur(e.netCents)} · USt ${eur(e.taxCents)} · Brutto (zahlbar) ${eur(e.grossCents)}`,
+    e.lines.length > 0 &&
+      join(`Betriebsausgabe ${eur(totals.costCents)}`, `Vorsteuer ${eur(totals.deductibleCents)}`, totals.privateCents !== 0 && `Privatanteil ${eur(totals.privateCents)} (keine Betriebsausgabe)`),
     payments.payments.length ? `Bank: bezahlt ${eur(payments.paidCents)}, offen ${eur(payments.openCents)}` : null,
     link && `Fixkosten: ${link.name} · ${deDate(link.scheduledDate)}`,
     e.notes && `Notizen: ${e.notes}`,
@@ -232,7 +265,7 @@ export function registerExpenseTools(server: McpServer, ctx: ToolContext) {
       group: "expenses",
       description:
         "Details of one expense by id: supplier, dates, VAT treatment, lines (EAR category, net, rate, VAT, deductible " +
-        "share), totals, bank payments and open amount, the linked fixed-cost payment (Fixkosten) and the absolute path " +
+        "share, business share with Vorsteuer / Privatanteil / Betriebsausgabe), totals, bank payments and open amount, the linked fixed-cost payment (Fixkosten) and the absolute path " +
         "of the attached receipt file.",
       input: z.object({ id: z.number().int().positive().describe("expense id") }),
       output: ExpenseDetail,

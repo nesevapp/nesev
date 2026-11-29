@@ -7,6 +7,35 @@ they are called out here, and database migrations always run automatically on st
 
 ## [Unreleased]
 
+## [0.1.3] – 2026-11-29
+
+Database migrations 0013–0015 run automatically on start (a snapshot is written first).
+
+### Added
+
+- **Nummernkreise:** the number format and the next number can be set per document type (Einstellungen → Belege →
+  Nummernkreise), e.g. `RE-{N}/{JJJJ}` starting at 16 to continue the numbers from another program. Numbers already
+  in use (also imported ones) are skipped. Search, bank matching and the assistant recognise numbers in every format.
+- **Import earlier invoices from PDF** (Rechnungen → Importieren): upload the PDFs of another tool, let nesev
+  analyse them locally (on request), check the suggestions and import them as finalized invoices with their
+  original number and PDF. They count in UVA, ZM, EAR and the dashboard; an import can be undone while nothing
+  references the invoice. Numbers in another format than your Nummernkreis don't block your own series: check the
+  next number under Nummernkreise after importing.
+  - Adjustment lines after the item subtotal (Refundierung, Rabatt, …) are taken over as negative lines.
+  - Stornorechnungen are recognised and imported as credit notes with their number (also from the invoice series,
+    e.g. RE-8/2026): linked to their invoice, or standalone when the invoice isn't in nesev (e.g. last year's); then
+    you state whether that invoice was paid, which decides whether the storno reduces the EAR and the Ist-UVA.
+- **Privatanteil** for expenses and fixed assets: e.g. internet 50 % private, laptop 70 % business. Only the business
+  share is a Betriebsausgabe (for assets: of the AfA) and only it gets Vorsteuer; the private part is listed
+  separately in the EAR and booked to a Privatkonto in the BMD export (configurable, default 9600). New expense lines
+  get the share of the supplier's last expense in the same category.
+
+### Changed
+
+- **Stornorechnung:** credit notes are titled „Stornorechnung“ on the PDF (Storno-Nr., „Storno zu Rechnung“,
+  Stornobetrag), since a „Gutschrift“ in the UStG means self-billing by the customer. PDFs created earlier keep their
+  wording; in the app the section is still called „Gutschriften“.
+
 ## [0.1.2] – 2026-10-24
 
 Security release: please update.
@@ -92,7 +121,8 @@ user interface is German.
   security headers and a Content Security Policy for the web app; uploaded files typed by content. See
   [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/nesevapp/nesev/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/nesevapp/nesev/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/nesevapp/nesev/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/nesevapp/nesev/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/nesevapp/nesev/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/nesevapp/nesev/releases/tag/v0.1.0

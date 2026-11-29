@@ -26,6 +26,9 @@ describe("claim detection", () => {
       "mark:bezahlt",
     ]);
     expect(kinds("Die Bankbuchung wurde der Rechnung RE-2026-0001 zugeordnet.")).toEqual(["assign:zugeordnet"]);
+    // configured number formats are one word too, not a year in the gap
+    expect(kinds("Die Bankbuchung wurde der Rechnung RE-16/2026 zugeordnet.")).toEqual(["assign:zugeordnet"]);
+    expect(kinds("Die Ausgabe ER-8/26 wurde zugeordnet.")).toEqual(["assign:zugeordnet"]);
     expect(kinds("Erledigt!")).toEqual(["any:erledigt"]);
     expect(kinds("**Alles erledigt.** Die Zahlung ist zugeordnet.")).toEqual(["any:erledigt"]);
     // several claims in one answer

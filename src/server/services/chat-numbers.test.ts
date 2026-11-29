@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { knownNumbers, NumberGate, neutralizeNumbers, numberRetryMessage, numbersIn, unknownNumbers } from "./chat-numbers";
+import { DEFAULT_NUMBER_PATTERNS } from "../../shared/numbering";
+import { knownNumbers, NumberGate, neutralizeNumbers, numberMatcher, numberRetryMessage, numbersIn, unknownNumbers } from "./chat-numbers";
 
 const known = new Set(["RE-2026-1", "ER-2026-2", "K-1"]);
 
@@ -88,5 +89,41 @@ describe("NumberGate", () => {
     expect(gate.push("Ich lege es an")).toBe("Ich lege es ");
     expect(gate.push(" – fertig.")).toBe("an – fertig.");
     expect(gate.flush()).toBe("");
+  });
+});
+
+describe("configured number formats", () => {
+  const formats = { ...DEFAULT_NUMBER_PATTERNS, invoice: "RE-{N}/{JJJJ}", expense: "ER-{N}/{JJ}", offer: "{JJJJ}-{NNN}" };
+  const matcher = numberMatcher(formats);
+
+  test("numbers in the configured and the default format; keys are format-independent", () => {
+    expect(numbersIn("RE-16/2026, re-016/2026, RE-2026-0016, ER-8/26 und K-0001", matcher).map((n) => n.key)).toEqual([
+      "RE-2026-16",
+      "RE-2026-16",
+      "RE-2026-16",
+      "ER-2026-8",
+      "K-1",
+    ]);
+    // formats without leading letters are not guarded (year ranges, dates)
+    expect(numbersIn("2025-2026, 2026-015", matcher)).toEqual([]);
+    // the default matcher doesn't know the configured format
+    expect(numbersIn("RE-16/2026")).toEqual([]);
+  });
+
+  test("known / unknown / neutralize with the matcher of the conversation", () => {
+    const k = knownNumbers([{ role: "tool", content: "Rechnung RE-16/2026 offen" }], [], matcher);
+    expect([...k]).toEqual(["RE-2026-16"]);
+    expect(unknownNumbers("RE-16/2026 ist offen, RE-17/2026 ist neu.", k)).toEqual(["RE-17/2026"]);
+    expect(neutralizeNumbers("Die Rechnung RE-17/2026 ist angelegt.", k)).toBe("Die Rechnung ist angelegt.");
+  });
+
+  test("NumberGate holds a number split across chunks and stops before an unknown one", () => {
+    const k = knownNumbers([{ role: "tool", content: "RE-16/2026" }], [], matcher);
+    const run = (chunks: string[]) => {
+      const gate = new NumberGate(k);
+      return { shown: chunks.map((c) => gate.push(c)).join("") + gate.flush(), blocked: gate.blocked };
+    };
+    expect(run(["Offen ist RE-16/20", "26 von Alpen."])).toEqual({ shown: "Offen ist RE-16/2026 von Alpen.", blocked: false });
+    expect(run(["Angelegt: RE-17/20", "26 für Alpen."])).toEqual({ shown: "Angelegt: ", blocked: true });
   });
 });

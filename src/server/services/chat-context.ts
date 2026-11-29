@@ -1,4 +1,5 @@
 import type { ChatToolCall } from "../../shared/chat";
+import { numberMatcher, type NumberMatcher } from "./chat-numbers";
 import type { ToolHost } from "./chat-tools";
 
 // The page context ("Der Nutzer sieht gerade Rechnung id 1") may only resolve deictic references ("diese
@@ -63,10 +64,14 @@ export function callTarget(call: Pick<ChatToolCall, "name" | "arguments">): { ki
 
 export const DEICTIC = /\b(diese[rnms]?|dies|davon|dazu|hier|aktuelle[nrms]?|geöffnete[nrms]?|offene[nrms]? seite|selbe[nrms]?|ebendiese[rnms]?)\b/i;
 
+/** loose default spellings ("re 2026-4", "K 12"); numbers in the configured formats come from the NumberMatcher */
 const NUMBER_RE = /\b(re|an|gs|ma|er)-?\s?\d{4}-\d{1,4}\b|\bk-?\s?\d{1,4}\b/gi;
 const IS_NUMBER = new RegExp(`^(?:${NUMBER_RE.source})$`, "i");
+/** letters + digit groups ("RE-16", "ER-8"): the start of a record number in any format, never a name */
+const NUMBER_LIKE = /^[A-Za-z]{1,4}[-_#./]\d/;
 /** "für Alpen", "von A1", "bei Berlin Digital" → the name; skips common nouns that follow these prepositions */
-const NAME_RE = /\b(?:für|von|vom|bei|an)\s+(?:(?:den|die|der|dem|das|kunden|kundin|firma|lieferanten?)\s+)?([A-ZÄÖÜ0-9][\wÄÖÜäöüß&.-]*)/g;
+const NAME_RE = /\b(?:für|von|vom|bei|an)\s+(?:(?:den|die|der|dem|das|kunden|kundin|firma|lieferanten?)\s+)?([A-ZÄÖÜ0-9][\wÄÖÜäöüß&.-]*)/dg;
+const DEFAULT_MATCHER = numberMatcher();
 const NOT_NAMES = new Set(
   "Rechnung Rechnungen Angebot Angebote Gutschrift Entwurf Ausgabe Ausgaben Beleg Kunde Kunden Mahnung Monat Jahr Quartal Woche Heute Gestern Morgen Jänner Januar Februar März April Mai Juni Juli August September Oktober November Dezember PDF Vorschau Seite App Euro".split(" "),
 );
@@ -78,10 +83,25 @@ export interface NamedRefs {
   draft: boolean;
 }
 
-/** what a message names explicitly (record numbers, names after für/von/bei, "Entwurf") */
-export function namedRefs(text: string): NamedRefs {
-  const numbers = [...text.matchAll(NUMBER_RE)].map((m) => m[0].toUpperCase().replace(/\s+/g, ""));
-  const names = [...text.matchAll(NAME_RE)].map((m) => m[1]!).filter((n) => !NOT_NAMES.has(n) && !IS_NUMBER.test(n));
+/**
+ * What a message names explicitly (record numbers, names after für/von/bei, "Entwurf"). `matcher` knows the
+ * configured number formats (Nummernkreise, chat-numbers.ts); a word inside a number is never a name.
+ */
+export function namedRefs(text: string, matcher: NumberMatcher = DEFAULT_MATCHER): NamedRefs {
+  const found = matcher.find(text);
+  const numbers: string[] = [];
+  const add = (n: string) => {
+    if (!numbers.some((x) => norm(x) === norm(n))) numbers.push(n);
+  };
+  const loose = [...text.matchAll(NUMBER_RE)];
+  // in text order: configured-format numbers and the loose default spellings
+  const all = [...found.map((n) => ({ index: n.index, text: n.raw })), ...loose.map((m) => ({ index: m.index, text: m[0] }))].sort((a, b) => a.index - b.index);
+  for (const n of all) add(n.text.toUpperCase().replace(/\s+/g, ""));
+  const inNumber = (start: number) => found.some((n) => start >= n.index && start < n.end);
+  const names = [...text.matchAll(NAME_RE)]
+    .filter((m) => !inNumber(m.indices![1]![0]))
+    .map((m) => m[1]!)
+    .filter((n) => !NOT_NAMES.has(n) && !IS_NUMBER.test(n) && !NUMBER_LIKE.test(n));
   return { numbers, names, draft: /entwurf|entwürf/i.test(text) };
 }
 
@@ -129,7 +149,7 @@ export function mismatches(refs: NamedRefs, f: RecordFacts): string[] {
  */
 export async function checkContextUse(
   call: Pick<ChatToolCall, "name" | "arguments">,
-  o: { contextPath: string | null | undefined; userText: string; host: ToolHost; warned: Set<string> },
+  o: { contextPath: string | null | undefined; userText: string; host: ToolHost; warned: Set<string>; numbers?: NumberMatcher },
 ): Promise<string | null> {
   const ctx = contextRecord(o.contextPath);
   const target = callTarget(call);
@@ -137,7 +157,7 @@ export async function checkContextUse(
   if (DEICTIC.test(o.userText)) return null;
   const key = `${target.kind}:${target.id}`;
   if (o.warned.has(key)) return null;
-  const refs = namedRefs(o.userText);
+  const refs = namedRefs(o.userText, o.numbers);
   if (!refs.numbers.length && !refs.names.length && !refs.draft) return null;
   const f = await facts(o.host, target.kind, target.id);
   if (!f) return null;

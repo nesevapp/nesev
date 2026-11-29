@@ -31,17 +31,22 @@ The user interface is **German**. The code, comments and docs are in English.
 ## Features
 
 **Belege: offers, invoices, credit notes, reminders**
-- Gapless numbering (`RE-2026-0001`), finalized documents are immutable with frozen client and seller snapshots and a
+- Gapless numbering (`RE-2026-0001` or your own format), finalized documents are immutable with frozen client and seller snapshots and a
   frozen PDF; corrections go through credit notes.
 - Tax modes per document: domestic (20/13/10/0 %), EU reverse charge, third country, Kleinunternehmer.
 - PDF template designer (pdfme) with letterhead support, article catalog, recurring invoices, dunning levels with fees
   and interest.
 - **Zahlen mit Code**: EPC QR code (GiroCode) on invoices and reminders.
 - **E-Rechnung**: ebInterface 6.1, XRechnung 3.0 (UBL) and ZUGFeRD / Factur-X (EN 16931, PDF/A-3b).
+- Nummernkreise: number format and next number per document type (e.g. `RE-16/2026` to continue another tool's
+  series).
+- Import earlier invoices from PDF (analysed locally on request, reviewed, kept with the original PDF), so a year
+  started in another tool is complete.
 
 **Ausgaben & Belegerkennung**
 - Expenses with receipts (PDF/JPG/PNG/WebP/HEIC), EAR categories, reverse charge / ig. Erwerb / import, partly
-  deductible input VAT, fixed costs, fixed asset register with AfA.
+  deductible input VAT, Privatanteil (business share) for mixed-use costs and assets, fixed costs, fixed asset
+  register with AfA.
 - Belege-Eingang: watches a folder (e.g. a scanner folder) and collects new receipts.
 - Receipt recognition **only on request**, fully local: embedded e-invoice XML, PDF text, Apple Vision OCR (Tesseract
   elsewhere) and a local llama.cpp model. Suggestions never overwrite saved data.

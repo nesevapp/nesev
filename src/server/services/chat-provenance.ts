@@ -1,5 +1,6 @@
 import { type ChatToolCall, type ChatToolResult, resultCards } from "../../shared/chat";
 import { contextRecord, DEICTIC, namedRefs } from "./chat-context";
+import type { NumberMatcher } from "./chat-numbers";
 import { appPath, type ToolHost } from "./chat-tools";
 
 // Id provenance: a state-changing call (or a create that references existing records) may only use record ids that
@@ -135,7 +136,7 @@ export interface ProvenanceRow {
 }
 
 /** everything the conversation established so far */
-export function conversationProvenance(rows: ProvenanceRow[]): Provenance {
+export function conversationProvenance(rows: ProvenanceRow[], numbers?: NumberMatcher): Provenance {
   const p: Provenance = new Set();
   for (const r of rows) {
     if (r.role === "tool" && r.status === "done") {
@@ -147,7 +148,7 @@ export function conversationProvenance(rows: ProvenanceRow[]): Provenance {
       // the page record counts when the message refers to it, or names nothing else
       const ctx = contextRecord(r.contextPath);
       if (ctx) {
-        const refs = namedRefs(r.content);
+        const refs = namedRefs(r.content, numbers);
         if (DEICTIC.test(r.content) || (!refs.numbers.length && !refs.names.length)) p.add(`${ctx.kind}:${ctx.id}`);
       }
     }
@@ -195,14 +196,14 @@ const LOOKUP_HINT: Record<RefKind, string> = {
  */
 export async function checkProvenance(
   call: Pick<ChatToolCall, "name" | "arguments">,
-  o: { rows: ProvenanceRow[]; host: ToolHost },
+  o: { rows: ProvenanceRow[]; host: ToolHost; /** configured number formats (chat-numbers.ts) */ numbers?: NumberMatcher },
 ): Promise<string | null> {
   if (!ID_ARGS[call.name]) return null;
-  const p = conversationProvenance(o.rows);
+  const p = conversationProvenance(o.rows, o.numbers);
   let missing = unknownRefs(call, p);
   if (!missing.length) return null;
-  // record numbers the user typed ("RE-2026-0001", "ER-2026-0002", "K-0001") count once resolved via search
-  const numbers = [...new Set(o.rows.filter((r) => r.role === "user").flatMap((r) => namedRefs(r.content).numbers))].slice(0, 3);
+  // record numbers the user typed ("RE-2026-0001", "RE-16/2026", "K-0001") count once resolved via search
+  const numbers = [...new Set(o.rows.filter((r) => r.role === "user").flatMap((r) => namedRefs(r.content, o.numbers).numbers))].slice(0, 3);
   for (const n of numbers) {
     const res = await o.host.call("search", { query: n, limit: 5 }).catch(() => null);
     if (res && !res.isError) addTextRefs(p, res.text);

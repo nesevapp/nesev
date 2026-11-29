@@ -42,6 +42,20 @@ const affects = {
   /** New or replaced receipt file: also earlier analysis results. */
   expenseReceipt: [keys.expenses.lists, keys.expenses.suppliersAll, keys.tax.all, keys.bank.all, keys.receipts.all],
   receipts: [keys.receipts.all],
+  /** Invoice import: staged PDFs added, analysed, dismissed. */
+  documentImports: [keys.documentImports.all],
+  /** An invoice imported or its import undone: the import list plus everything a finalized invoice affects (and a
+   *  client may have been created). */
+  documentImportCommit: [
+    keys.documentImports.all,
+    keys.documents.all,
+    keys.clients.all,
+    keys.dashboard.all,
+    keys.forecast.all,
+    keys.reminders.all,
+    keys.bank.all,
+    keys.tax.all,
+  ],
   /** Belege-Eingang: items added/dismissed, folder changed. */
   receiptInbox: [keys.receiptInbox.all],
   /** Inbox folder setting: the inbox status and the settings row. */

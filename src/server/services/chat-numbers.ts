@@ -6,8 +6,20 @@
 // retried once with a correction; if the retry invents again (or the text came with tool calls), the number is
 // replaced by neutral wording ("der Entwurf", or just the noun in front of it) instead of showing a fake.
 
-/** "RE-2026-0004" (documents, reminders, expenses) or "K-0001" / "AV-0001" (clients, assets) */
-const NUMBER = /(?<![\p{L}\p{N}-])(?:(RE|AN|GS|MA|ER)-(\d{4})-(\d{1,6})|(K|AV)-(\d{1,6}))(?![\p{L}\p{N}])/giu;
+//
+// Document, reminder and expense numbers are recognised in the configured formats (Nummernkreise,
+// src/shared/numbering.ts) and in the default "RE-2026-0004" (older numbers keep theirs); formats without leading
+// letters ("{JJJJ}-{NNN}") are left out, they would also catch year ranges and the like. Clients and assets: "K-0001",
+// "AV-0001".
+
+import { DOCUMENT_NUMBER_PREFIX } from "../../shared/documents";
+import { DEFAULT_NUMBER_PATTERNS, type NumberFormats, NUMBERED_TYPES, patternLead, patternRegexSource, patternsOf, yearSeqFromGroups } from "../../shared/numbering";
+
+const BEFORE = String.raw`(?<![\p{L}\p{N}-])`;
+const AFTER = String.raw`(?![\p{L}\p{N}])`;
+const INT_NUMBER = new RegExp(`${BEFORE}(K|AV)-(\\d{1,6})${AFTER}`, "giu");
+/** characters a number can consist of (for holding back the end of a streamed text) */
+const TAIL = /(?<![\p{L}\p{N}\-/._#])[\p{L}\p{N}\-/._#]{1,40}$/u;
 
 export interface FoundNumber {
   /** as written */
@@ -20,12 +32,70 @@ export interface FoundNumber {
   end: number;
 }
 
-export function numbersIn(text: string): FoundNumber[] {
-  return [...text.matchAll(NUMBER)].map((m) => {
-    const prefix = (m[1] ?? m[4])!.toUpperCase();
-    const key = m[1] ? `${prefix}-${m[2]}-${Number(m[3])}` : `${prefix}-${Number(m[5])}`;
-    return { raw: m[0], key, prefix, index: m.index, end: m.index + m[0].length };
-  });
+/** Finds record numbers of the configured formats (see numberMatcher). */
+export interface NumberMatcher {
+  find(text: string): FoundNumber[];
+  /** start of the text's end that may still grow into a number ("… RE-16/20"), or null */
+  partialTail(text: string): number | null;
+}
+
+/** Recognises numbers in the given formats plus the defaults. Keys: "RE-2026-16" whatever the format. */
+export function numberMatcher(formats: NumberFormats = DEFAULT_NUMBER_PATTERNS): NumberMatcher {
+  const res = NUMBERED_TYPES.flatMap((type) =>
+    patternsOf(formats, type)
+      .filter((p) => patternLead(p))
+      .map((pattern) => {
+        const { source, tokens } = patternRegexSource(pattern);
+        return { prefix: DOCUMENT_NUMBER_PREFIX[type], tokens, re: new RegExp(`${BEFORE}${source}${AFTER}`, "giu") };
+      }),
+  );
+  const leads = [...new Set([...NUMBERED_TYPES.flatMap((t) => patternsOf(formats, t).map(patternLead)), "K", "AV"].filter(Boolean))];
+  return {
+    find(text) {
+      const found: FoundNumber[] = [];
+      for (const { prefix, tokens, re } of res) {
+        for (const m of text.matchAll(re)) {
+          const ys = yearSeqFromGroups(tokens, [...m]);
+          if (ys) found.push({ raw: m[0], key: `${prefix}-${ys.year}-${ys.seq}`, prefix, index: m.index, end: m.index + m[0].length });
+        }
+      }
+      for (const m of text.matchAll(INT_NUMBER)) {
+        const prefix = m[1]!.toUpperCase();
+        found.push({ raw: m[0], key: `${prefix}-${Number(m[2])}`, prefix, index: m.index, end: m.index + m[0].length });
+      }
+      // overlapping matches (a number in two formats): the earlier, then the longer one
+      found.sort((a, b) => a.index - b.index || b.end - a.end);
+      const out: FoundNumber[] = [];
+      for (const n of found) if (!out.length || n.index >= out.at(-1)!.end) out.push(n);
+      return out;
+    },
+    partialTail(text) {
+      const tail = TAIL.exec(text);
+      if (!tail) return null;
+      const word = /^\p{L}*/u.exec(tail[0])![0].toUpperCase();
+      if (!word) return null;
+      // "R", "RE", "RE-16/20", "Rechnung" (could still be "RE…"): held; "Alpen" not
+      return leads.some((l) => word.startsWith(l) || l.startsWith(word)) ? tail.index : null;
+    },
+  };
+}
+
+const DEFAULT_MATCHER = numberMatcher();
+
+/** The numbers a conversation established, and how to recognise numbers (the configured formats). */
+export class KnownNumbers extends Set<string> {
+  constructor(
+    readonly matcher: NumberMatcher = DEFAULT_MATCHER,
+    keys?: Iterable<string>,
+  ) {
+    super(keys);
+  }
+}
+
+const matcherOf = (known: Set<string>) => (known instanceof KnownNumbers ? known.matcher : DEFAULT_MATCHER);
+
+export function numbersIn(text: string, matcher: NumberMatcher = DEFAULT_MATCHER): FoundNumber[] {
+  return matcher.find(text);
 }
 
 export interface NumberSourceRow {
@@ -36,10 +106,10 @@ export interface NumberSourceRow {
 }
 
 /** Numbers the conversation established: tool results and the user's messages (never the model's own text). */
-export function knownNumbers(rows: NumberSourceRow[], extra: (string | undefined | null)[] = []): Set<string> {
-  const known = new Set<string>();
+export function knownNumbers(rows: NumberSourceRow[], extra: (string | undefined | null)[] = [], matcher: NumberMatcher = DEFAULT_MATCHER): KnownNumbers {
+  const known = new KnownNumbers(matcher);
   const add = (text: string) => {
-    for (const n of numbersIn(text)) known.add(n.key);
+    for (const n of matcher.find(text)) known.add(n.key);
   };
   for (const r of rows) {
     if (r.role === "user") add(r.content);
@@ -54,7 +124,7 @@ export function knownNumbers(rows: NumberSourceRow[], extra: (string | undefined
 
 /** numbers in `text` the conversation never showed, as written (deduplicated) */
 export function unknownNumbers(text: string, known: Set<string>): string[] {
-  return [...new Set(numbersIn(text).filter((n) => !known.has(n.key)).map((n) => n.raw))];
+  return [...new Set(matcherOf(known).find(text).filter((n) => !known.has(n.key)).map((n) => n.raw))];
 }
 
 /** what the model reads before its one retry */
@@ -87,7 +157,7 @@ const SENTENCE_START = /(?:^|[.!?]\s+|\n\s*(?:[-*•]\s+|\d+\.\s+)?)$/;
  * when that path is a known draft), anything else becomes "der Entwurf" / "die Ausgabe" ….
  */
 export function neutralizeNumbers(text: string, known: Set<string>, draftPaths: Set<string> = new Set()): string {
-  const unknown = numbersIn(text).filter((x) => !known.has(x.key));
+  const unknown = matcherOf(known).find(text).filter((x) => !known.has(x.key));
   if (!unknown.length) return text;
   let out = text;
   for (const n of unknown.reverse()) {
@@ -137,9 +207,6 @@ export function neutralizeNumbers(text: string, known: Set<string>, draftPaths: 
 
 // --- streaming ------------------------------------------------------------------------------------------------------
 
-/** the end of the text may still grow into a number ("… RE-2026-00"): held back until the next chunk */
-const PARTIAL_TAIL = /(?<![\p{L}\p{N}])[a-z]{1,2}(?:-[\d-]*)?$/iu;
-
 /**
  * Streams text through, holding back what could still become a number and stopping for good at the first unknown
  * one (`blocked`). push() returns what may be shown now; flush() at the end returns the held rest (empty once
@@ -150,7 +217,11 @@ export class NumberGate {
   private emitted = 0;
   blocked = false;
 
-  constructor(private readonly known: Set<string>) {}
+  private readonly matcher: NumberMatcher;
+
+  constructor(private readonly known: Set<string>) {
+    this.matcher = matcherOf(known);
+  }
 
   push(delta: string): string {
     this.text += delta;
@@ -165,10 +236,11 @@ export class NumberGate {
     if (this.blocked) return "";
     let safe = this.text.length;
     if (!final) {
-      const tail = PARTIAL_TAIL.exec(this.text);
-      if (tail) safe = tail.index;
+      // the end of the text may still grow into a number ("… RE-2026-00"): held back until the next chunk
+      const tail = this.matcher.partialTail(this.text);
+      if (tail !== null) safe = tail;
     }
-    for (const n of numbersIn(this.text)) {
+    for (const n of this.matcher.find(this.text)) {
       if (n.end > safe && !final) break;
       if (!this.known.has(n.key)) {
         this.blocked = true;

@@ -2,16 +2,19 @@ import { and, eq, inArray, isNotNull, ne } from "drizzle-orm";
 import { formatDate } from "../../shared/dates";
 import { DOCUMENT_TYPE_LABELS } from "../../shared/documents";
 import {
+  acquisitionCostCents,
   calcExpenseTotals,
   categoryLabel,
   deductibleTaxCents,
   EXPENSE_CATEGORIES,
   type ExpenseCategory,
   expenseCostCents,
+  expenseFullCents,
+  expensePrivateCents,
   getExpenseCategory,
   type VatTreatment,
 } from "../../shared/expenses";
-import { BP_SCALE, formatCents, roundHalfAwayFromZero } from "../../shared/money";
+import { BP_SCALE, formatBp, formatCents, roundHalfAwayFromZero } from "../../shared/money";
 import type { TaxMode } from "../../shared/tax";
 import {
   ACQUISITION_RATE_KZ,
@@ -124,6 +127,8 @@ interface LoadedDoc {
   status: string;
   paidAt: string | null;
   parentId: number | null;
+  /** standalone storno of an invoice outside nesev: was that invoice paid? false → no cash (Ist/EAR) effect */
+  externalInvoicePaid: boolean | null;
   totals: { groups: TaxGroup[]; grossCents: number };
   payments: Payment[];
 }
@@ -172,6 +177,7 @@ function loadDocs(db: DbOrTx): LoadedDoc[] {
       status: d.status,
       paidAt: d.paidAt ? isoDay(d.paidAt) : null,
       parentId: d.parentId,
+      externalInvoicePaid: d.externalInvoicePaid ?? null,
       totals: { groups: totals.taxGroups, grossCents: totals.grossCents },
       payments: paymentsByDoc.get(d.id) ?? [],
     };
@@ -278,7 +284,10 @@ export function revenueEvents(db: DbOrTx, basis: VatBasis, docs = loadDocs(db)):
     // The absorbed part counts as already settled; refunds (matches) and the rest follow.
     const payments = capPayments(d.payments, gross - a);
     const matched = payments.reduce((s, p) => s + p.amountCents, 0);
-    const rest = linked && parent!.status !== "paid" ? 0 : gross - a - matched;
+    // a storno of an invoice outside nesev that was never paid: that invoice was never income, so the storno isn't
+    // either (Soll still corrects at its issue date, see the accrual branch)
+    const neverPaid = !linked && d.externalInvoicePaid === false;
+    const rest = (linked && parent!.status !== "paid") || neverPaid ? 0 : gross - a - matched;
     if (rest > 0) {
       const date = linked && parent!.paidAt && parent!.paidAt > d.ref.issueDate ? parent!.paidAt : d.ref.issueDate;
       payments.push({ date, amountCents: rest, note: "Gutschrift verrechnet" });
@@ -339,8 +348,10 @@ export interface ExpenseEvent {
   netCents: number;
   /** charged or self-assessed tax */
   taxCents: number;
-  /** deductible part of taxCents */
+  /** deductible part of taxCents (× deductibleBp × businessShareBp; before the Kleinunternehmer check) */
   deductibleCents: number;
+  /** Privatanteil (no Betriebsausgabe, see expensePrivateCents) */
+  privateCents: number;
   note: string;
 }
 
@@ -348,7 +359,16 @@ interface LoadedExpense {
   ref: ExpenseRef;
   paidAt: string | null;
   grossCents: number;
-  lines: { category: string; rateBp: number; netCents: number; taxCents: number; deductibleCents: number }[];
+  lines: {
+    category: string;
+    rateBp: number;
+    netCents: number;
+    taxCents: number;
+    deductibleCents: number;
+    privateCents: number;
+    /** Anschaffungskosten regardless of the share (acquisitionCostCents), not Kleinunternehmer */
+    acquisitionCents: number;
+  }[];
   payments: Payment[];
 }
 
@@ -385,13 +405,18 @@ function loadExpenses(db: DbOrTx): LoadedExpense[] {
       },
       paidAt: e.paidAt ? isoDay(e.paidAt) : null,
       grossCents: calcExpenseTotals(ls, treatment).grossCents,
-      lines: ls.map((l) => ({
-        category: l.category,
-        rateBp: l.taxRateBp,
-        netCents: l.netCents,
-        taxCents: treatment === "none" ? 0 : l.taxCents,
-        deductibleCents: treatment === "none" ? 0 : deductibleTaxCents(l),
-      })),
+      lines: ls.map((l) => {
+        const taxCents = treatment === "none" ? 0 : l.taxCents;
+        return {
+          category: l.category,
+          rateBp: l.taxRateBp,
+          netCents: l.netCents,
+          taxCents,
+          deductibleCents: treatment === "none" ? 0 : deductibleTaxCents(l),
+          privateCents: expensePrivateCents({ ...l, taxCents }, treatment),
+          acquisitionCents: acquisitionCostCents({ ...l, taxCents }, treatment, false),
+        };
+      }),
       payments: paymentsBy.get(e.id) ?? [],
     });
   }
@@ -418,6 +443,7 @@ function expenseEventsAt(e: LoadedExpense, date: string, before: number, after: 
     netCents: slice(l.netCents, e.grossCents, before, after),
     taxCents: slice(l.taxCents, e.grossCents, before, after),
     deductibleCents: slice(l.deductibleCents, e.grossCents, before, after),
+    privateCents: slice(l.privateCents, e.grossCents, before, after),
     note,
   }));
 }
@@ -810,6 +836,26 @@ export interface EarGroup {
   categories: EarCategoryRow[];
 }
 
+export interface EarPrivateSource {
+  /** expense id */
+  id: number;
+  number: string;
+  date: string;
+  party: string;
+  amountCents: number;
+}
+
+/** Privatanteile of a category (not part of the expenses; Privatentnahme). */
+export interface EarPrivateRow {
+  key: string;
+  label: string;
+  amountCents: number;
+  /** expenses behind an expense category's Privatanteil */
+  sources: EarPrivateSource[];
+  /** key "afa": the assets behind the private part of the AfA */
+  assets?: EarAssetSource[];
+}
+
 export interface EarOpenItem {
   kind: "document" | "expense";
   id: number;
@@ -833,6 +879,8 @@ export interface EarReport {
   monthly: { month: number; incomeCents: number; expensesCents: number; profitCents: number }[];
   income: { label: string; e1aKz: string; amountCents: number; sources: UvaSource[] }[];
   groups: EarGroup[];
+  /** Privatanteile of the expenses paid in the year: excluded from `groups` (info only, no Betriebsausgabe) */
+  privateShares: { amountCents: number; categories: EarPrivateRow[] };
   e1a: { kz: string; label: string; amountCents: number }[];
   unpaid: EarOpenItem[];
   warnings: string[];
@@ -879,17 +927,34 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
   }
 
   const catAmounts = new Map<string, number>();
+  const privateBy = new Map<string, EarPrivateRow>();
   const expenseList = loadExpenses(db);
   const gwgInYear = new Set<number>();
   for (const e of expenseList.flatMap(expenseCashEvents)) {
     if (e.date < from || e.date > to) continue;
     if (e.category === ASSET_CATEGORY) continue; // capitalized: counts through the AfA below
     if (e.category === GWG_CATEGORY) gwgInYear.add(e.expense.id);
-    // Nettomethode: net + non-deductible tax; Kleinunternehmer (at the Belegdatum): no Vorsteuer at all.
+    // Nettomethode: business share of net + non-deductible tax; Kleinunternehmer (at the Belegdatum): no Vorsteuer
+    // at all. The Privatanteil is no Betriebsausgabe (Privatentnahme), listed separately.
     const amount = expenseCostCents(e, e.expense.vatTreatment, status.smallBusinessAt(e.expense.issueDate));
     catAmounts.set(e.category, (catAmounts.get(e.category) ?? 0) + amount);
     monthly[monthOf(e.date)]!.expensesCents += amount;
+    if (e.privateCents) {
+      let row = privateBy.get(e.category);
+      if (!row) privateBy.set(e.category, (row = { key: e.category, label: categoryLabel(e.category), amountCents: 0, sources: [] }));
+      row.amountCents += e.privateCents;
+      const prev = row.sources.find((x) => x.id === e.expense.id && x.date === e.date);
+      if (prev) prev.amountCents += e.privateCents;
+      else row.sources.push({ id: e.expense.id, number: e.expense.number, date: e.date, party: e.expense.supplierName, amountCents: e.privateCents });
+    }
   }
+  const privateRows = [...privateBy.values()].filter((r) => r.amountCents !== 0);
+  for (const r of privateRows) r.sources.sort((a, b) => a.date.localeCompare(b.date) || a.number.localeCompare(b.number));
+  privateRows.sort((a, b) => {
+    const ia = EXPENSE_CATEGORIES.findIndex((c) => c.key === a.key);
+    const ib = EXPENSE_CATEGORIES.findIndex((c) => c.key === b.key);
+    return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+  });
 
   const afa = afaEntries(db, year);
   const afaMonthly = monthlyAfa(afa);
@@ -911,26 +976,50 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
     g.amountCents += amount;
     g.categories.push({ key, label: categoryLabel(key), e1aKz: cat?.e1aKz ?? "9230", hint: cat?.hint ?? "", amountCents: amount });
   }
+  // Betriebsausgabe = business share of the AfA / write-off; the private part is listed under privateShares
+  const shareNote = (a: (typeof afa)[number], full: number, business: number) =>
+    a.businessShareBp < 10000 ? `${formatBp(a.businessShareBp)} betrieblich (gesamt ${formatCents(full)}, privat ${formatCents(full - business)})` : "";
   const afaRows: EarCategoryRow[] = [
     {
       key: "afa",
       label: "Abschreibungen (AfA) lt. Anlagenverzeichnis",
       e1aKz: "9130",
-      hint: "Lineare AfA der Anlagegüter, Halbjahresregel im Jahr der Inbetriebnahme",
-      amountCents: afa.reduce((t, a) => t + a.afaCents, 0),
-      assets: afa.filter((a) => a.afaCents).map((a) => ({ id: a.id, number: formatAssetNumber(a.number), name: a.name, amountCents: a.afaCents, note: "" })),
+      hint: "Lineare AfA der Anlagegüter, Halbjahresregel im Jahr der Inbetriebnahme; bei Privatanteil nur der betriebliche Teil",
+      amountCents: afa.reduce((t, a) => t + a.businessAfaCents, 0),
+      assets: afa
+        .filter((a) => a.afaCents)
+        .map((a) => ({ id: a.id, number: formatAssetNumber(a.number), name: a.name, amountCents: a.businessAfaCents, note: shareNote(a, a.afaCents, a.businessAfaCents) })),
     },
     {
       key: "afa_abgang",
       label: "Restbuchwert ausgeschiedener Anlagen",
       e1aKz: "9130",
-      hint: "Beim Verkauf / Ausscheiden abgeschriebener Restbuchwert",
-      amountCents: afa.reduce((t, a) => t + a.disposalCents, 0),
+      hint: "Beim Verkauf / Ausscheiden abgeschriebener Restbuchwert; bei Privatanteil nur der betriebliche Teil",
+      amountCents: afa.reduce((t, a) => t + a.businessDisposalCents, 0),
       assets: afa
         .filter((a) => a.disposalCents)
-        .map((a) => ({ id: a.id, number: formatAssetNumber(a.number), name: a.name, amountCents: a.disposalCents, note: a.disposalDate ? `ausgeschieden ${formatDate(a.disposalDate)}` : "" })),
+        .map((a) => ({
+          id: a.id,
+          number: formatAssetNumber(a.number),
+          name: a.name,
+          amountCents: a.businessDisposalCents,
+          note: [a.disposalDate ? `ausgeschieden ${formatDate(a.disposalDate)}` : "", shareNote(a, a.disposalCents, a.businessDisposalCents)].filter(Boolean).join(" · "),
+        })),
     },
   ].filter((r) => r.amountCents !== 0);
+  // private part of the AfA (info, like the expenses' Privatanteile)
+  const privateAfa = afa
+    .map((a) => ({ a, cents: a.afaCents + a.disposalCents - a.businessAfaCents - a.businessDisposalCents }))
+    .filter((x) => x.cents !== 0);
+  if (privateAfa.length) {
+    privateRows.push({
+      key: "afa",
+      label: "AfA-Privatanteil (Anlagen)",
+      amountCents: privateAfa.reduce((t, x) => t + x.cents, 0),
+      sources: [],
+      assets: privateAfa.map(({ a, cents }) => ({ id: a.id, number: formatAssetNumber(a.number), name: a.name, amountCents: cents, note: `${formatBp(a.businessShareBp)} betrieblich` })),
+    });
+  }
   if (afaRows.length) {
     let g = groups.find((x) => x.group === "Anlagen");
     if (!g) groups.push((g = { group: "Anlagen", amountCents: 0, categories: [] }));
@@ -947,7 +1036,8 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
     for (const l of e.lines) {
       if (l.category !== GWG_CATEGORY) continue;
       const ku = status.smallBusinessAt(e.ref.issueDate);
-      const cost = expenseCostCents(l, e.ref.vatTreatment, ku);
+      // Anschaffungskosten of the whole item (a Privatanteil doesn't lower them); Kleinunternehmer: gross
+      const cost = ku ? expenseFullCents(l, e.ref.vatTreatment) : l.acquisitionCents;
       if (cost <= GWG_LIMIT_CENTS) continue;
       warnings.push(
         `${e.ref.number || e.ref.supplierName}: Geringwertiges Wirtschaftsgut mit ${formatCents(cost)} ${ku ? "brutto" : "netto"} über der GWG-Grenze von ${formatCents(GWG_LIMIT_CENTS)} — voll als Ausgabe enthalten; als Anlagegut (Kategorie „Anlagegüter“) erfassen und abschreiben, sofern es kein Sammelposten mehrerer Geräte ist.`,
@@ -1001,6 +1091,7 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
     monthly,
     income: [{ label: "Erlöse aus Lieferungen und Leistungen", e1aKz: "9040", amountCents: incomeCents, sources: incomeAcc.list() }],
     groups,
+    privateShares: { amountCents: privateRows.reduce((t, r) => t + r.amountCents, 0), categories: privateRows },
     e1a,
     unpaid,
     warnings: [...warnings, ...incompleteExpenseWarning(db, from, to)],
@@ -1050,6 +1141,10 @@ export function earCsv(r: EarReport): string {
   rows.push(["Einnahmen", "", "Erlöse", "9040", csvAmount(r.incomeCents)]);
   for (const g of r.groups) for (const c of g.categories) rows.push(["Ausgaben", g.group, c.label, c.e1aKz, csvAmount(-c.amountCents)]);
   rows.push(["Gewinn / Verlust", "", "", "", csvAmount(r.profitCents)]);
+  if (r.privateShares.categories.length) {
+    rows.push([]);
+    for (const c of r.privateShares.categories) rows.push(["Privatanteile (keine Betriebsausgabe)", "", c.label, "", csvAmount(c.amountCents)]);
+  }
   const assets = r.groups.flatMap((g) => g.categories.flatMap((c) => (c.assets ?? []).map((a) => ({ ...a, category: c.label }))));
   if (assets.length) {
     rows.push([], ["Anlage", "Bezeichnung", "Art", "Hinweis", "Betrag"]);

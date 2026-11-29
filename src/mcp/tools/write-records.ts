@@ -1,6 +1,16 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { annualAfaCents, assetSchedule, formatAssetNumber, GWG_LIMIT_CENTS, isFirstHalf, MAX_USEFUL_LIFE_YEARS, MIN_USEFUL_LIFE_YEARS } from "../../shared/assets";
+import {
+  afaShare,
+  annualAfaCents,
+  assetSchedule,
+  businessShareOf,
+  formatAssetNumber,
+  GWG_LIMIT_CENTS,
+  isFirstHalf,
+  MAX_USEFUL_LIFE_YEARS,
+  MIN_USEFUL_LIFE_YEARS,
+} from "../../shared/assets";
 import { todayIso } from "../../shared/dates";
 import {
   categoryLabel,
@@ -64,7 +74,8 @@ const clientShow = (field: ClientField, v: unknown) =>
 
 // ── expenses ────────────────────────────────────────────────────────────────────
 
-type ApiLine = ExpenseLineInput;
+/** API line; businessShareBp left out = 100 % betrieblich */
+type ApiLine = Omit<ExpenseLineInput, "businessShareBp"> & { businessShareBp?: number };
 
 const lineInput = z.object({
   category: z.enum(EXPENSE_CATEGORY_KEYS),
@@ -73,10 +84,16 @@ const lineInput = z.object({
   gross: euroAmount.optional().describe("amount incl. VAT in euros (give net or gross)"),
   taxRate: taxRateInput.default(20),
   deductiblePercent: z.number().min(0).max(100).optional().describe("default: category default"),
+  businessPercent: z
+    .number()
+    .min(0)
+    .max(100)
+    .optional()
+    .describe("betrieblicher Anteil in % (Privatanteil = 100 − it, e.g. 50 for Internet half private); default: the current line's share, else 100"),
 });
 
 /** Model lines → API lines (`gross` of self-assessed treatments = net, see lineAmounts). */
-function buildLines(lines: z.output<typeof lineInput>[], treatment: VatTreatment): ApiLine[] {
+function buildLines(lines: z.output<typeof lineInput>[], treatment: VatTreatment, previous: readonly ApiLine[] = []): ApiLine[] {
   return lines.map((l, i) => {
     const where = `Zeile ${i + 1}`;
     if ((l.net === undefined) === (l.gross === undefined)) throw new ToolError(`${where}: net oder gross angeben (genau eines)`);
@@ -87,8 +104,16 @@ function buildLines(lines: z.output<typeof lineInput>[], treatment: VatTreatment
       ...lineAmounts(l.net, l.gross, rate, treatment),
       taxRateBp: rate,
       deductibleBp: l.deductiblePercent !== undefined ? Math.round(l.deductiblePercent * 100) : (getExpenseCategory(l.category)?.defaultDeductibleBp ?? 10000),
+      businessShareBp: l.businessPercent !== undefined ? Math.round(l.businessPercent * 100) : keptShare(previous, l.category, i),
     };
   });
+}
+
+/** Business share of a replaced line: the previous line at that position (same category) or of that category. */
+function keptShare(previous: readonly ApiLine[], category: string, index?: number): number | undefined {
+  const at = index !== undefined ? previous[index] : undefined;
+  if (at?.category === category) return at.businessShareBp;
+  return previous.find((p) => p.category === category)?.businessShareBp;
 }
 
 /** Rates after a treatment switch, like the expense editor: "none" → 0 %, leaving "none" → 20 % on the net. */
@@ -120,14 +145,18 @@ type ExpenseRowLike = {
   description: string;
   notes: string;
   grossCents: number;
-  lines: { category: string; description: string; netCents: number; taxRateBp: number; taxCents: number; deductibleBp: number }[];
+  lines: { category: string; description: string; netCents: number; taxRateBp: number; taxCents: number; deductibleBp: number; businessShareBp: number }[];
 };
 
 const toApiLines = (e: ExpenseRowLike): ApiLine[] =>
-  e.lines.map((l) => ({ category: l.category as ExpenseCategoryKey, description: l.description, netCents: l.netCents, taxRateBp: l.taxRateBp, taxCents: l.taxCents, deductibleBp: l.deductibleBp }));
+  e.lines.map((l) => ({ category: l.category as ExpenseCategoryKey, description: l.description, netCents: l.netCents, taxRateBp: l.taxRateBp, taxCents: l.taxCents, deductibleBp: l.deductibleBp, businessShareBp: l.businessShareBp }));
 
-const linesText = (lines: readonly { category: string; netCents: number; taxRateBp: number }[]) =>
-  lines.length ? lines.map((l) => `${categoryLabel(l.category)} netto ${eur(l.netCents)} (${percent(l.taxRateBp)} %)`).join("; ") : "(keine)";
+const linesText = (lines: readonly { category: string; netCents: number; taxRateBp: number; businessShareBp?: number }[]) =>
+  lines.length
+    ? lines
+        .map((l) => `${categoryLabel(l.category)} netto ${eur(l.netCents)} (${percent(l.taxRateBp)} %${(l.businessShareBp ?? 10000) < 10000 ? `, ${percent(l.businessShareBp!)} % betrieblich` : ""})`)
+        .join("; ")
+    : "(keine)";
 
 const EXPENSE_LABELS = {
   supplierName: "Lieferant",
@@ -188,12 +217,14 @@ const AssetCreated = z.object({
   acquisitionDate: z.string(),
   inServiceDate: z.string(),
   usefulLifeYears: z.number().int(),
-  cost: Money.describe("Anschaffungskosten (net + non-deductible VAT)"),
+  cost: Money.describe("Anschaffungskosten (net + non-deductible VAT), the AfA basis regardless of the share"),
   annualAfa: Money,
+  businessPercent: z.number().describe("betrieblicher Anteil in %"),
+  annualBusinessAfa: Money.describe("business part of the annual AfA (Betriebsausgabe)"),
   halfYearFirst: z.boolean().describe("in service after 30.6.: half AfA in the first year"),
   gwg: z.boolean().describe("cost ≤ 1.000 € (could be expensed at once as GWG)"),
   expense: z.object({ id: z.number().int(), number: z.string().nullable(), supplier: z.string(), link: z.string() }).nullable(),
-  schedule: z.array(z.object({ year: z.number().int(), bookValueStart: Money, afa: Money, bookValueEnd: Money })),
+  schedule: z.array(z.object({ year: z.number().int(), bookValueStart: Money, afa: Money, businessAfa: Money, privateAfa: Money, bookValueEnd: Money })),
   link: z.string(),
 });
 
@@ -253,7 +284,8 @@ export function registerRecordWriteTools(server: McpServer, ctx: ToolContext) {
       group: "expenses",
       description:
         "Change an existing expense; omitted fields stay unchanged. `lines` replaces all lines (net or gross per line; " +
-        "for reverse_charge/ig_acquisition gross = net, the VAT is self-assessed). `category` sets the category of all " +
+        "for reverse_charge/ig_acquisition gross = net, the VAT is self-assessed; businessPercent = betrieblicher Anteil, " +
+        "omitted keeps the current line's). `category` sets the category of all " +
         "lines. Changing vatTreatment adapts the line rates like the editor. Payment: mark_expense_paid. Returns the " +
         "expense and the changes.",
       input: z.object({
@@ -278,7 +310,7 @@ export function registerRecordWriteTools(server: McpServer, ctx: ToolContext) {
       if (!Object.keys(given).length && !category && !lines) throw new ToolError("Keine Felder zum Ändern angegeben");
       const before = await call(ctx.api.expenses[":id"].$get({ param: idParam(id) }));
       const treatment = fields.vatTreatment ?? before.vatTreatment;
-      let next: ApiLine[] | undefined = lines ? buildLines(lines, treatment) : treatment !== before.vatTreatment ? adaptLines(toApiLines(before), before.vatTreatment, treatment) : undefined;
+      let next: ApiLine[] | undefined = lines ? buildLines(lines, treatment, toApiLines(before)) : treatment !== before.vatTreatment ? adaptLines(toApiLines(before), before.vatTreatment, treatment) : undefined;
       if (category) next = withCategory(next ?? toApiLines(before), category);
       const after = await call(ctx.api.expenses[":id"].$put({ param: idParam(id), json: { ...given, ...(next && { lines: next }) } }));
       const changes = expenseChanges(before, after);
@@ -358,7 +390,9 @@ export function registerRecordWriteTools(server: McpServer, ctx: ToolContext) {
       }
       let lines: ApiLine[] | undefined;
       if (has("lines")) {
-        lines = suggestedLines(f, treatment);
+        // the suggestion has no Privatanteil: keep the current lines' share per category
+        const prev = toApiLines(before);
+        lines = suggestedLines(f, treatment).map((l, i) => ({ ...l, businessShareBp: keptShare(prev, l.category, i) }));
         if (!lines.length) throw new ToolError("Aus der Erkennung lassen sich keine Positionen ableiten");
       } else if (treatment !== before.vatTreatment) lines = adaptLines(toApiLines(before), before.vatTreatment, treatment);
       if (has("category")) lines = withCategory(lines ?? toApiLines(before), f.category!.value);
@@ -530,8 +564,9 @@ export function registerRecordWriteTools(server: McpServer, ctx: ToolContext) {
       description:
         "Add an asset (Anlagenverzeichnis) depreciated straight-line (AfA, half-year rule). Preferably from an expense " +
         "with lines of category anlagen (expenseId): name, dates and cost (net + non-deductible VAT, minus assets " +
-        "already linked) default from it. usefulLifeYears e.g. computer 3, software 4, furniture 10, car ≥ 8. Returns " +
-        "the AfA plan. A helper, not tax advice.",
+        "already linked) and the business share default from it. usefulLifeYears e.g. computer 3, software 4, " +
+        "furniture 10, car ≥ 8. businessPercent: betrieblicher Anteil for private use (e.g. laptop 70); the AfA runs on " +
+        "the full cost, only that share of it is a Betriebsausgabe. Returns the AfA plan. A helper, not tax advice.",
       input: z.object({
         expenseId: z.number().int().positive().optional(),
         name: z.string().trim().min(1).max(300).optional(),
@@ -539,12 +574,13 @@ export function registerRecordWriteTools(server: McpServer, ctx: ToolContext) {
         acquisitionDate: isoDate.optional(),
         inServiceDate: isoDate.optional().describe("default: acquisitionDate"),
         usefulLifeYears: z.number().int().min(MIN_USEFUL_LIFE_YEARS).max(MAX_USEFUL_LIFE_YEARS),
+        businessPercent: z.number().min(0).max(100).optional().describe("betrieblicher Anteil in %; default: the expense lines' share, else 100"),
         notes: z.string().max(5000).optional(),
       }),
       output: AssetCreated,
       annotations: CREATES,
     },
-    async ({ expenseId, name, cost, acquisitionDate, inServiceDate, usefulLifeYears, notes }) => {
+    async ({ expenseId, name, cost, acquisitionDate, inServiceDate, usefulLifeYears, businessPercent, notes }) => {
       const pre = expenseId ? await call(ctx.api.assets["from-expense"][":id"].$get({ param: idParam(expenseId) })) : null;
       if (pre && pre.costCents === 0 && cost === undefined) {
         throw new ToolError(`Die Anlagen-Positionen von Ausgabe ${pre.expenseNumber ?? expenseId} (${eur(pre.totalCostCents)}) sind schon vollständig als Anlagen erfasst`);
@@ -566,11 +602,15 @@ export function registerRecordWriteTools(server: McpServer, ctx: ToolContext) {
             acquisitionDate: acquired,
             inServiceDate: inServiceDate ?? (pre && !acquisitionDate ? pre.inServiceDate : acquired),
             usefulLifeYears,
+            businessShareBp: businessPercent !== undefined ? Math.round(businessPercent * 100) : (pre?.businessShareBp ?? 10000),
             notes: notes ?? "",
           },
         }),
       );
-      const schedule = assetSchedule(a).map((y) => ({ year: y.year, bookValueStart: money(y.startCents), afa: money(y.afaCents), bookValueEnd: money(y.endCents) }));
+      const schedule = assetSchedule(a).map((y) => {
+        const share = afaShare(y, a.businessShareBp);
+        return { year: y.year, bookValueStart: money(y.startCents), afa: money(y.afaCents), businessAfa: money(share.businessCents), privateAfa: money(share.privateCents), bookValueEnd: money(y.endCents) };
+      });
       const data = {
         id: a.id,
         number: formatAssetNumber(a.number),
@@ -580,6 +620,8 @@ export function registerRecordWriteTools(server: McpServer, ctx: ToolContext) {
         usefulLifeYears: a.usefulLifeYears,
         cost: money(a.costCents),
         annualAfa: money(annualAfaCents(a)),
+        businessPercent: a.businessShareBp / 100,
+        annualBusinessAfa: money(businessShareOf(annualAfaCents(a), a.businessShareBp)),
         halfYearFirst: !isFirstHalf(a.inServiceDate),
         gwg: a.costCents <= GWG_LIMIT_CENTS,
         expense: a.expense && { id: a.expense.id, number: a.expense.number, supplier: a.expense.supplierName, link: ctx.webUrl(`/expenses/${a.expense.id}`) },
@@ -590,7 +632,14 @@ export function registerRecordWriteTools(server: McpServer, ctx: ToolContext) {
         `Anlage angelegt: ${data.number} ${a.name} (asset id ${a.id})`,
         join(`AK ${data.cost.formatted}`, `angeschafft ${deDate(a.acquisitionDate)}`, `in Betrieb ${deDate(a.inServiceDate)}`, `${a.usefulLifeYears} Jahre`, a.expense && `aus Ausgabe ${a.expense.number ?? a.expense.id}`),
         `AfA-Plan (jährlich ${data.annualAfa.formatted}${data.halfYearFirst ? ", im ersten Jahr Halbjahres-AfA" : ""}):`,
-        bullets(schedule.map((y) => `${y.year}: AfA ${y.afa.formatted}, Buchwert 31.12. ${y.bookValueEnd.formatted}`)),
+        data.businessPercent !== 100 &&
+          `${data.businessPercent} % betrieblich: Betriebsausgabe ${data.annualBusinessAfa.formatted} pro Jahr, der Rest der AfA ist Privatanteil.`,
+        bullets(
+          schedule.map(
+            (y) =>
+              `${y.year}: AfA ${y.afa.formatted}${data.businessPercent !== 100 ? ` (betrieblich ${y.businessAfa.formatted}, privat ${y.privateAfa.formatted})` : ""}, Buchwert 31.12. ${y.bookValueEnd.formatted}`,
+          ),
+        ),
         data.gwg && "Hinweis: AK ≤ 1.000 €, als geringwertiges Wirtschaftsgut auch sofort absetzbar.",
         "Hilfsrechnung, keine Steuerberatung.",
         `Link: ${data.link}`,

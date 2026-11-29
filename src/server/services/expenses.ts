@@ -7,6 +7,7 @@ import { HTTPException } from "hono/http-exception";
 import { todayIso } from "../../shared/dates";
 import {
   calcExpenseTotals,
+  FULL_BUSINESS_SHARE_BP,
   isExpenseIncomplete,
   RECEIPT_MAX_BYTES,
   RECEIPT_MIME_TYPES,
@@ -43,6 +44,8 @@ export type ExpenseListRow = Omit<Expense, "vatTreatment"> & {
   /** distinct line categories */
   categories: string[];
   lineCount: number;
+  /** lowest betrieblicher Anteil of the lines (10000 = no Privatanteil) */
+  minBusinessShareBp: number;
   incomplete: boolean;
 };
 
@@ -51,10 +54,11 @@ export interface SupplierSuggestion {
   uid: string;
   country: string;
   vatTreatment: VatTreatment;
-  /** category / rate / deductible share of the first line of the latest expense, if any */
+  /** category / rate / deductible share / business share of the first line of the latest expense, if any */
   category: string | null;
   taxRateBp: number | null;
   deductibleBp: number | null;
+  businessShareBp: number | null;
   description: string;
   lastIssueDate: string;
   count: number;
@@ -66,6 +70,7 @@ const lineCountSql = sql<number>`(select count(*) from expense_lines el where el
 const categoriesSql = sql<
   string | null
 >`(select group_concat(distinct el.category) from expense_lines el where el.expense_id = "expenses"."id")`;
+const minShareSql = sql<number | null>`(select min(el.business_share_bp) from expense_lines el where el.expense_id = "expenses"."id")`;
 const hasCategorySql = (category: string) =>
   sql`exists (select 1 from expense_lines el where el.expense_id = "expenses"."id" and el.category = ${category})`;
 
@@ -100,16 +105,17 @@ export function listExpenses(db: DbOrTx, filter: Partial<ExpenseListQuery> = {})
     filter.attachment === "without" ? isNull(expenses.attachmentPath) : undefined,
   );
   const rows = db
-    .select({ expense: expenses, lineCount: lineCountSql, categories: categoriesSql })
+    .select({ expense: expenses, lineCount: lineCountSql, categories: categoriesSql, minShare: minShareSql })
     .from(expenses)
     .where(where)
     .orderBy(desc(expenses.issueDate), desc(expenses.id))
     .all();
-  return rows.map(({ expense, lineCount, categories }) => ({
+  return rows.map(({ expense, lineCount, categories, minShare }) => ({
     ...expense,
     vatTreatment: expense.vatTreatment as VatTreatment,
     categories: categories ? categories.split(",") : [],
     lineCount,
+    minBusinessShareBp: minShare ?? FULL_BUSINESS_SHARE_BP,
     incomplete: isExpenseIncomplete({ supplierName: expense.supplierName, lineCount }),
   }));
 }
@@ -138,10 +144,14 @@ export function requireExpense(db: DbOrTx, id: number): ExpenseWithLines {
   return expense;
 }
 
-type LineValues = Omit<ExpenseLineInput, "category"> & { category: string };
+/** A line as services take it: businessShareBp may be left out (100 % betrieblich). */
+export type ExpenseLineValues = Omit<ExpenseLineInput, "category" | "businessShareBp"> & { category: string; businessShareBp?: number };
+/** Create/update input of the services (the API's zod output, lines without a share allowed). */
+export type ExpenseCreateInput = Omit<ExpenseCreate, "lines"> & { lines?: ExpenseLineValues[] };
+export type ExpenseUpdateInput = Omit<ExpenseUpdate, "lines"> & { lines?: ExpenseLineValues[] };
 
 /** Replaces all lines and rewrites the cached totals. "none" carries no VAT: lines get rate 0 and tax 0. */
-function writeLines(tx: DbOrTx, expenseId: number, lines: readonly LineValues[], treatment: VatTreatment) {
+function writeLines(tx: DbOrTx, expenseId: number, lines: readonly ExpenseLineValues[], treatment: VatTreatment) {
   const values = lines.map((l, position) => ({
     expenseId,
     position,
@@ -151,13 +161,14 @@ function writeLines(tx: DbOrTx, expenseId: number, lines: readonly LineValues[],
     taxRateBp: treatment === "none" ? 0 : l.taxRateBp,
     taxCents: treatment === "none" ? 0 : l.taxCents,
     deductibleBp: l.deductibleBp,
+    businessShareBp: l.businessShareBp ?? FULL_BUSINESS_SHARE_BP,
   }));
   tx.delete(expenseLines).where(eq(expenseLines.expenseId, expenseId)).run();
   if (values.length) tx.insert(expenseLines).values(values).run();
   tx.update(expenses).set(calcExpenseTotals(values, treatment)).where(eq(expenses.id, expenseId)).run();
 }
 
-export function createExpense(db: DbOrTx, input: ExpenseCreate): ExpenseWithLines {
+export function createExpense(db: DbOrTx, input: ExpenseCreateInput): ExpenseWithLines {
   const issueDate = input.issueDate ?? todayIso();
   const vatTreatment = input.vatTreatment ?? "domestic";
   const id = db.transaction((tx) => {
@@ -185,7 +196,7 @@ export function createExpense(db: DbOrTx, input: ExpenseCreate): ExpenseWithLine
   return requireExpense(db, id);
 }
 
-export function updateExpense(db: DbOrTx, id: number, input: ExpenseUpdate): ExpenseWithLines {
+export function updateExpense(db: DbOrTx, id: number, input: ExpenseUpdateInput): ExpenseWithLines {
   db.transaction((tx) => {
     const current = requireExpense(tx, id);
     const { lines, ...fields } = input;
@@ -493,6 +504,7 @@ export function supplierSuggestions(db: DbOrTx, q?: string, limit = 10): Supplie
       category: null,
       taxRateBp: null,
       deductibleBp: null,
+      businessShareBp: null,
       description: r.description,
       lastIssueDate: r.issueDate,
       count: 1,
@@ -519,6 +531,28 @@ export function supplierSuggestions(db: DbOrTx, q?: string, limit = 10): Supplie
       .orderBy(asc(expenseLines.position))
       .limit(1)
       .get();
-    return line ? { ...s, category: line.category, taxRateBp: line.taxRateBp, deductibleBp: line.deductibleBp } : s;
+    return line
+      ? { ...s, category: line.category, taxRateBp: line.taxRateBp, deductibleBp: line.deductibleBp, businessShareBp: line.businessShareBp }
+      : s;
   });
+}
+
+/**
+ * Business share (businessShareBp) per category from a supplier's expenses: the most recent line of each category
+ * (by Belegdatum). The editor uses it as a suggestion for a new expense of that supplier (e.g. Internet 50 %).
+ * Supplier names match case-insensitively (ASCII) after trimming.
+ */
+export function supplierBusinessShares(db: DbOrTx, supplierName: string): Record<string, number> {
+  const name = supplierName.trim();
+  if (!name) return {};
+  const rows = db
+    .select({ category: expenseLines.category, businessShareBp: expenseLines.businessShareBp })
+    .from(expenseLines)
+    .innerJoin(expenses, eq(expenses.id, expenseLines.expenseId))
+    .where(sql`lower(trim(${expenses.supplierName})) = lower(${name})`)
+    .orderBy(desc(expenses.issueDate), desc(expenses.id), asc(expenseLines.position))
+    .all();
+  const out: Record<string, number> = {};
+  for (const r of rows) if (!(r.category in out)) out[r.category] = r.businessShareBp;
+  return out;
 }

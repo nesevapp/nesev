@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useIsFetching, useSuspenseQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate, useSearch } from "@tanstack/react-router";
 import { UnsavedChangesGuard } from "@/components/unsaved-changes-guard";
 import { ImageUp, Trash2 } from "lucide-react";
@@ -32,13 +32,25 @@ import { cn } from "@/lib/utils";
 import { FORM_TABS, HASH_TABS, SETTINGS_TAB_LABELS, type SettingsTab, tabsOfFields } from "./settings-tabs";
 import { SettingsAreaPage, SettingsTabs } from "./settings-area";
 import { UnitSettingsSection } from "./unit-settings";
+import { NumberingSettingsSection } from "./numbering-settings";
 import { AppearanceSettingsSection } from "./appearance-settings";
 import { TaxStatusSettings } from "./tax-status-settings";
 
 function toFormValues(s: Settings): SettingsFormValues {
   // receiptInboxPath is saved by its own block (ReceiptInboxSettings), not by this form
   // smallBusiness / vatBasis: dated, edited in the Steuerstatus list (TaxStatusSettings), not by this form
-  const { id: _id, logoPath: _logo, createdAt: _c, updatedAt: _u, receiptInboxPath: _inbox, smallBusiness: _sb, vatBasis: _vb, ...values } = s;
+  // numberFormats: saved by the Nummernkreise section (NumberingSettingsSection)
+  const {
+    id: _id,
+    logoPath: _logo,
+    createdAt: _c,
+    updatedAt: _u,
+    receiptInboxPath: _inbox,
+    smallBusiness: _sb,
+    vatBasis: _vb,
+    numberFormats: _nf,
+    ...values
+  } = s;
   return values;
 }
 
@@ -80,7 +92,12 @@ export function SettingsPage() {
     },
   );
 
-  // old section links (/settings#assistent, #mahnwesen, #prognose, …): open the section's tab, then scroll to it
+  // section links (/settings#nummernkreise, old ones like #assistent, #prognose, …): open the section's tab, then
+  // scroll to it – after the sections' own queries have loaded (they change the height above the target), or after
+  // 1.5 s at the latest. Sections above may still grow after that (their queries start after the first render, forms
+  // reset with loaded values), so the jump is repeated for 2 s unless the user scrolls or types first.
+  const fetching = useIsFetching();
+  const scrolledTo = useRef<string | null>(null);
   useEffect(() => {
     const target = hash ? HASH_TABS[hash] : undefined;
     if (!target) return;
@@ -88,8 +105,30 @@ export function SettingsPage() {
       void navigate({ search: (prev) => ({ ...prev, tab: target === "unternehmen" ? undefined : target }), hash, replace: true });
       return;
     }
-    requestAnimationFrame(() => document.getElementById(hash)?.scrollIntoView({ block: "start" }));
-  }, [hash, tab, navigate]);
+    if (scrolledTo.current === hash) return;
+    const scroll = () => {
+      if (scrolledTo.current === hash) return;
+      scrolledTo.current = hash;
+      let userMoved = false;
+      const stop = () => (userMoved = true);
+      const events = ["wheel", "touchstart", "keydown", "mousedown"] as const;
+      for (const e of events) window.addEventListener(e, stop, { passive: true, capture: true });
+      for (const ms of [0, 200, 500, 1000, 2000]) {
+        setTimeout(() => {
+          if (!userMoved) requestAnimationFrame(() => document.getElementById(hash)?.scrollIntoView({ block: "start" }));
+        }, ms);
+      }
+      setTimeout(() => {
+        for (const e of events) window.removeEventListener(e, stop, { capture: true });
+      }, 2100);
+    };
+    if (!fetching) {
+      scroll();
+      return;
+    }
+    const timer = setTimeout(scroll, 1500);
+    return () => clearTimeout(timer);
+  }, [hash, tab, navigate, fetching]);
 
   const saveBar = (
     <SaveBar
@@ -257,6 +296,7 @@ export function SettingsPage() {
 
               {saveBar}
             </form>
+            <NumberingSettingsSection />
             <UnitSettingsSection />
           </TabsContent>
         </Form>

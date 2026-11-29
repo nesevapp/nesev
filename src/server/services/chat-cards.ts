@@ -343,6 +343,8 @@ const taxReport: Builder = (d) => {
 
 const assets: Builder = (d) => {
   if (!Array.isArray(d.assets)) return null;
+  // with a Privatanteil: the business part of the AfA (Betriebsausgabe) next to the full AfA
+  const shared = d.assets.some((x: Data) => typeof x.businessPercent === "number" && x.businessPercent !== 100);
   const card = table(d.assets, {
     title: `Anlagenverzeichnis ${d.year}`,
     columns: [
@@ -350,13 +352,30 @@ const assets: Builder = (d) => {
       { key: "name", label: "Bezeichnung" },
       { key: "cost", label: "AK", align: "right", money: true },
       { key: "afa", label: "AfA", align: "right", money: true },
+      ...(shared ? [{ key: "business", label: "davon betrieblich", align: "right" as const, money: true }] : []),
       { key: "end", label: "Buchwert 31.12.", align: "right", money: true },
     ],
-    row: (x) => ({ number: x.number ?? "", name: x.name ?? "", cost: cents(x.cost), afa: cents(x.afa), end: cents(x.bookValueEnd) }),
+    row: (x) => ({
+      number: x.number ?? "",
+      name: x.name ?? "",
+      cost: cents(x.cost),
+      // AfA of the year incl. a disposal write-off (like the register page)
+      afa: cents(x.afa) + cents(x.disposalWriteOff),
+      ...(shared ? { business: cents(x.businessAfa ?? x.afa) } : {}),
+      end: cents(x.bookValueEnd),
+    }),
     rowPath: (x) => path(x.link),
     link: link("Anlagen", d.link),
   });
-  return withTotal(card, d.totals ? { label: `AfA ${d.year}`, cents: cents(d.totals.afa) } : null);
+  // rows show AfA + disposal write-off (businessAfa includes the write-off too), so the totals do as well; the total
+  // sits under its own column, not under the last money column (Buchwert)
+  if (!d.totals) return card;
+  return withTotal(
+    card,
+    shared
+      ? { label: `AfA ${d.year} betrieblich`, cents: cents(d.totals.businessAfa), column: "business" }
+      : { label: `AfA ${d.year}`, cents: cents(d.totals.afa) + cents(d.totals.disposalWriteOff), column: "afa" },
+  );
 };
 
 const search: Builder = (d) => {
@@ -608,7 +627,9 @@ const assetPlan: Builder = (d) => {
     chart: "bar",
     labels: years.map((y) => String(y.year)),
     series: [
-      { label: "AfA", values: years.map((y) => cents(y.afa)), tone: "expenses" },
+      ...(typeof d.businessPercent === "number" && d.businessPercent !== 100
+        ? [{ label: `AfA betrieblich (${d.businessPercent} %)`, values: years.map((y) => cents(y.businessAfa ?? y.afa)), tone: "expenses" as const }]
+        : [{ label: "AfA", values: years.map((y) => cents(y.afa)), tone: "expenses" as const }]),
       { label: "Buchwert 31.12.", values: years.map((y) => cents(y.bookValueEnd)), tone: "result", type: "line" },
     ],
     link: link("Anlage öffnen", d.link),

@@ -116,7 +116,8 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ToolContext) 
       group: "documents",
       description:
         IRREVERSIBLE +
-        "finalizes a draft offer, invoice or credit note: assigns the next gapless number (AN-/RE-/GS-YYYY-NNNN), freezes " +
+        "finalizes a draft offer, invoice or credit note: assigns the next gapless number in the type's format (default AN-/RE-/GS-YYYY-NNNN, " +
+        "configurable under Einstellungen → Nummernkreise, e.g. RE-16/2026), freezes " +
         "client and seller data, locks the document for good and renders the PDF. Cannot be undone; an invoice can then " +
         "only be corrected with a credit note. Check the draft with get_document and get the user's confirmation first. " +
         "Returns the number and the absolute PDF path.",

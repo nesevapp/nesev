@@ -4,7 +4,7 @@ import { ArrowLeft, Ban, Pencil, RotateCcw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { formatAssetNumber, GWG_LIMIT_CENTS, isFirstHalf } from "@shared/assets";
 import { formatDate, todayIso } from "@shared/dates";
-import { formatCents } from "@shared/money";
+import { formatBp, formatCents } from "@shared/money";
 import { Page } from "@/components/page";
 import {
   AlertDialog,
@@ -92,6 +92,15 @@ export function AssetPage({ asset }: { asset: Asset }) {
           <Item label="Nutzungsdauer">
             {asset.usefulLifeYears} {asset.usefulLifeYears === 1 ? "Jahr" : "Jahre"} · <span className="tabular">{formatCents(asset.annualAfaCents)}</span> / Jahr
           </Item>
+          <Item label="Betrieblich">
+            <span className="tabular">{formatBp(asset.businessShareBp)}</span>
+            {asset.businessShareBp < 10000 && (
+              <span className="ml-2 text-xs text-muted-foreground">
+                AfA-Betriebsausgabe <span className="tabular">{formatCents(asset.annualBusinessAfaCents)}</span> / Jahr, davon privat{" "}
+                <span className="tabular">{formatCents(asset.annualAfaCents - asset.annualBusinessAfaCents)}</span>
+              </span>
+            )}
+          </Item>
           <Item label="Ausgabe">
             {asset.expense ? (
               <Link to="/expenses/$id" params={{ id: asset.expense.id }} className="font-medium hover:underline">
@@ -118,10 +127,11 @@ export function AssetPage({ asset }: { asset: Asset }) {
         <section className="min-w-0">
           <h2 className="mb-3 text-sm font-medium">AfA-Plan</h2>
           <div className="rounded-lg border">
-            <ScheduleTable rows={asset.schedule} highlightYear={thisYear} />
+            <ScheduleTable rows={asset.schedule} highlightYear={thisYear} businessShareBp={asset.businessShareBp} />
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
-            Die AfA eines Jahres steht in der EAR unter E1a KZ 9130. Die Ausgabe selbst zählt nicht als Betriebsausgabe; die Vorsteuer ist sofort abziehbar.
+            Die AfA eines Jahres steht in der EAR unter E1a KZ 9130 (bei Privatanteil nur der betriebliche Teil). Die Ausgabe selbst zählt
+            nicht als Betriebsausgabe; die Vorsteuer (des betrieblichen Anteils) ist sofort abziehbar.
           </p>
         </section>
       </div>

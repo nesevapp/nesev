@@ -552,7 +552,7 @@ export function createCreditNote(db: DbOrTx, invoiceId: number): DocumentDetail 
       type: "credit_note",
       clientId: invoice.clientId,
       taxMode: invoice.taxMode,
-      title: `Gutschrift zu Rechnung ${invoice.number}`,
+      title: `Storno zu Rechnung ${invoice.number}`,
       servicePeriodStart: invoice.servicePeriodStart,
       servicePeriodEnd: invoice.servicePeriodEnd,
       buyerReference: invoice.buyerReference,

@@ -19,11 +19,15 @@ export const assetFormSchema = z.object({
   /** Anschaffungskosten in cents (net + non-deductible VAT) */
   costCents: z.number().int().positive("Anschaffungskosten müssen größer als 0 sein"),
   usefulLifeYears: z.number().int().min(MIN_USEFUL_LIFE_YEARS).max(MAX_USEFUL_LIFE_YEARS),
+  /** betrieblicher Anteil (10000 = 100 %): only this share of the AfA is a Betriebsausgabe; costCents stays full */
+  businessShareBp: z.number().int().min(0).max(10000),
   notes: z.string().max(5000),
 });
 
 export const assetCreateSchema = assetFormSchema.extend({
   expenseId: assetFormSchema.shape.expenseId.optional(),
+  /** default 10000 = 100 % betrieblich */
+  businessShareBp: assetFormSchema.shape.businessShareBp.optional(),
   notes: assetFormSchema.shape.notes.optional(),
 });
 export const assetUpdateSchema = assetFormSchema.partial();

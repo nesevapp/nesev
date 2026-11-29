@@ -81,7 +81,7 @@ describe("inspectBackupZip", () => {
       invoices: 1,
       creditNotes: 0,
       latestDocumentDate: "2026-03-01",
-      files: { assets: 1, pdfs: 1, receipts: 1 },
+      files: { assets: 1, pdfs: 1, receipts: 1, imports: 0 },
       pendingMigrations: 0,
     });
   });
@@ -230,7 +230,7 @@ describe("stage + apply", () => {
     stageRestore(live.dir, await backupOf(dataDir("Drittes Backup")));
     writeFileSync(join(pending, "APPLYING.json"), JSON.stringify({ backupDir: "backups/before-restore-y", phase: "install" }));
     mkdirSync(join(live.dir, "backups", "before-restore-y"));
-    for (const f of ["nesev.db", "assets", "pdfs", "receipts"]) {
+    for (const f of ["nesev.db", "assets", "pdfs", "receipts", "imports"]) {
       if (existsSync(join(live.dir, f))) renameSync(join(live.dir, f), join(live.dir, "backups", "before-restore-y", f));
     }
     renameSync(join(pending, "nesev.db"), join(live.dir, "nesev.db"));

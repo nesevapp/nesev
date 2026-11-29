@@ -81,6 +81,8 @@ export const settings = sqliteTable("settings", {
   receiptInboxPath: str("receipt_inbox_path"),
   /** accountant export config (JSON: BMD account mapping per category, …; shape owned by the export feature); null → defaults */
   accountingExport: text("accounting_export", { mode: "json" }).$type<unknown>(),
+  /** number patterns per NumberedType (JSON, e.g. { invoice: "RE-{N}/{JJJJ}" }; shape owned by src/shared/numbering.ts); null/missing key → default */
+  numberFormats: text("number_formats", { mode: "json" }).$type<unknown>(),
   ...timestamps,
 });
 
@@ -265,6 +267,14 @@ export const documents = sqliteTable(
     pdfPath: text("pdf_path"),
     /** e-invoice buyer reference / order reference; "" → client's eInvoiceBuyerReference */
     buyerReference: str("buyer_reference"),
+    /** "nesev" = created and finalized here; "import" = imported from an earlier tool's PDF (number and PDF taken over, never re-rendered) */
+    source: text("source").$type<"nesev" | "import">().notNull().default("nesev"),
+    /**
+     * Credit notes without parentId whose cancelled invoice is outside nesev (e.g. an imported storno of last year's
+     * invoice): was that invoice paid? true = it was income, the storno reduces EAR/Ist figures at its date; false =
+     * never paid, no EAR/Ist effect (Soll-UVA is still corrected). null = not applicable (current behaviour).
+     */
+    externalInvoicePaid: integer("external_invoice_paid", { mode: "boolean" }),
     ...timestamps,
   },
   (t) => [
@@ -392,6 +402,8 @@ export const expenseLines = sqliteTable(
     taxCents: integer("tax_cents").notNull().default(0),
     /** share of input VAT that is deductible (e.g. 5000 = 50 %), 10000 = fully */
     deductibleBp: integer("deductible_bp").notNull().default(10000),
+    /** business share of the line (Privatanteil = 10000 − this), e.g. 5000 = 50 % betrieblich; scales EAR cost and Vorsteuer */
+    businessShareBp: integer("business_share_bp").notNull().default(10000),
   },
   (t) => [index("expense_lines_expense_idx").on(t.expenseId, t.position), index("expense_lines_category_idx").on(t.category)],
 );
@@ -585,6 +597,8 @@ export const fixedAssets = sqliteTable(
     /** Anschaffungskosten (net, plus non-deductible VAT) */
     costCents: integer("cost_cents").notNull(),
     usefulLifeYears: integer("useful_life_years").notNull(),
+    /** business share (10000 = 100 % betrieblich); only this share of the AfA / remaining book value is a Betriebsausgabe */
+    businessShareBp: integer("business_share_bp").notNull().default(10000),
     /** sold / scrapped; remaining book value is written off in that year */
     disposalDate: text("disposal_date"),
     disposalProceedsCents: integer("disposal_proceeds_cents"),
@@ -654,6 +668,37 @@ export const receiptInboxItems = sqliteTable(
     ...timestamps,
   },
   (t) => [uniqueIndex("receipt_inbox_sha_uq").on(t.sha256), index("receipt_inbox_status_idx").on(t.status)],
+);
+
+/**
+ * Import of earlier invoices from PDF (another tool's invoices, so the year is complete). The PDF is staged under
+ * data/imports/; analysis runs only on explicit user action; the user reviews the suggestions and the import creates
+ * a finalized document (source "import") whose frozen PDF is the original file.
+ */
+export const documentImports = sqliteTable(
+  "document_imports",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    fileName: text("file_name").notNull(),
+    /** staged file relative to data dir, e.g. "imports/3f2a…-rechnung.pdf"; cleared once imported or dismissed */
+    storedPath: text("stored_path"),
+    sha256: text("sha256").notNull(),
+    sizeBytes: integer("size_bytes").notNull().default(0),
+    /** "new" | "queued" | "running" | "analyzed" | "failed" | "imported" | "dismissed" */
+    status: text("status").notNull().default("new"),
+    textSource: text("text_source"),
+    text: str("text"),
+    /** extracted fields with confidences (JSON, shape owned by the document-import feature) */
+    result: text("result", { mode: "json" }).$type<unknown>(),
+    model: str("model"),
+    error: str("error"),
+    attempts: integer("attempts").notNull().default(0),
+    startedAt: text("started_at"),
+    finishedAt: text("finished_at"),
+    documentId: integer("document_id").references(() => documents.id, { onDelete: "set null" }),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("document_imports_sha_uq").on(t.sha256), index("document_imports_status_idx").on(t.status)],
 );
 
 /** Assistant answers the user flagged as wrong; exported as draft eval cases (bun run eval:feedback). */
@@ -735,3 +780,4 @@ export type ChatMessage = typeof chatMessages.$inferSelect;
 export type NewFixedAsset = typeof fixedAssets.$inferInsert;
 export type NewPdfTemplate = typeof pdfTemplates.$inferInsert;
 export type TaxStatusPeriodRow = typeof taxStatusPeriods.$inferSelect;
+export type DocumentImport = typeof documentImports.$inferSelect;

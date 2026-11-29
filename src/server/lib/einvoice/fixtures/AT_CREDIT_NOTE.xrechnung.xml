@@ -5,7 +5,7 @@
   <cbc:ID>GS-2026-0001</cbc:ID>
   <cbc:IssueDate>2026-04-10</cbc:IssueDate>
   <cbc:CreditNoteTypeCode>381</cbc:CreditNoteTypeCode>
-  <cbc:Note>Gutschrift zu Rechnung RE-2026-0001</cbc:Note>
+  <cbc:Note>Storno zu Rechnung RE-2026-0001</cbc:Note>
   <cbc:DocumentCurrencyCode>EUR</cbc:DocumentCurrencyCode>
   <cbc:BuyerReference>4500012345</cbc:BuyerReference>
   <cac:InvoicePeriod>

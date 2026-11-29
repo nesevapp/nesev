@@ -15,7 +15,7 @@ import { ArrowDown, ArrowUp, Check, Circle, FileText, Image, Loader2, Plus, Sear
 import { toast } from "sonner";
 import { formatDate, todayIso } from "@shared/dates";
 import { categoryLabel, VAT_TREATMENT_SHORT_LABELS } from "@shared/expenses";
-import { formatCents } from "@shared/money";
+import { formatBp, formatCents } from "@shared/money";
 import { Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -91,13 +91,22 @@ const COLUMNS = col.columns([
             </span>
             {e.incomplete && <IncompleteBadge className="shrink-0" />}
           </div>
-          {(e.description || e.vatTreatment !== "domestic") && (
+          {(e.description || e.vatTreatment !== "domestic" || e.minBusinessShareBp < 10000) && (
             <div className="truncate text-xs text-muted-foreground">
               {e.description}
               {e.vatTreatment !== "domestic" && (
                 <span className={cn("text-muted-foreground/80", e.description && "ml-1.5")}>
                   {e.description && "· "}
                   {VAT_TREATMENT_SHORT_LABELS[e.vatTreatment]}
+                </span>
+              )}
+              {e.minBusinessShareBp < 10000 && (
+                <span
+                  className={cn("text-muted-foreground/80", (e.description || e.vatTreatment !== "domestic") && "ml-1.5")}
+                  title="Mit Privatanteil: nur der betriebliche Teil ist Betriebsausgabe"
+                >
+                  {(e.description || e.vatTreatment !== "domestic") && "· "}
+                  {formatBp(e.minBusinessShareBp)} betrieblich
                 </span>
               )}
             </div>

@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { AlertTriangle, Copy, Download, Eye, Lock, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { DOCUMENT_TYPE_LABELS, type DocumentType } from "@shared/documents";
+import type { DocumentType } from "@shared/documents";
 import { type DocumentFormData, type DocumentFormValues, documentFormSchema } from "@shared/schemas/document";
 import { formatDate } from "@shared/dates";
 import { missingSellerFields, sellerMissingMessage } from "@shared/seller";
@@ -156,7 +156,7 @@ export function DocumentEditor({
   const onSave = async () => {
     const saved = await save();
     if (!saved) return;
-    toast.success(`${config.singular} gespeichert`);
+    toast.success(`${config.title} gespeichert`);
     openDetail(saved);
   };
 
@@ -231,7 +231,7 @@ export function DocumentEditor({
     if (!saved) return;
     finalize.mutate(saved.id, {
       onSuccess: (final) => {
-        toast.success(`${config.singular} ${final.number} finalisiert`);
+        toast.success(`${config.title} ${final.number} finalisiert`);
         openDetail(final);
       },
       onError: (err) => {
@@ -307,7 +307,7 @@ export function DocumentEditor({
     <Page
       title={
         <span className="flex items-center gap-3">
-          {doc ? config.singular : config.newLabel}
+          {doc ? config.title : config.newLabel}
           {doc && <StatusBadge status={doc.status} />}
         </span>
       }
@@ -375,7 +375,7 @@ export function DocumentEditor({
                 <DateField
                   control={control}
                   name="issueDate"
-                  label={`${config.singular}sdatum`}
+                  label={config.dateLabel}
                   onCommit={(issueDate) => {
                     if (issueDate && type !== "credit_note") {
                       void applyDefaults({ clientId: form.getValues("clientId"), issueDate, taxMode: false });
@@ -516,10 +516,10 @@ export function DocumentEditor({
       <AlertDialog open={confirmFinalize} onOpenChange={onFinalizeDialogChange}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{DOCUMENT_TYPE_LABELS[type]} finalisieren?</AlertDialogTitle>
+            <AlertDialogTitle>{config.title} finalisieren?</AlertDialogTitle>
             <AlertDialogDescription>
               Der Beleg erhält eine fortlaufende Nummer und kann danach nicht mehr bearbeitet oder gelöscht werden.
-              {type === "invoice" && " Korrekturen sind nur noch über eine Gutschrift möglich."}
+              {type === "invoice" && " Korrekturen sind nur noch über eine Stornorechnung (Gutschrift) möglich."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {finalizing && finalizing.warnings.length > 0 && (
