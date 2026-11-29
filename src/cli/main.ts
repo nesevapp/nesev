@@ -180,6 +180,7 @@ async function open(port: number) {
 function service(sub: string | undefined, args: string[]) {
   const dryRun = args.includes("--dry-run");
   if (sub === "install") {
+    refuseInsideApp("service"); // a service pointing into the bundle would break with the next app update
     if (!isCompiled()) throw new UsageError("Aus dem Quellcode: bun run service:install");
     const port = parsePort(args);
     const spec = binaryServiceSpec({ execPath: process.execPath, port, dataDir: process.env.NESEV_DATA_DIR });
@@ -200,14 +201,17 @@ function service(sub: string | undefined, args: string[]) {
 }
 
 /** Inside the desktop app the binary is the app's sidecar: replacing or deleting it would break the app. */
-function refuseInsideApp(what: "update" | "uninstall") {
+function refuseInsideApp(what: "update" | "uninstall" | "service") {
   const app = appBundleOf(process.execPath);
   if (!app && process.env.NESEV_SHELL !== "desktop") return;
-  throw new UsageError(
-    what === "update"
-      ? "Dieses nesev gehört zur Desktop-App und wird mit ihr aktualisiert: bitte die neue Version der App herunterladen (https://github.com/nesevapp/nesev/releases/latest) und die alte ersetzen. Deine Daten bleiben."
-      : `Dieses nesev gehört zur Desktop-App${app ? ` (${app})` : ""}: zum Entfernen die App löschen. Deine Daten bleiben.`,
-  );
+  const messages = {
+    update:
+      "Dieses nesev gehört zur Desktop-App und wird mit ihr aktualisiert: bitte die neue Version der App herunterladen (https://github.com/nesevapp/nesev/releases/latest) und die alte ersetzen. Deine Daten bleiben.",
+    uninstall: `Dieses nesev gehört zur Desktop-App${app ? ` (${app})` : ""}: zum Entfernen die App löschen. Deine Daten bleiben.`,
+    service:
+      "Dieses nesev gehört zur Desktop-App, die ihren Server selbst startet. Für einen Hintergrunddienst, der mit der Anmeldung startet, bitte das nesev-Kommandozeilenprogramm verwenden (https://github.com/nesevapp/nesev#readme).",
+  };
+  throw new UsageError(messages[what]);
 }
 
 async function update(args: string[]) {

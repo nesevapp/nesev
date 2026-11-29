@@ -200,10 +200,10 @@ describe("inside the desktop app", () => {
     expect(appBundleOf("/Users/x/app/Contents/nesev")).toBeNull();
   });
 
-  test("nesev update and uninstall refuse to run", async () => {
+  test("nesev update, uninstall and service install refuse to run", async () => {
     const dirs = freshDirs("upd");
-    for (const cmd of ["update", "uninstall"]) {
-      const p = Bun.spawnSync([process.execPath, "src/cli/main.ts", cmd], { cwd: ROOT, env: { ...env(dirs), NESEV_SHELL: "desktop" } });
+    for (const cmd of [["update"], ["uninstall"], ["service", "install", "--dry-run"]]) {
+      const p = Bun.spawnSync([process.execPath, "src/cli/main.ts", ...cmd], { cwd: ROOT, env: { ...env(dirs), NESEV_SHELL: "desktop" } });
       expect(p.exitCode).toBe(2);
       expect(p.stderr.toString()).toContain("Desktop-App");
     }
