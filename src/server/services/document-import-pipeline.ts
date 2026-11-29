@@ -126,6 +126,22 @@ export function finishExtraction(
     fields.dueDate = { ...fields.dueDate, confidence: 0.3, note: "liegt vor dem Rechnungsdatum" };
   }
 
+  // a subject or service period the model filled in although the PDF has none: a 4B model likes to repeat the first
+  // line item as the subject and the issue date as the service date
+  const textLower = text.toLowerCase();
+  const items0 = model.items?.value ?? [];
+  const subject = fields.title ? compactText(fields.title.value) : "";
+  if (
+    fields.title &&
+    (!compactText(text).includes(subject) || items0.some((i) => compactText(i.title) === subject) || /^(RECHNUNG|INVOICE|FAKTURA|HONORARNOTE)\W*$/.test(subject))
+  ) {
+    delete fields.title;
+  }
+  if ((fields.servicePeriodStart || fields.servicePeriodEnd) && !/leistung|liefer|zeitraum|period|ausgeführt/.test(textLower)) {
+    delete fields.servicePeriodStart;
+    delete fields.servicePeriodEnd;
+  }
+
   // totals: model, else the rules' gross and tax table
   let totals = model.totals;
   const rulesGross = rules.grossCents?.value;

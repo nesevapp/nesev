@@ -67,6 +67,8 @@ export interface ClientMatch {
 export type ImportDetail = ImportRowDTO & {
   clientMatches: ClientMatch[];
   documentNumber: string | null;
+  /** the suggested number already belongs to a document (e.g. the same invoice uploaded twice) */
+  numberConflict: string | null;
 };
 
 const now = () => new Date().toISOString();
@@ -257,7 +259,13 @@ export function getImport(db: DbOrTx, id: number): ImportDetail {
   const documentNumber = row.documentId
     ? (db.select({ number: documents.number }).from(documents).where(eq(documents.id, row.documentId)).get()?.number ?? null)
     : null;
-  return { ...row, clientMatches: matchClients(db, f?.clientName?.value, f?.clientUid?.value), documentNumber };
+  const suggested = row.status === "imported" ? null : f?.number?.value?.trim();
+  return {
+    ...row,
+    clientMatches: matchClients(db, f?.clientName?.value, f?.clientUid?.value),
+    documentNumber,
+    numberConflict: suggested ? numberTaken(db, suggested) : null,
+  };
 }
 
 /** Highest imported invoice number per year of the issue date (natural order), for the numbering hint. */

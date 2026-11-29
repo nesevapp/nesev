@@ -11,7 +11,7 @@ import {
   tableFeatures,
   useTable,
 } from "@tanstack/react-table";
-import { ArrowDown, ArrowUp, Plus, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, FileUp, Plus, Search, X } from "lucide-react";
 import { formatDate } from "@shared/dates";
 import { DOCUMENT_STATUS_LABELS, type DocumentType, OVERDUE_LABEL, STATUSES_BY_TYPE } from "@shared/documents";
 import { formatCents } from "@shared/money";
@@ -25,7 +25,7 @@ import { ClientPicker } from "@/features/clients/components/ClientPicker";
 import { useDebouncedValue } from "@/features/clients/use-debounced-value";
 import { cn } from "@/lib/utils";
 import { type DocumentListItem, documentsQuery } from "@/sdk";
-import { PartialLabel, StatusBadge } from "./components/status-badge";
+import { ImportedBadge, PartialLabel, StatusBadge } from "./components/status-badge";
 import { DOC_CONFIG, docLink } from "./config";
 
 export type DocumentListSearch = Omit<DocumentListQuery, "type">;
@@ -114,6 +114,7 @@ function buildColumns(type: DocumentType) {
         <span className="inline-flex items-center gap-1.5">
           <StatusBadge status={row.original.status} overdue={row.original.overdue} />
           {row.original.partial && <PartialLabel />}
+          {row.original.source === "import" && <ImportedBadge />}
         </span>
       ),
     }),
@@ -163,12 +164,22 @@ export function DocumentListPage({
       title={config.plural}
       actions={
         type !== "credit_note" && (
-          <Button asChild size="sm">
-            <Link to={config.create}>
-              <Plus />
-              {config.newLabel}
-            </Link>
-          </Button>
+          <>
+            {type === "invoice" && (
+              <Button asChild size="sm" variant="outline">
+                <Link to="/invoices/import" title="Rechnungen aus einem früheren Programm als PDF übernehmen">
+                  <FileUp />
+                  Importieren
+                </Link>
+              </Button>
+            )}
+            <Button asChild size="sm">
+              <Link to={config.create}>
+                <Plus />
+                {config.newLabel}
+              </Link>
+            </Button>
+          </>
         )
       }
     >

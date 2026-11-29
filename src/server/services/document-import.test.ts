@@ -298,6 +298,19 @@ describe("extraction", () => {
     expect(paidHint("Bezahlt am 03.04.2026")).toEqual({ paid: true, paidAt: "2026-04-03" });
   });
 
+  test("an invented subject or service period is dropped", () => {
+    const noPeriod = TEXT.replace("Leistungszeitraum: 01.03.2026 - 31.03.2026\n", "");
+    const m = mapImportOutput({ ...MODEL, subject: "Webdesign" });
+    const r = finishExtraction(noPeriod, m.fields, m.hints, { ownName: OWN.companyName });
+    expect(r.fields.title).toBeUndefined();
+    expect(r.fields.servicePeriodStart).toBeUndefined();
+    const generic = mapImportOutput({ ...MODEL, subject: "Rechnung" });
+    expect(finishExtraction(TEXT, generic.fields, generic.hints, {}).fields.title).toBeUndefined();
+    const real = mapImportOutput({ ...MODEL, subject: "Hosting" });
+    expect(finishExtraction(`${TEXT}\nBetreff: Website März`, { ...real.fields, title: { value: "Website März", confidence: 0.6, source: "llm" } }, real.hints, {}).fields.title?.value).toBe("Website März");
+    expect(finishExtraction(TEXT, m.fields, m.hints, {}).fields.servicePeriodEnd?.value).toBe("2026-03-31");
+  });
+
   test("a number the model invented (not in the text) gets a low confidence", () => {
     const m = mapImportOutput({ ...MODEL, invoiceNumber: "2026-0003" });
     const r = finishExtraction(TEXT, m.fields, m.hints, { ownName: OWN.companyName, ownUid: OWN.uid });
@@ -356,6 +369,7 @@ describe("import", () => {
     const a = await staged(db, "a", await analyze(MODEL));
     const b = await staged(db, "b", await analyze(MODEL));
     await commitImport(db, a.id, commitInput(), { dataDir });
+    expect(getImport(db, b.id).numberConflict).toBe("Die Nummer RE-3/2026 ist bereits vergeben (Rechnung)");
     await expect(commitImport(db, b.id, commitInput(), { dataDir })).rejects.toMatchObject({ status: 409 });
     expect(readdirPdfs()).toEqual(["import-RE-3_2026.pdf"]);
     expect(getImport(db, b.id).status).toBe("analyzed");

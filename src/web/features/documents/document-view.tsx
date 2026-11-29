@@ -39,7 +39,8 @@ import {
 import { ActionBar, useDeriveAndOpen } from "./components/action-bar";
 import { DocumentRelations } from "./components/document-relations";
 import { EInvoiceDownloadButton } from "./components/einvoice-download";
-import { StatusBadge } from "./components/status-badge";
+import { ImportedBadge, StatusBadge } from "./components/status-badge";
+import { ImportedDocumentNote } from "@/features/document-import/imported-document";
 import { TotalsPanel } from "./components/totals-panel";
 import { cityLine, DOC_CONFIG } from "./config";
 
@@ -93,10 +94,12 @@ export function DocumentView({ doc }: { doc: Document }) {
         <span className="flex items-center gap-3">
           {config.singular} <span className="tabular">{doc.number}</span>
           <StatusBadge status={doc.status} overdue={doc.overdue} />
+          {doc.source === "import" && <ImportedBadge />}
         </span>
       }
       description={<DocumentRelations doc={doc} />}
     >
+      {doc.source === "import" && <ImportedDocumentNote documentId={doc.id} number={doc.number} />}
       <section className="grid gap-x-10 gap-y-6 border-b pb-8 md:grid-cols-2">
         <div className="text-sm">
           <div className="mb-1 text-xs text-muted-foreground">Kunde</div>
@@ -209,7 +212,8 @@ export function DocumentView({ doc }: { doc: Document }) {
             PDF herunterladen
           </a>
         </Button>
-        {doc.type !== "offer" && doc.number && <EInvoiceDownloadButton documentId={doc.id} number={doc.number} />}
+        {/* imported invoices: issued by the earlier tool, no e-invoice from nesev's data */}
+        {doc.type !== "offer" && doc.number && doc.source !== "import" && <EInvoiceDownloadButton documentId={doc.id} number={doc.number} />}
         {/* follow-ups and secondary status actions, so the bar stays one row */}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
