@@ -124,14 +124,18 @@ fn sidecar_program() -> PathBuf {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-  let app = tauri::Builder::default()
-    // first: a second launch only focuses the running app
-    .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+  let mut builder = tauri::Builder::default();
+  // first plugin: a second launch only focuses the running app. Debug test runs (NESEV_DESKTOP_TEST_DIR) skip it, so
+  // they work while someone has the app open.
+  if !(cfg!(debug_assertions) && std::env::var_os("NESEV_DESKTOP_TEST_DIR").is_some()) {
+    builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
       if let Some(shell) = app.try_state::<Arc<Shell>>() {
         shell.log.shell("second launch: focusing the window");
       }
       show_main(app);
-    }))
+    }));
+  }
+  let app = builder
     .plugin(
       tauri_plugin_window_state::Builder::new()
         .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED | StateFlags::FULLSCREEN)

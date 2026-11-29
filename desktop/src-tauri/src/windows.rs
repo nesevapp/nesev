@@ -30,6 +30,8 @@ pub struct Downloads {
   pending: Mutex<HashMap<String, VecDeque<PathBuf>>>,
   /// finished files the page may ask to reveal, by id
   done: Mutex<HashMap<u64, PathBuf>>,
+  /// downloads the shell refused (no write permission): their Finished(false) gets no second notice
+  refused: Mutex<HashMap<String, usize>>,
   next_id: AtomicU64,
 }
 
@@ -169,6 +171,28 @@ fn on_download(shell: &Arc<Shell>, webview: tauri::Webview, event: DownloadEvent
       #[cfg(debug_assertions)]
       crate::testhook::redirect_download(destination);
       shell.log.shell(&format!("download {url} → {}", destination.display()));
+      if let Err(err) = check_writable(destination) {
+        // e.g. started from a terminal without Downloads access: macOS (TCC) judges the terminal, and WebKit's
+        // network process would fail with an unhelpful sandbox error
+        shell.log.shell(&format!(
+          "download refused, cannot write to {}: {err}",
+          destination.display()
+        ));
+        *shell
+          .downloads
+          .refused
+          .lock()
+          .unwrap()
+          .entry(url.to_string())
+          .or_default() += 1;
+        let _ = webview.eval(notice_script(
+          "nesev darf nicht in „Downloads“ speichern. Erlaube den Zugriff unter Systemeinstellungen → Datenschutz & \
+           Sicherheit → Dateien und Ordner.",
+          None,
+          20_000,
+        ));
+        return false;
+      }
       shell
         .downloads
         .pending
@@ -180,6 +204,17 @@ fn on_download(shell: &Arc<Shell>, webview: tauri::Webview, event: DownloadEvent
       true
     }
     DownloadEvent::Finished { url, path, success } => {
+      {
+        let mut refused = shell.downloads.refused.lock().unwrap();
+        if !success && let Some(n) = refused.get_mut(url.as_str()) {
+          *n -= 1;
+          if *n == 0 {
+            refused.remove(url.as_str());
+          }
+          shell.log.shell(&format!("download cancelled {url}"));
+          return true;
+        }
+      }
       let path = path.or_else(|| {
         let mut pending = shell.downloads.pending.lock().unwrap();
         let queue = pending.get_mut(url.as_str())?;
@@ -202,10 +237,14 @@ fn on_download(shell: &Arc<Shell>, webview: tauri::Webview, event: DownloadEvent
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-          notice_script(&format!("„{name}“ wurde in „Downloads“ gespeichert."), Some(id))
+          notice_script(&format!("„{name}“ wurde in „Downloads“ gespeichert."), Some(id), 8000)
         }
-        (_, true) => notice_script("Die Datei wurde in „Downloads“ gespeichert.", None),
-        (_, false) => notice_script("Der Download ist fehlgeschlagen.", None),
+        (_, true) => notice_script("Die Datei wurde in „Downloads“ gespeichert.", None, 8000),
+        (_, false) => notice_script(
+          "Der Download ist fehlgeschlagen. Details im Protokoll (Hilfe → Protokoll im Finder zeigen).",
+          None,
+          12_000,
+        ),
       };
       let _ = webview.eval(script);
       true
@@ -214,8 +253,24 @@ fn on_download(shell: &Arc<Shell>, webview: tauri::Webview, event: DownloadEvent
   }
 }
 
+/// Whether the shell may create a file in the destination's folder: creates and removes a probe file (not the
+/// destination itself, WebKit's download fails if that exists). Only permission errors count; anything else is left
+/// to WebKit (which reports it as a failed download).
+fn check_writable(destination: &std::path::Path) -> std::io::Result<()> {
+  let Some(dir) = destination.parent() else { return Ok(()) };
+  let probe = dir.join(format!(".nesev-write-test-{}", std::process::id()));
+  match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+    Ok(_) => {
+      let _ = std::fs::remove_file(&probe);
+      Ok(())
+    }
+    Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Err(err),
+    Err(_) => Ok(()),
+  }
+}
+
 /// A small, self-removing notice at the bottom right of the page (the web UI's toasts aren't reachable from here).
-fn notice_script(text: &str, reveal_id: Option<u64>) -> String {
+fn notice_script(text: &str, reveal_id: Option<u64>, duration_ms: u32) -> String {
   let text = serde_json::to_string(text).unwrap();
   let reveal = reveal_id.map(|id| format!("{ACTION_SCHEME}://reveal/{id}"));
   let reveal = serde_json::to_string(&reveal).unwrap();
@@ -244,7 +299,7 @@ fn notice_script(text: &str, reveal_id: Option<u64>) -> String {
     box.append(a);
   }}
   stack.append(box);
-  setTimeout(() => box.remove(), 8000);
+  setTimeout(() => box.remove(), {duration_ms});
 }})();"##
   )
 }

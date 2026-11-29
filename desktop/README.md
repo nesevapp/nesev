@@ -24,12 +24,25 @@ bun run desktop:dev                         # tauri dev: debug shell, sidecar = 
 ```
 
 **Data:** the app resolves its data dir like every nesev server (`NESEV_DATA_DIR` > config file > setup). Started
-from Finder it has no env vars, so it uses the per-user config file and may write it in the setup. For experiments
-never use Finder/`open`; run the executable inside the bundle with isolated dirs:
+from Finder (or `open` without `--env`) it has no env vars, so it uses the per-user config file and runs the setup
+against it (on a machine with real books that setup offers the real data folder). For experiments always pass
+isolated dirs, through `open -n --env`:
+
+```bash
+open -n --env NESEV_DATA_DIR=/tmp/nesev-x/data --env NESEV_CONFIG_DIR=/tmp/nesev-x/cfg \
+  --env NESEV_API_URL=http://127.0.0.1:9 --env NESEV_UPDATE_CHECK=0 \
+  desktop/src-tauri/target/release/bundle/macos/nesev.app
+```
+
+`open` starts the app as its own app, so macOS asks *it* for privacy permissions (Downloads, microphone). Started
+directly from a terminal, macOS treats the terminal as the responsible app and applies the terminal's permissions:
+without Downloads access for the terminal, downloads fail (the shell then says "nesev darf nicht in „Downloads“
+speichern …"). Start the executable directly only for debugging, e.g. a debug build that also prints its log to
+stderr, with the same env vars:
 
 ```bash
 NESEV_DATA_DIR=/tmp/nesev-x/data NESEV_CONFIG_DIR=/tmp/nesev-x/cfg NESEV_API_URL=http://127.0.0.1:9 NESEV_UPDATE_CHECK=0 \
-  desktop/src-tauri/target/release/bundle/macos/nesev.app/Contents/MacOS/nesev-desktop
+  NESEV_DESKTOP_SIDECAR=build/bin/darwin-arm64/nesev desktop/src-tauri/target/debug/nesev-desktop
 ```
 
 `NESEV_DESKTOP_SIDECAR=<file>` runs another executable as the sidecar (e.g. `desktop/test/fake-sidecar.sh`, or
@@ -52,7 +65,10 @@ NESEV_DATA_DIR=/tmp/nesev-x/data NESEV_CONFIG_DIR=/tmp/nesev-x/cfg NESEV_API_URL
   origins and mailto: open in the default browser. `target=_blank`/`window.open` to the server origin or about:blank
   (the editor opens an empty tab first and sets a PDF/blob URL later) opens a new app window sharing the opener's
   WebKit configuration; closing it leaves the app running. Downloads (Content-Disposition: attachment, `<a download>`)
-  go to ~/Downloads (numbered on collision) with a small notice in the page ("Im Finder zeigen"). The webview's native
+  go to ~/Downloads (numbered on collision) with a small notice in the page ("Im Finder zeigen"). Before handing the
+  destination to WebKit the shell creates and removes a probe file in that folder; on a permission error (no
+  Downloads access, see above) it cancels the download and the notice points to Systemeinstellungen → Datenschutz &
+  Sicherheit → Dateien und Ordner (WebKit itself would only fail with a sandbox error in the system log). The webview's native
   file-drop handler is off so HTML drag & drop (receipts) works.
 - **Unsaved changes** (`src/guard.rs`): WKWebView shows no beforeunload prompt, so before Neu laden (⌘R), closing
   the main window (⌘W, close button) and nesev beenden (⌘Q, app menu) the shell asks the page: it dispatches a
@@ -75,7 +91,9 @@ Debug builds have a test hook (`src/testhook.rs`, not in release builds): with `
 shell evaluates `<label>.<n>.js` files in that window, performs real (trusted) clicks from `click.<n>` files
 (`main <css selector>`), runs menu items (`menu.<n>.<id>`), answers the unsaved-changes sheet (`dialog.<n>` with the
 button title; `state.json` lists the open sheet's buttons), `probe`s JS values into the log, quits
-(`quit`/`terminate`/`close`), saves downloads to `<dir>/downloads/` and writes `state.json` (windows, URLs, zoom).
+(`quit`/`terminate`/`close`), saves downloads to `<dir>/downloads/` (a file `fail-next-download` makes the next one
+fail; `chmod 500` on that folder tests the permission refusal) and writes `state.json` (windows, URLs, zoom). Test
+runs skip the single-instance check, so they work while the app is open elsewhere (use other data/config dirs).
 With `desktop/test/fake-sidecar.sh` as sidecar (`FAKE_SIDECAR_MODE`=ok|error|silent-exit|attach|crash|stubborn|slow)
 this covers links, popups, downloads, errors, crash, attach and the kill fallback.
 

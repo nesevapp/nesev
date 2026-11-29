@@ -13,7 +13,8 @@
 //! - `quit.<n>`: app.exit(0); `terminate.<n>`: NSApp terminate (like Cmd+Q); `close.<n>`: closes the window
 //!   labelled by the content (default: main).
 //!
-//! Downloads go to `<dir>/downloads/` instead of ~/Downloads. Each processed file is deleted. The shell writes
+//! Downloads go to `<dir>/downloads/` instead of ~/Downloads (a file `fail-next-download` makes the next one fail).
+//! Each processed file is deleted. The shell writes
 //! `state.json` (windows with url, title, zoom, size) every 300 ms.
 
 use std::path::PathBuf;
@@ -40,7 +41,7 @@ pub fn start(app: &AppHandle) {
       files.sort();
       for file in files {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
-        if name == "state.json" || name.starts_with('.') || file.is_dir() {
+        if name == "state.json" || name == "fail-next-download" || name.starts_with('.') || file.is_dir() {
           continue;
         }
         let content = std::fs::read_to_string(&file).unwrap_or_default();
@@ -234,11 +235,19 @@ fn native_click(window: &tauri::WebviewWindow, x: f64, y: f64, viewport: f64) {
 #[cfg(not(target_os = "macos"))]
 fn native_click(_window: &tauri::WebviewWindow, _x: f64, _y: f64, _viewport: f64) {}
 
-/// Test runs save downloads into the test dir (the test runner may not reach ~/Downloads).
+/// Test runs save downloads into the test dir (the test runner may not reach ~/Downloads). A file
+/// `fail-next-download` in the test dir sends the next download into a missing folder (WebKit then fails).
 pub fn redirect_download(destination: &mut PathBuf) {
-  let Some(dir) = std::env::var_os("NESEV_DESKTOP_TEST_DIR").map(|d| PathBuf::from(d).join("downloads")) else {
+  let Some(base) = std::env::var_os("NESEV_DESKTOP_TEST_DIR").map(PathBuf::from) else {
     return;
   };
+  if std::fs::remove_file(base.join("fail-next-download")).is_ok() {
+    *destination = base
+      .join("missing-folder")
+      .join(destination.file_name().unwrap_or_default());
+    return;
+  }
+  let dir = base.join("downloads");
   let _ = std::fs::create_dir_all(&dir);
   let name = destination.file_name().map(|n| n.to_owned()).unwrap_or_default();
   let mut target = dir.join(&name);
