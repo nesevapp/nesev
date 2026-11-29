@@ -5,6 +5,7 @@ import bank from "./routes/bank";
 import clients from "./routes/clients";
 import dashboard from "./routes/dashboard";
 import documents from "./routes/documents";
+import documentImports from "./routes/document-imports";
 import einvoice from "./routes/einvoice";
 import expenses from "./routes/expenses";
 import exportRoutes from "./routes/export";
@@ -50,6 +51,7 @@ export const app = base
   .route("/api/setup", setup)
   .route("/api/clients", clients)
   .route("/api/documents", documents)
+  .route("/api/document-imports", documentImports)
   .route("/api/templates", templates)
   .route("/api/pdf", pdf)
   .route("/api/einvoice", einvoice)
