@@ -28,7 +28,8 @@ export type DocumentImportUploadResult = Awaited<ReturnType<typeof documentImpor
 export type DocumentImportCommitInput = ImportCommitInput;
 
 /** The staged PDF (inline, for the preview). */
-export const documentImportFileUrl = (id: number) => `/api/document-imports/${id}/file`;
+/** Staged PDF for the preview iframe: no thumbnail pane, page fitted to the width (Chrome/Firefox viewer hints). */
+export const documentImportFileUrl = (id: number) => `/api/document-imports/${id}/file#navpanes=0&view=FitH`;
 
 const POLL_MS = 1500;
 const active = (s: string | undefined) => s === "queued" || s === "running";

@@ -93,8 +93,9 @@ export function SettingsPage() {
   );
 
   // section links (/settings#nummernkreise, old ones like #assistent, #prognose, …): open the section's tab, then
-  // scroll to it once – after the sections' own queries have loaded (they change the height above the target), or
-  // after 1.5 s at the latest
+  // scroll to it – after the sections' own queries have loaded (they change the height above the target), or after
+  // 1.5 s at the latest. Sections above may still grow after that (their queries start after the first render, forms
+  // reset with loaded values), so the jump is repeated for 2 s unless the user scrolls or types first.
   const fetching = useIsFetching();
   const scrolledTo = useRef<string | null>(null);
   useEffect(() => {
@@ -108,7 +109,18 @@ export function SettingsPage() {
     const scroll = () => {
       if (scrolledTo.current === hash) return;
       scrolledTo.current = hash;
-      requestAnimationFrame(() => document.getElementById(hash)?.scrollIntoView({ block: "start" }));
+      let userMoved = false;
+      const stop = () => (userMoved = true);
+      const events = ["wheel", "touchstart", "keydown", "mousedown"] as const;
+      for (const e of events) window.addEventListener(e, stop, { passive: true, capture: true });
+      for (const ms of [0, 200, 500, 1000, 2000]) {
+        setTimeout(() => {
+          if (!userMoved) requestAnimationFrame(() => document.getElementById(hash)?.scrollIntoView({ block: "start" }));
+        }, ms);
+      }
+      setTimeout(() => {
+        for (const e of events) window.removeEventListener(e, stop, { capture: true });
+      }, 2100);
     };
     if (!fetching) {
       scroll();
