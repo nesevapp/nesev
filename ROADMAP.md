@@ -13,8 +13,9 @@ you start so we can agree on the approach. What already exists is listed in the 
 3. **Email sending (SMTP):** PDF attachment, text templates per document type, mark as sent automatically, send log.
    The MCP server gets an email tool once this exists.
 4. **Down payment and final invoices** (Anzahlungs- & Schlussrechnung) from accepted offers.
-5. **Packaging:** notarized macOS binaries (no Gatekeeper step for browser downloads), Windows support, a Docker
-   image.
+5. **Packaging:** the desktop app (Tauri, `desktop/`) in the release workflow (DMG asset, Intel Mac, later Windows
+   and Linux), an update path for the app; notarized macOS builds only if there is demand (needs a paid Apple
+   Developer ID); Windows support; a Docker image.
 
 ## Needs real-world testing
 

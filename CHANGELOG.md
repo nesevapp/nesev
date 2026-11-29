@@ -7,6 +7,25 @@ they are called out here, and database migrations always run automatically on st
 
 ## [Unreleased]
 
+### Added
+
+- **Desktop app for macOS (experimental):** `bun run desktop:build` builds `nesev.app` and a `.dmg` from a checkout:
+  a native window around nesev with its own server (port 3997), menus, PDF windows and downloads to the Downloads
+  folder. Not notarized: on another Mac it has to be allowed once under Datenschutz & Sicherheit. See
+  [desktop/README.md](desktop/README.md).
+
+### Changed
+
+- **Only one nesev per data folder:** a second server on the same folder no longer starts but says where nesev is
+  already running (`nesev open` opens it, the app connects to it, the setup refuses that folder).
+- The MCP server finds the nesev server running on its data folder when `PORT` and the URLs aren't set.
+- The client form asks about unsaved changes with nesev's own dialog instead of the browser's.
+
+### Security
+
+- The release binaries no longer load a `.env` or `bunfig.toml` from the folder they're started in (a `bunfig.toml`
+  could run code before nesev).
+
 ## [0.1.3] – 2026-11-29
 
 Database migrations 0013–0015 run automatically on start (a snapshot is written first).

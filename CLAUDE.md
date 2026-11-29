@@ -16,6 +16,7 @@ bun run build && bun start  # production: Hono serves SPA + API on PORT (default
 bun run db:generate       # after editing src/server/db/schema.ts → new migration file (commit it)
 NESEV_DATA_DIR=/tmp/nesev-mcp NESEV_CONFIG_DIR=/tmp/nesev-mcp/cfg NESEV_API_URL=http://127.0.0.1:9 bun run mcp   # MCP server (stdio), see src/mcp/README.md
 bun run eval:chat         # assistant eval with the real local model on demo data (own temp dir + port), see src/server/eval/README.md
+bun run desktop:build     # macOS desktop app (Tauri, needs Rust): binary + .app + .dmg, see desktop/README.md
 ```
 ## Data dir
 Resolved once per process (`src/server/lib/data-location.ts`): `NESEV_DATA_DIR` > `dataDir` in the per-user config file (macOS `~/Library/Application Support/nesev/config.json`, Linux `$XDG_CONFIG_HOME/nesev/config.json`, Windows `%APPDATA%\nesev\config.json`; `NESEV_CONFIG_DIR` overrides the folder) > `<checkout>/data` if it already holds `nesev.db` (older installs; skipped when `NESEV_CONFIG_DIR` is set). With none of these the server starts in setup mode and the web app asks for a folder.
@@ -35,9 +36,10 @@ Bun · Hono (typed RPC via `hc`, `AppType`) · SQLite (`bun:sqlite`) + Drizzle �
 - `src/server/routes/<x>.ts` → mounted at `/api/<x>` in `app.ts`; `services/<x>.ts` hold DB logic plus tests; `lib/` holds numbering, paths, pdf, bank parsers and OCR.
 - `src/web/sdk/` – the only API access: typed per-module hc clients, per-resource functions/types/queries/hooks, query keys (`keys.ts`) and cross-resource invalidation (`invalidate.ts`). Features call the API only through `@/sdk`; add new endpoints there.
 - `src/web/features/<x>/` – `routes.tsx`, pages, components. Routes are registered in `src/web/app/router.tsx`, nav in `app-shell.tsx`.
+- `desktop/` – Tauri shell for the macOS app: runs the release binary as sidecar (`nesev desktop`, protocol in docs/architecture.md#desktop-app-macos).
 - `src/mcp/` – stdio MCP server: calls the Hono app in-process via typed `hc` clients (`api.ts`), tools in `tools/<area>.ts` via `defineTool()` (README has the convention).
 - `src/server/index.ts` – entry: resolves the data dir (or serves the first-start setup, `server/setup.ts`), then dynamically imports `src/server/main.ts` (opens the DB, starts the background work).
-- Data dir: `nesev.db`, `assets/`, `pdfs/` (frozen PDFs), `receipts/`, `imports/` (staged invoice-import PDFs), `backups/`, `bin/` (compiled helpers). A checkout's `data/` is gitignored.
+- Data dir: `nesev.db`, `assets/`, `pdfs/` (frozen PDFs), `receipts/`, `imports/` (staged invoice-import PDFs), `backups/`, `bin/` (compiled helpers), `server.json` (the running server, see the instance lock below). A checkout's `data/` is gitignored.
 
 ## Invariants – don't break these
 - Money is integer **cents**, quantity is **milli-units** (1000 = 1), rates are **basis points** (2000 = 20 %). Dates are `YYYY-MM-DD` strings. Format and parse only via `src/shared/money.ts`.
@@ -68,6 +70,8 @@ Bun · Hono (typed RPC via `hc`, `AppType`) · SQLite (`bun:sqlite`) + Drizzle �
 - **One llama-server, two users:** receipt OCR and the assistant share it through `getLlamaLease()` (`lib/llama/lease.ts`). Never call `getLlamaServer().ensure()` directly for a request: take the lease (`run(owner, config, fn)`), or the other user may restart the server mid-request. Reasoning is per request (`chat_template_kwargs.enable_thinking`); keep `--reasoning off` in `buildLlamaArgs`.
 - **Assistant tool routing:** the in-app assistant offers only some tools per request (`GROUP_ROUTES` in `services/chat-tools.ts`). A new MCP tool needs a `group` in `defineTool`, a card builder in `chat-cards.ts` if it returns a list/figures, and new German keywords in `GROUP_ROUTES` if its group's words don't cover it. Otherwise the 4B never sees it. Assistant-only tools (open/download in the UI) live in `chat-ui-tools.ts`, not in src/mcp.
 - **`src/mcp/build.ts` is the importable MCP server** (no stdout guard; `server.ts` is the stdio entry that installs the guard). The assistant loads it lazily (`services/chat-tools.ts`), because src/mcp imports the app. Tests must not import src/mcp or `src/server/db` in-process (that opens the real data dir); spawn a subprocess with `NESEV_DATA_DIR` like `chat.test.ts` / `mcp.test.ts`.
+- **One server per data dir** (`lib/instance.ts`, `<data dir>/server.json`): a second `bun run dev`/`bun start`/`nesev start` on the same folder refuses to start. Give each experiment its own `NESEV_DATA_DIR`.
+- **Desktop app:** never start a built `nesev.app` from Finder/`open` for experiments (no env vars → it uses the per-user config file and the setup offers the default data folder); run `…/nesev.app/Contents/MacOS/nesev-desktop` with the isolated env vars. Its server uses port 3997. WKWebView never shows `window.confirm`/`alert`/`prompt` (confirm returns false): use the app's own dialogs (`UnsavedChangesGuard`, AlertDialog).
 - SSE responses need keepalive pings: Bun.serve closes connections idle for 10 s.
 - `src/server/lib/bank-parsers/fixtures/**` are byte-exact (CRLF, Windows-1252) via `.gitattributes`.
 

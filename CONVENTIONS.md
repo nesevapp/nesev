@@ -26,7 +26,7 @@ src/shared/            used by server AND web; no server- or DOM-only imports
   schemas/*.ts         zod DTOs (settings, client, document). Import `z` from ./zod (German messages).
 src/server/
   app.ts               Hono app; mounts routes/*; exports AppType. Do not edit to add routes.
-  index.ts             Bun entry: port, data dir resolution or first-start setup (setup.ts, routes/setup.ts), then imports main.ts
+  index.ts             Bun entry: exports startServer() (listens itself when run directly): data dir resolution or first-start setup (setup.ts, routes/setup.ts), instance lock (lib/instance.ts), then imports main.ts
   main.ts              the app once a data dir is known: opens the DB, prod static/SPA fallback, background work (schedulers, queues)
   routes/<x>.ts        one sub-app per resource, mounted at /api/<x>
   services/<x>.ts      DB logic reused across routes (e.g. getSettings, sellerSnapshot)
