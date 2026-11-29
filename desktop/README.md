@@ -97,10 +97,15 @@ In-app updates with tauri-plugin-updater (`src/updater.rs`), not in the test bui
   aktualisieren" (update hint and Einstellungen → Updates, shown only inside the app: the shell sets
   `window.__NESEV_DESKTOP__ = { update: true }` by an initialization script, no IPC) links to `nesev-desktop://update`,
   which the shell intercepts and installs directly.
-- **Install**: unsaved-changes question, download with a progress notice in the page (signature checked), server stopped
-  the normal way, bundle swapped in place, `app.restart()` (same env, same data dir). The folder holding the .app must
-  be writable (probe file), else "Update nicht möglich" with a hint to update by hand. Download, signature or install
-  errors: a sheet, the app keeps running (its server is started again if it was already stopped).
+- **Install**: unsaved-changes question, download with a progress notice in the page (signature checked; latest.json
+  has 30 s, the download up to 2 h), then the question again for edits made meanwhile: "Abbrechen" keeps the
+  downloaded update ("… wird beim Beenden installiert", "Jetzt neu starten" in the notice and in the menu) and installs
+  it on the next ⌘Q/closing of the main window instead. Then the server is stopped the normal way, the bundle swapped
+  in place (page covered, ⌘Q and closing refused, a Dock quit or logout waits for the swap) and `app.restart()` (same
+  env, same data dir). The folder holding the .app must be writable (probe file), else "Update nicht möglich" with a
+  hint to update by hand. Download, signature or install errors: a sheet, the app keeps running (its server is started
+  again with the loading page if it was already stopped). Sheets that end without a button count as Abbrechen/Später
+  (never as Verwerfen or install). Release notes are shown as plain text (Markdown stripped).
 - **Testing** (debug bundles only honour the overrides; never on /Applications/nesev.app):
   ```bash
   export TAURI_SIGNING_PRIVATE_KEY=~/.tauri/nesev-updater.key TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(cat ~/.tauri/nesev-updater.key.password)"

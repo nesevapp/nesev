@@ -103,13 +103,21 @@ fn open_log(app: AppHandle) {
 
 /// Menu "nesev beenden" (⌘Q): asks first when the main window's page has unsaved changes.
 pub fn quit(app: &AppHandle) {
+  let shell = app.state::<Arc<Shell>>().inner().clone();
+  // the bundle is being swapped: the app restarts by itself in a moment
+  if updater::is_installing(&shell) {
+    shell.log.shell("quit ignored: an update is being installed");
+    return;
+  }
   let Some(main) = app.get_webview_window(MAIN) else {
     app.exit(0);
     return;
   };
-  let log = app.state::<Arc<Shell>>().log.clone();
   let handle = app.clone();
-  guard::confirm_discard(main, log, move || handle.exit(0));
+  guard::confirm_discard(main, shell.log.clone(), move || {
+    updater::install_pending_before_exit(&handle, &shell);
+    handle.exit(0);
+  });
 }
 
 fn show_main(app: &AppHandle) {
@@ -170,7 +178,8 @@ fn sidecar_program() -> PathBuf {
 pub fn run() {
   let context = tauri::generate_context!();
   // the test build ("nesev Test") gets no updater at all
-  let updates_enabled = !context.config().identifier.ends_with(".test");
+  // (macOS only for now: the shell is built and tested there; the bundle swap is platform-specific)
+  let updates_enabled = cfg!(target_os = "macos") && !context.config().identifier.ends_with(".test");
   let mut builder = tauri::Builder::default();
   // first plugin: a second launch only focuses the running app. Debug test runs (NESEV_DESKTOP_TEST_DIR) skip it, so
   // they work while someone has the app open, unless NESEV_DESKTOP_SINGLE_INSTANCE=1 (updater restart test).
@@ -215,10 +224,16 @@ pub fn run() {
         // closing the main window asks first when its page has unsaved changes, then destroys it (no new event)
         WindowEvent::CloseRequested { api, .. } => {
           api.prevent_close();
-          if let Some(main) = window.app_handle().get_webview_window(MAIN) {
-            let log = window.app_handle().state::<Arc<Shell>>().log.clone();
+          let app = window.app_handle().clone();
+          let shell = app.state::<Arc<Shell>>().inner().clone();
+          if updater::is_installing(&shell) {
+            shell.log.shell("close ignored: an update is being installed");
+            return;
+          }
+          if let Some(main) = app.get_webview_window(MAIN) {
             let target = main.clone();
-            guard::confirm_discard(main, log, move || {
+            guard::confirm_discard(main, shell.log.clone(), move || {
+              updater::install_pending_before_exit(&app, &shell);
               let _ = target.destroy();
             });
           }
@@ -276,7 +291,11 @@ pub fn run() {
     .expect("error while building the nesev desktop app");
 
   app.run(|app, event| match event {
-    RunEvent::Exit => app.state::<Arc<Shell>>().sidecar.shutdown(),
+    RunEvent::Exit => {
+      let shell = app.state::<Arc<Shell>>();
+      updater::wait_for_install(&shell);
+      shell.sidecar.shutdown();
+    }
     #[cfg(target_os = "macos")]
     RunEvent::Reopen { .. } => show_main(app),
     _ => {}

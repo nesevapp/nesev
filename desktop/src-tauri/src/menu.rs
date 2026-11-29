@@ -40,7 +40,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     ],
   )?;
   // the test build has no updater
-  if !app.config().identifier.ends_with(".test") {
+  if cfg!(target_os = "macos") && !app.config().identifier.ends_with(".test") {
     app_menu.append(&MenuItem::with_id(
       app,
       CHECK_UPDATES,

@@ -196,6 +196,12 @@ impl Sidecar {
     });
   }
 
+  /// Starts the server again after it was stopped on purpose (e.g. a failed update install), with the loading page.
+  pub fn start_again(self: &Arc<Self>) {
+    self.events.sidecar_event(Event::Starting);
+    self.start();
+  }
+
   /// Stops the current child (if any) and starts a new one. Blocking: call off the main thread.
   pub fn restart(self: &Arc<Self>) {
     self.log.shell("restart requested");

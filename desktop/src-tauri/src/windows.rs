@@ -171,6 +171,13 @@ fn handle_action(app: &AppHandle, shell: &Shell, url: &Url) {
     }
     return;
   }
+  // nesev-desktop://restart-update: "Jetzt neu starten" for an update that was postponed
+  if url.host_str() == Some("restart-update") {
+    if shell.updates_enabled {
+      crate::updater::restart_with_pending(app);
+    }
+    return;
+  }
   // nesev-desktop://reveal/<id>
   if url.host_str() == Some("reveal") {
     let id = url.path().trim_start_matches('/').parse::<u64>().ok();

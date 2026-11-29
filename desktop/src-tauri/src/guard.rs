@@ -47,7 +47,20 @@ pub fn confirm_discard(
   log: std::sync::Arc<crate::log::Log>,
   proceed: impl FnOnce() + Send + 'static,
 ) {
+  confirm_discard_or(window, log, proceed, || {});
+}
+
+/// Like confirm_discard, with `cancelled` called when the user keeps the changes (Abbrechen, sheet dismissed) or another
+/// question is already open. Exactly one of the two runs, unless the sheet can't be shown at all (then neither).
+pub fn confirm_discard_or(
+  window: WebviewWindow,
+  log: std::sync::Arc<crate::log::Log>,
+  proceed: impl FnOnce() + Send + 'static,
+  cancelled: impl FnOnce() + Send + 'static,
+) {
   if ASKING.swap(true, Ordering::SeqCst) {
+    log.shell("unsaved-changes question already open");
+    cancelled();
     return;
   }
   let guard = AskingGuard;
@@ -72,6 +85,8 @@ pub fn confirm_discard(
       });
       if discard {
         std::thread::spawn(proceed);
+      } else {
+        std::thread::spawn(cancelled);
       }
     });
   });
@@ -94,8 +109,9 @@ fn is_dirty(window: &WebviewWindow) -> Option<bool> {
   rx.recv_timeout(ANSWER_TIMEOUT).ok().map(|r| r.trim() == "true")
 }
 
-/// The question as a sheet. Ok(true) = Verwerfen; no native window left = nothing to protect, proceed. If the sheet
-/// can't be shown, `answer` is dropped uncalled (and its AskingGuard with it): nothing happens, the next ⌘Q asks again.
+/// The question as a sheet. true = Verwerfen, or no native window left (nothing to protect); Abbrechen or a sheet that
+/// ended without a button = keep the changes. If the sheet can't be shown, `answer` is dropped uncalled (and its
+/// AskingGuard with it): nothing happens, the next ⌘Q asks again.
 fn ask(window: &WebviewWindow, answer: impl FnOnce(bool) + Send + 'static) {
   let alert = crate::dialog::Alert {
     title: "Ungespeicherte Änderungen verwerfen?".into(),
@@ -104,5 +120,8 @@ fn ask(window: &WebviewWindow, answer: impl FnOnce(bool) + Send + 'static) {
     warning: true,
     destructive: true,
   };
-  crate::dialog::show(window, alert, move |button| answer(button.is_none_or(|b| b == 0)));
+  crate::dialog::show(window, alert, move |reply| {
+    use crate::dialog::Answer;
+    answer(matches!(reply, Answer::Button(0) | Answer::NoWindow))
+  });
 }

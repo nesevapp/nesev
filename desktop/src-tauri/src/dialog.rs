@@ -25,11 +25,21 @@ impl Alert {
   }
 }
 
-/// Shows `alert` as a sheet on `window`. `answer` gets the index of the clicked button, or None when there is no
-/// native window. If the sheet can't be shown at all, `answer` is dropped without being called (callers put their
-/// cleanup into a Drop guard).
+/// How a sheet ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+  /// index into `Alert::buttons`
+  Button(usize),
+  /// ended without a button (stopped, aborted, window closed under it): treat like the cancel button
+  Dismissed,
+  /// there is no native window to show it on
+  NoWindow,
+}
+
+/// Shows `alert` as a sheet on `window` and calls `answer` once. If the sheet can't be shown at all, `answer` is
+/// dropped without being called (callers put their cleanup into a Drop guard).
 #[cfg(target_os = "macos")]
-pub fn show(window: &WebviewWindow, alert: Alert, answer: impl FnOnce(Option<usize>) + Send + 'static) {
+pub fn show(window: &WebviewWindow, alert: Alert, answer: impl FnOnce(Answer) + Send + 'static) {
   use std::sync::Mutex;
 
   use block2::RcBlock;
@@ -43,7 +53,7 @@ pub fn show(window: &WebviewWindow, alert: Alert, answer: impl FnOnce(Option<usi
     let Some(mtm) = MainThreadMarker::new() else { return };
     let Ok(ns_window) = target.ns_window() else {
       if let Some(f) = answer.lock().unwrap().take() {
-        f(None);
+        f(Answer::NoWindow);
       }
       return;
     };
@@ -66,16 +76,27 @@ pub fn show(window: &WebviewWindow, alert: Alert, answer: impl FnOnce(Option<usi
         button.setKeyEquivalent(&NSString::from_str("\u{1b}"));
       }
     }
+    let buttons = alert.buttons.len();
     let handler = RcBlock::new(move |response: NSModalResponse| {
       if let Some(f) = answer.lock().unwrap().take() {
-        f(usize::try_from(response - NSAlertFirstButtonReturn).ok());
+        // NSAlertFirstButtonReturn + i for button i; anything else (NSModalResponseStop/Abort/Cancel …) has no button
+        let index = usize::try_from(response - NSAlertFirstButtonReturn)
+          .ok()
+          .filter(|i| *i < buttons);
+        f(index.map_or(Answer::Dismissed, Answer::Button));
       }
     });
     sheet.beginSheetModalForWindow_completionHandler(ns_window, Some(&handler));
   });
 }
 
+/// Not on other platforms (the shell is macOS-only for now): a single-button notice counts as acknowledged, a question
+/// as dismissed (never its first, possibly destructive, button).
 #[cfg(not(target_os = "macos"))]
-pub fn show(_window: &WebviewWindow, _alert: Alert, answer: impl FnOnce(Option<usize>) + Send + 'static) {
-  answer(Some(0));
+pub fn show(_window: &WebviewWindow, alert: Alert, answer: impl FnOnce(Answer) + Send + 'static) {
+  answer(if alert.buttons.len() == 1 {
+    Answer::Button(0)
+  } else {
+    Answer::Dismissed
+  });
 }
