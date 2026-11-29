@@ -12,7 +12,8 @@ import { settleInvoice } from "./documents";
 // Outgoing → open expenses (paidAt null, open = gross − allocated).
 // Signals (points):
 //   invoice number in purpose/reference ("RE-2026-0001", "RE 2026 0001", "RE20260001")  60
-//     (also "Rechnung 2026/1", "Nr. 16/2026": an invoice word in place of the prefix)
+//     (also "Rechnung 2026/1", "Nr. 16/2026": an invoice word in place of the prefix; numbers without a prefix
+//     of their own, e.g. imported "123", only after a specific one: "Rechnung 123", "Rechnungs-Nr. 123")
 //   same number without prefix ("2026/0001")                                               40
 //   reminder number (MA-…) of the invoice                                                  55
 // Numbers are compared with each candidate's real number, whatever its format (Nummernkreise, imported invoices):
@@ -32,7 +33,10 @@ const unprocessable = (message: string) => new HTTPException(422, { message });
 // ── Normalization ───────────────────────────────────────────────────────────────
 
 /** words that stand for "invoice number" in front of a number without its own prefix ("Rechnung 16/2026") */
-const INVOICE_WORDS = new Set(["RE", "R", "RG", "RECHNUNG", "RECHNUNGSNR", "RECHNUNGSNUMMER", "INV", "INVOICE", "NR"]);
+const INVOICE_WORDS = new Set(["RE", "RG", "RECHNUNG", "RECHNUNGSNR", "RECHNUNGSNUMMER", "INV", "INVOICE"]);
+/** generic "number" words: invoice words only after an invoice word ("Rechnungs-Nr.", "Re.-Nr.") or on their own */
+const GENERIC_WORDS = new Set(["NR", "R", "NO"]);
+const INVOICE_BEFORE_GENERIC = new Set(["RE", "RG", "RECHNUNG", "RECHNUNGS", "INVOICE", "INV"]);
 /** default prefixes of other records: a number behind them is not the invoice's */
 const OTHER_PREFIXES = new Set(["MA", "AN", "GS", "ER", "K", "AV"]);
 /** at most this many separator characters between the parts of a number ("RE - 16 / 2026") */
@@ -89,13 +93,31 @@ function spellsAt(text: TextRun[], i: number, num: TextRun[]): number {
   return k;
 }
 
-/** "12/2026", "2026-3": a month and a year, not a number without its prefix */
-const MONTH_YEAR = /^(?:(0?[1-9]|1[0-2])\D+(?:19|20)\d\d|(?:19|20)\d\d\D+(0?[1-9]|1[0-2]))$/;
+/** "12/2026", "3.2026": a month and a year, not a number without its prefix */
+const MONTH_YEAR = /^(0?[1-9]|1[0-2])\D+(?:19|20)\d\d$/;
+/** "2026-1", "2026/0012": year first, the spelling of nesev's default numbers without their prefix */
+const YEAR_FIRST = /^(?:19|20)\d\d\D+\d{1,6}$/;
+
+/**
+ * Whether the letter run before runs[i] stands for "invoice number". `strict` (numbers without their own prefix,
+ * e.g. imported "123"): a generic "Nr." counts only after an invoice word ("Rechnungs-Nr. 123", "Re.-Nr. 123"), so
+ * "Kunden-Nr. 123" or "Auftrags-Nr 123" don't. Otherwise a generic "Nr." also counts on its own ("Nr. 16/2026"),
+ * but not behind another word.
+ */
+function invoiceWordBefore(runs: TextRun[], i: number, words: ReadonlySet<string>, strict: boolean): boolean {
+  const prev = runs[i - 1]!;
+  if (words.has(prev.s)) return true;
+  if (words !== INVOICE_WORDS || !GENERIC_WORDS.has(prev.s)) return false;
+  const before = i > 1 && prev.before.length <= MAX_GAP && !runs[i - 2]!.digit ? runs[i - 2]! : null;
+  if (before && INVOICE_BEFORE_GENERIC.has(before.s)) return true;
+  return !strict && !before;
+}
 
 /**
  * How a text mentions `number` (any format: "RE-2026-0001", "RE-16/2026", imported "2026-015"):
  * "full" = with its prefix ("RE 16 2026", "re162026") or an invoice word in its place ("Rechnung 16/2026");
- * "weak" = without a prefix ("2026/0001"), only when that's at least 6 digits and doesn't read as month/year;
+ * "weak" = without a prefix: year first like nesev's default numbers ("2026-1", "2026/12" for RE-2026-0012), or at
+ * least 6 digits that don't read as month/year ("16/2026" yes, "12/2026" no);
  * null = not at all, or behind another prefix ("MA-2026-0001" doesn't mention "RE-2026-0001").
  */
 export function numberMention(text: string | TextRun[], number: string, words: ReadonlySet<string> = INVOICE_WORDS): "full" | "weak" | null {
@@ -111,7 +133,7 @@ export function numberMention(text: string | TextRun[], number: string, words: R
     if (end < 0) continue;
     const prev = i > 0 && runs[i]!.before.length <= MAX_GAP ? runs[i - 1]! : null;
     if (prev && !prev.digit) {
-      if (words.has(prev.s)) return "full";
+      if (invoiceWordBefore(runs, i, words, firstDigit === 0)) return "full";
       // another record's prefix: nesev's own (MA, AN, …) or a short one attached without a space ("XY-2026-1")
       if (OTHER_PREFIXES.has(prev.s) || (prev.s.length <= 3 && !/\s/.test(runs[i]!.before))) continue;
     }
@@ -120,7 +142,7 @@ export function numberMention(text: string | TextRun[], number: string, words: R
       .slice(i, end)
       .map((r, n) => (n ? r.before : "") + r.s)
       .join("");
-    if (digits >= 6 && !MONTH_YEAR.test(written)) weak = true;
+    if (YEAR_FIRST.test(written) || (digits >= 6 && !MONTH_YEAR.test(written))) weak = true;
   }
   return weak ? "weak" : null;
 }

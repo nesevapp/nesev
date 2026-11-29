@@ -4,6 +4,7 @@ import { formatArticleNumber, parseArticleNumber } from "../../shared/schemas/ar
 import { formatClientNumber, parseClientNumber } from "../../shared/schemas/client";
 import { formatDate, todayIso } from "../../shared/dates";
 import {
+  DOCUMENT_NUMBER_PREFIX,
   DOCUMENT_STATUS_LABELS,
   DOCUMENT_TYPE_LABELS,
   type DocumentType,
@@ -12,7 +13,7 @@ import {
   OVERDUE_LABEL,
 } from "../../shared/documents";
 import { formatCents, parseMoneyToCents } from "../../shared/money";
-import { formatNumber, type NumberFormats, parseNumber, patternLead, patternsOf, tokenizePattern } from "../../shared/numbering";
+import { formatNumber, type NumberFormats, NUMBERED_TYPES, parseNumber, patternLead, patternsOf, tokenizePattern } from "../../shared/numbering";
 import type { DbOrTx } from "../db/client";
 import {
   articles,
@@ -148,13 +149,28 @@ export interface ParsedQuery {
   amountCents: number | null;
 }
 
-export function parseQuery(q: string): ParsedQuery {
+/** letter prefixes of nesev's numbers: documents, reminders, expenses (default formats), clients, articles, assets */
+const KNOWN_PREFIXES = new Set([...Object.values(DOCUMENT_NUMBER_PREFIX), "K", "A", "AV"]);
+
+/** Letter prefixes a number query may start with: the known ones plus the leads of the configured formats. */
+export function numberPrefixes(formats?: NumberFormats): Set<string> {
+  const out = new Set(KNOWN_PREFIXES);
+  if (formats) for (const t of NUMBERED_TYPES) for (const p of patternsOf(formats, t)) if (patternLead(p)) out.add(patternLead(p));
+  return out;
+}
+
+/**
+ * Reads a query as a number (prefix, year, sequence) and/or an amount. Letters count as a prefix only when they are
+ * one of `prefixes` ("RE 12", "K-3"): "Mai 2026", "kfz 2026" or "abo 12" are words, not numbers.
+ */
+export function parseQuery(q: string, prefixes: ReadonlySet<string> = KNOWN_PREFIXES): ParsedQuery {
   const term = q.trim().replace(/\s+/g, " ");
   // "RE-2026-0012", "2026 12", "re12" (year first or none) …
-  const yearFirst = /^(?:([a-z]{1,4})[\s.#_-]*)?(?:(\d{4})[\s./_#-]+)?(\d{1,6})$/i.exec(term);
+  const yearFirst = /^(?:([a-z]{1,8})[\s.#_-]*)?(?:(\d{4})[\s./_#-]+)?(\d{1,6})$/i.exec(term);
   // … or "RE-16/2026", "16/2026", "RE 16 2026" (year last)
-  const yearLast = yearFirst ? null : /^(?:([a-z]{1,4})[\s.#_-]*)?(\d{1,6})[\s./_#-]+((?:19|20)\d{2})$/i.exec(term);
-  const num = yearFirst ?? (yearLast ? [yearLast[0], yearLast[1], yearLast[3], yearLast[2]] : null);
+  const yearLast = yearFirst ? null : /^(?:([a-z]{1,8})[\s.#_-]*)?(\d{1,6})[\s./_#-]+((?:19|20)\d{2})$/i.exec(term);
+  const parsed = yearFirst ?? (yearLast ? [yearLast[0], yearLast[1], yearLast[3], yearLast[2]] : null);
+  const num = parsed && (!parsed[1] || prefixes.has(parsed[1].toUpperCase())) ? parsed : null;
   const looksLikeAmount = /^-?(?:€\s*)?[\d.,\s]*\d(?:[.,]\d{1,2})?\s*(?:€|eur)?$/i.test(term) && /\d/.test(term);
   const amount = looksLikeAmount ? parseMoneyToCents(term.replace(/eur$/i, "")) : null;
   return {
@@ -679,41 +695,53 @@ function runGroups(db: DbOrTx, q: TermQuery, types: SearchResultType[], limit: n
     .map(({ g }) => g);
 }
 
+/** Number formats and their prefixes, and whether the whole query read as a number or amount. */
+interface WordContext {
+  formats: NumberFormats;
+  prefixes: ReadonlySet<string>;
+  /** a number/amount query that found nothing as a whole: its words must all match ("any" would only find noise) */
+  numberish: boolean;
+}
+
 /** Text words under a filter: phrase, then every word, then any word; no words = everything the filter allows. */
 function wordSearch(
   db: DbOrTx,
-  formats: NumberFormats,
+  ctx: WordContext,
   words: string[],
   types: SearchResultType[],
   statuses: SearchStatus[],
   limit: number,
   skipPhrase = false,
 ): SearchGroup[] {
+  const { formats, prefixes } = ctx;
   if (!words.length) return types.length || statuses.length ? runGroups(db, { mode: "list", parts: [], statuses, formats }, types, limit) : [];
-  const phrase = skipPhrase ? [] : runGroups(db, { mode: "phrase", parts: [parseQuery(words.join(" "))], statuses, formats }, types, limit);
+  const phrase = skipPhrase ? [] : runGroups(db, { mode: "phrase", parts: [parseQuery(words.join(" "), prefixes)], statuses, formats }, types, limit);
   if (phrase.length || words.length === 1) return phrase;
-  const parts = words.map(parseQuery);
+  const parts = words.map((w) => parseQuery(w, prefixes));
   const all = runGroups(db, { mode: "all", parts, statuses, formats }, types, limit);
-  return all.length ? all : runGroups(db, { mode: "any", parts, statuses, formats }, types, limit);
+  return all.length || ctx.numberish ? all : runGroups(db, { mode: "any", parts, statuses, formats }, types, limit);
 }
 
 export function search(db: DbOrTx, q: string, limit = 6): SearchResponse {
-  const p = parseQuery(q);
-  if (!p.term) return { q, groups: [] };
   const formats = getNumberFormats(db);
+  const prefixes = numberPrefixes(formats);
+  const p = parseQuery(q, prefixes);
+  if (!p.term) return { q, groups: [] };
   const groups = runGroups(db, { mode: "phrase", parts: [p], statuses: [], formats }, [], limit);
-  // single words, numbers and amounts ("re 2026 12", "€ 1.200") stay whole
-  if (groups.length || !p.term.includes(" ") || p.seq !== null || p.amountCents !== null) return { q, groups };
+  // a hit as a whole, or a single word: done. Numbers and amounts ("re 2026 12", "€ 1.200") are read as a whole
+  // first; when that finds nothing, their words are tried too, but only all together.
+  if (groups.length || !p.term.includes(" ")) return { q, groups };
+  const ctx: WordContext = { formats, prefixes, numberish: p.seq !== null || p.amountCents !== null };
 
   const { words, types, statuses } = parseWords(p.term);
   if (types.length || statuses.length) {
-    const filtered = wordSearch(db, formats, words, types, statuses, limit);
+    const filtered = wordSearch(db, ctx, words, types, statuses, limit);
     if (filtered.length) return { q, groups: filtered };
     // the filter left nothing: the same words unfiltered
-    const unfiltered = wordSearch(db, formats, words, [], [], limit);
+    const unfiltered = wordSearch(db, ctx, words, [], [], limit);
     if (unfiltered.length) return { q, groups: unfiltered };
   }
   // the type words may be part of a name after all
   const all = p.term.split(" ").filter((w) => !STOP_WORDS.has(foldText(w, true)));
-  return { q, groups: wordSearch(db, formats, all, [], [], limit, all.join(" ") === p.term) };
+  return { q, groups: wordSearch(db, ctx, all, [], [], limit, all.join(" ") === p.term) };
 }

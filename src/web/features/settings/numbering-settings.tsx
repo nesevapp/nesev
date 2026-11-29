@@ -38,12 +38,15 @@ function rowState(entry: NumberingEntry, draft: { pattern: string; next: string 
   const patternError = validateNumberPattern(pattern);
   const raw = draft.next.trim();
   const next = /^\d+$/.test(raw) ? Number(raw) : null;
+  // only an edited next number is sent and checked against the existing numbers (like the server does): with gaps
+  // (imported 1–5 and 20, sequence at 0) the unchanged next free number 6 lies below minNext 21 and is fine
+  const edited = raw !== String(entry.next);
   const nextError =
     next === null || next < 1
       ? "Bitte eine ganze Zahl ab 1 eingeben"
       : next > MAX_SEQUENCE
         ? `Höchstens ${MAX_SEQUENCE}`
-        : next < entry.minNext
+        : edited && next < entry.minNext
           ? `Mindestens ${entry.minNext}${entry.highest ? ` – ${entry.highest} ist bereits vergeben` : ""}`
           : null;
   return {

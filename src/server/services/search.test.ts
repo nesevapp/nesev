@@ -379,3 +379,33 @@ describe("configured number formats (Nummernkreise)", () => {
     expect(search(db, "2026-015").groups[0]!.results[0]).toMatchObject({ type: "invoice", id: imported.id, rank: 0 });
   });
 });
+
+describe("words that look like a number prefix", () => {
+  test("only known prefixes (and configured leads) make a number query", () => {
+    for (const q of ["Mai 2026", "Juni 2026", "kfz 2026", "abo 12", "haus 5", "kw 12"]) expect({ q, seq: parseQuery(q).seq }).toEqual({ q, seq: null });
+    for (const q of ["RE 12", "re12", "K-3", "AV 7", "A 12", "ER-2026-12", "MA 2026 2", "an 2026/12", "GS-1"]) expect({ q, seq: parseQuery(q).seq }).not.toEqual({ q, seq: null });
+    expect(parseQuery("INV-16/2026", new Set(["INV"]))).toMatchObject({ prefix: "INV", year: 2026, seq: 16 });
+    expect(parseQuery("INV-16/2026").seq).toBeNull();
+  });
+
+  test('"Mai 2026", "kfz 2026", "abo 12", "haus 5" find records word by word', () => {
+    const { db, alpen } = seed();
+    const may = addDoc(db, alpen.id, { number: "RE-2026-0200", title: "Wartung Mai", issueDate: "2026-05-31" });
+    const kfz = db.insert(expenses).values({ number: "ER-2026-0300", supplierName: "ÖAMTC", description: "Kfz Service", issueDate: "2026-06-01" }).returning().get();
+    const abo = addDoc(db, alpen.id, { number: "RE-2026-0201", title: "Abo 12 Monate" });
+    const haus = addDoc(db, alpen.id, { number: "RE-2026-0202", title: "Haus 5 Reinigung" });
+    expect(ids(search(db, "Mai 2026"), "invoice")).toContain(may.id);
+    expect(ids(search(db, "kfz 2026"), "expense")).toEqual([kfz.id]);
+    expect(ids(search(db, "abo 12"), "invoice")[0]).toBe(abo.id);
+    expect(ids(search(db, "haus 5"), "invoice")[0]).toBe(haus.id);
+  });
+
+  test("a number query without a hit as a whole still tries its words, but all together", () => {
+    const { db, alpen } = seed();
+    const doc = addDoc(db, alpen.id, { number: "RE-2026-0400", title: "Hosting 2026 Paket 77" });
+    // "2026 77" reads as number 77 of 2026 (none): the words both match the title
+    expect(ids(search(db, "2026 77"), "invoice")).toEqual([doc.id]);
+    // a number that doesn't exist doesn't fall back to "any word"
+    expect(search(db, "RE 2026 9999").groups).toEqual([]);
+  });
+});
