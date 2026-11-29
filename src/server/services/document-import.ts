@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
+import { constants as fsConstants } from "node:fs";
 import { copyFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { and, asc, desc, eq, gte, inArray, isNotNull, ne, notInArray, sql } from "drizzle-orm";
@@ -564,6 +565,26 @@ export function importPdfPath(number: string, exists: (rel: string) => boolean):
   }
 }
 
+/**
+ * Copies the staged PDF to a new file under pdfs/ that this call creates itself (COPYFILE_EXCL; on EEXIST the next
+ * suffix), so two concurrent imports whose numbers sanitize to the same name ("RE-1/2026", "RE-1_2026") can never
+ * share – or later delete – each other's frozen PDF. Returns the path relative to the data dir.
+ */
+export async function reserveImportPdf(source: string, number: string, dataDir: string): Promise<string> {
+  mkdirSync(join(dataDir, "pdfs"), { recursive: true });
+  const taken = new Set<string>();
+  for (;;) {
+    const rel = importPdfPath(number, (r) => taken.has(r) || existsSync(join(dataDir, r)));
+    try {
+      await copyFile(source, join(dataDir, rel), fsConstants.COPYFILE_EXCL);
+      return rel;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      taken.add(rel);
+    }
+  }
+}
+
 function numberTaken(db: DbOrTx, number: string): string | null {
   const doc = db.select({ id: documents.id, type: documents.type }).from(documents).where(eq(documents.number, number)).get();
   return doc ? `Die Nummer ${number} ist bereits vergeben (${DOCUMENT_TYPE_LABELS[doc.type]})` : null;
@@ -654,10 +675,9 @@ export async function commitImport(db: DbOrTx, id: number, input: ImportCommit, 
     );
   }
 
-  // copy first (the staged file stays until the DB commit), then one transaction
-  const pdfPath = importPdfPath(number, (rel) => existsSync(join(dataDir, rel)));
-  mkdirSync(join(dataDir, "pdfs"), { recursive: true });
-  await copyFile(staged, join(dataDir, pdfPath));
+  // copy first into a file only this commit owns (the staged file stays until the DB commit), then one transaction;
+  // on failure exactly that file is removed again
+  const pdfPath = await reserveImportPdf(staged, number, dataDir);
   let result: ImportCommitResult;
   try {
     result = db.transaction((tx) => {

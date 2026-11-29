@@ -1,6 +1,8 @@
 import type { FieldSuggestion, TaxLineSuggestion } from "../../shared/receipts";
 import type { ImportFields, ImportItem } from "../../shared/document-import";
 import { errorText, type FetchFn, jsonBody, LlmError, request, strictSchema } from "./receipt-llm";
+import { BP_SCALE, parseQuantity, QTY_SCALE, roundHalfAwayFromZero } from "../../shared/money";
+import { calcLine, calcTotals } from "../../shared/totals";
 import { eurToCents, normalizeUid, parseDate } from "./receipt-parse";
 
 // Field extraction of an OUTGOING invoice (issued by the user with another tool) by the local model: prompt, JSON
@@ -186,11 +188,8 @@ const str = (v: unknown) => (typeof v === "string" && v.trim() && v.trim().toLow
 
 /** quantity → milli-units ("8,5" / 8.5 → 8500) */
 function milli(v: unknown): number | null {
-  if (typeof v === "number" && Number.isFinite(v)) return Math.round(v * 1000);
-  if (typeof v === "string") {
-    const n = Number(v.trim().replace(/\s/g, "").replace(",", "."));
-    return Number.isFinite(n) ? Math.round(n * 1000) : null;
-  }
+  if (typeof v === "number" && Number.isFinite(v)) return roundHalfAwayFromZero(v * QTY_SCALE);
+  if (typeof v === "string") return parseQuantity(v.trim());
   return null;
 }
 
@@ -225,7 +224,7 @@ export function mapItem(r: NonNullable<ImportLlmOutput["items"]>[number]): Impor
     }
   }
   // "2 Jahr 530,00 1.060,00" read as quantity 1: the line total decides the quantity when it is a whole multiple
-  if (lineTotal != null && discountBp === 0 && unitPrice !== 0 && Math.round((quantity * unitPrice) / 1000) !== lineTotal) {
+  if (lineTotal != null && discountBp === 0 && unitPrice !== 0 && calcLine({ quantity, unitPriceCents: unitPrice, taxRateBp: 0 }, "AT_DOMESTIC").netCents !== lineTotal) {
     const q = lineTotal / unitPrice;
     if (Number.isInteger(q) && q > 0) quantity = q * 1000;
   }
@@ -292,7 +291,7 @@ export function mapImportOutput(out: ImportLlmOutput): MappedImport {
     const net = eurToCents(r.net);
     let tax = eurToCents(r.tax);
     if (net == null) continue;
-    tax ??= Math.round((net * rate) / 10000);
+    tax ??= roundHalfAwayFromZero((net * rate) / BP_SCALE);
     taxLines.push({ taxRateBp: rate, netCents: net, taxCents: tax, grossCents: net + tax });
   }
   let netTotal = eurToCents(out.netTotal);
@@ -310,7 +309,7 @@ export function mapImportOutput(out: ImportLlmOutput): MappedImport {
     for (const r of taxLines) Object.assign(r, { netCents: -r.netCents, taxCents: -r.taxCents, grossCents: -r.grossCents });
   }
   // the lines are flipped on their own: a model may print negative lines but positive totals (or the other way round)
-  const linesNet = fields.items?.value.reduce((sum, i) => sum + Math.round((i.quantity * i.unitPriceCents) / 1000), 0) ?? 0;
+  const linesNet = fields.items ? calcTotals(fields.items.value, "AT_DOMESTIC").netCents : 0;
   if (storno && fields.items && linesNet < 0) {
     fields.items = { ...fields.items, value: fields.items.value.map((i) => ({ ...i, unitPriceCents: -i.unitPriceCents })) };
   }

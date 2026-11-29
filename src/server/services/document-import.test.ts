@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { compareTotals, fallbackItems, type ImportExtraction } from "../../shared/document-import";
+import { formatCents } from "../../shared/money";
 import { DEFAULT_OCR_SETTINGS } from "../../shared/receipts";
 import { importCommitSchema, type ImportCommitInput } from "../../shared/schemas/document-import";
 import { createTestDb } from "../db/client";
@@ -934,5 +935,50 @@ describe("standalone storno: was the cancelled invoice paid?", () => {
     const cn = await commitImport(db, item.id, stornoInput(inv.documentId, { externalInvoicePaid: false }), { dataDir });
     expect(getDocument(db, cn.documentId).externalInvoicePaid).toBeNull();
     expect(getDocument(db, inv.documentId).externalInvoicePaid).toBeNull();
+  });
+});
+
+describe("review fixes", () => {
+  test("concurrent imports never share or delete each other's frozen PDF", async () => {
+    const db = setupDb();
+    const a = await staged(db, "a", await analyze(MODEL));
+    const b = await staged(db, "b", await analyze(MODEL));
+    const bytesA = readFileSync(join(dataDir, a.storedPath!));
+    const bytesB = readFileSync(join(dataDir, b.storedPath!));
+    // numbers that sanitize to the same file name
+    const [ra, rb] = await Promise.all([
+      commitImport(db, a.id, commitInput({ number: "RE-1/2026" }), { dataDir }),
+      commitImport(db, b.id, commitInput({ number: "RE-1_2026" }), { dataDir }),
+    ]);
+    const pa = getDocument(db, ra.documentId).pdfPath!;
+    const pb = getDocument(db, rb.documentId).pdfPath!;
+    expect(pa).not.toBe(pb);
+    expect([pa, pb].sort()).toEqual(["pdfs/import-RE-1_2026-2.pdf", "pdfs/import-RE-1_2026.pdf"]);
+    expect(readFileSync(join(dataDir, pa))).toEqual(bytesA);
+    expect(readFileSync(join(dataDir, pb))).toEqual(bytesB);
+
+    // the same number twice at once: one wins, the loser removes only its own copy
+    const c = await staged(db, "c", await analyze(MODEL));
+    const d = await staged(db, "d", await analyze(MODEL));
+    const results = await Promise.allSettled([
+      commitImport(db, c.id, commitInput({ number: "RE-2/2026" }), { dataDir }),
+      commitImport(db, d.id, commitInput({ number: "RE-2/2026" }), { dataDir }),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const rejected = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
+    expect(rejected.reason).toMatchObject({ status: 409 });
+    const winner = (results.find((r) => r.status === "fulfilled") as PromiseFulfilledResult<{ documentId: number }>).value;
+    const winnerPdf = getDocument(db, winner.documentId).pdfPath!;
+    expect(existsSync(join(dataDir, winnerPdf))).toBe(true);
+    expect(readdirPdfs().filter((f) => f.startsWith("import-RE-2_2026"))).toEqual([winnerPdf.slice("pdfs/".length)]);
+    // the earlier imports' PDFs are untouched
+    expect(readFileSync(join(dataDir, pa))).toEqual(bytesA);
+  });
+
+  test("amounts in warnings and notes go through the shared money formatter", async () => {
+    const out = await analyze({ ...MODEL, items: [MODEL.items![0]!], grossTotal: 1234.5, netTotal: null, taxTotal: null, taxLines: [] });
+    expect(out.result.warnings.join(" ")).toContain(`${formatCents(114_000)} brutto statt ${formatCents(123_450)} laut PDF`);
+    expect(out.result.fields.totals?.note).toBe(`Regeln fanden Gesamtbetrag ${formatCents(128_400)}`);
+    expect(formatCents(123_450)).toMatch(/1\.234,50/);
   });
 });

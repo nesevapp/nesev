@@ -1,4 +1,5 @@
 import { type ImportExtraction, type ImportFields, type ImportItem, type ImportTotals, compareTotals, fallbackItems } from "../../shared/document-import";
+import { formatCents } from "../../shared/money";
 import type { FieldSuggestion, OcrSettings, TextSource } from "../../shared/receipts";
 import { defaultTaxMode, isEuCountry, type TaxMode } from "../../shared/tax";
 import type { LlamaLease } from "../lib/llama/lease";
@@ -291,7 +292,7 @@ export function finishExtraction(
   } else if (totals && rulesGross != null && totals.value.grossCents != null) {
     totals = totals.value.grossCents === rulesGross
       ? { ...totals, confidence: Math.min(0.95, totals.confidence + 0.05) }
-      : { ...totals, confidence: Math.round(totals.confidence * 0.7 * 100) / 100, note: `Regeln fanden Gesamtbetrag ${(rulesGross / 100).toFixed(2)}` };
+      : { ...totals, confidence: Math.round(totals.confidence * 0.7 * 100) / 100, note: `Regeln fanden Gesamtbetrag ${formatCents(rulesGross)}` };
   }
   if (totals) {
     // internal consistency: net + tax = gross, the breakdown sums to the totals
@@ -378,7 +379,7 @@ export function finishExtraction(
     } else {
       items = { ...items, confidence: Math.min(items.confidence, 0.45), note: "Positionen ergeben nicht die Summen des PDFs" };
       warnings.push(
-        `Die Positionen ergeben ${(cmp.computed.grossCents / 100).toFixed(2).replace(".", ",")} € brutto statt ${(printed.grossCents / 100).toFixed(2).replace(".", ",")} € laut PDF – Positionen prüfen oder „Eine Zeile je Steuersatz“ verwenden`,
+        `Die Positionen ergeben ${formatCents(cmp.computed.grossCents)} brutto statt ${formatCents(printed.grossCents)} laut PDF – Positionen prüfen oder „Eine Zeile je Steuersatz“ verwenden`,
       );
     }
   }
