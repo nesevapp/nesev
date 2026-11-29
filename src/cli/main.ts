@@ -43,9 +43,10 @@ function parsePort(args: string[]): number {
 
 const urlFor = (port: number) => `http://localhost:${port}`;
 
-/** Is nesev (setup or app) answering on this port? "other" = something else holds the port. */
+/** Is nesev (setup or app) answering on this port? "other" = something else holds the port (or doesn't answer). */
 async function probe(port: number): Promise<"nesev" | "other" | "none"> {
-  return (await probeNesev(`http://127.0.0.1:${port}`)).state;
+  const { state } = await probeNesev(`http://127.0.0.1:${port}`);
+  return state === "timeout" ? "other" : state;
 }
 
 function openBrowser(url: string) {
@@ -106,9 +107,15 @@ export function rememberedDesktopPort(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) && value >= 1024 && value <= 65535 ? value : null;
 }
 
-/** Ports to try in order: the remembered fallback (else the default), then a free one chosen by the OS. */
+/** Ports to try in order: the remembered fallback, the default, then a free one chosen by the OS. */
 export function desktopPorts(remembered: number | null): number[] {
-  return [remembered ?? DESKTOP_PORT, 0];
+  return [...new Set([remembered ?? DESKTOP_PORT, DESKTOP_PORT, 0])];
+}
+
+/** What to store as "desktopPort" after starting on `used` (undefined = no change; null = back on the default, forget it). */
+export function desktopPortToRemember(remembered: number | null, used: number): number | null | undefined {
+  if (used === (remembered ?? DESKTOP_PORT)) return undefined;
+  return used === DESKTOP_PORT ? null : used;
 }
 
 /**
@@ -137,9 +144,10 @@ async function desktop(args: string[]) {
     const { startServer } = await import("../server/index");
     const started = await startServer(explicit !== null ? explicit : desktopPorts(remembered));
     // a fallback port is kept for the next launches (only then the config file is written)
-    if (explicit === null && started.port !== (remembered ?? DESKTOP_PORT)) {
+    const keep = explicit === null ? desktopPortToRemember(remembered, started.port) : undefined;
+    if (keep !== undefined) {
       try {
-        writeConfig({ desktopPort: started.port });
+        writeConfig({ desktopPort: keep ?? undefined }); // undefined drops the key
       } catch (err) {
         console.log(`nesev: could not remember the desktop port: ${(err as Error).message}`);
       }
@@ -147,7 +155,8 @@ async function desktop(args: string[]) {
     emit("NESEV_READY", { url: started.url, pid: process.pid, attached: false, setup: started.setup });
     exitOnStdinEof();
   } catch (err) {
-    if (err instanceof InstanceConflictError && err.instance.url) {
+    // attach only to an instance that serves the web app (not `bun run dev`: its URL is the bare API)
+    if (err instanceof InstanceConflictError && err.instance.url && err.instance.ui) {
       emit("NESEV_READY", { url: err.instance.url, pid: err.instance.pid, attached: true, setup: false });
       process.exit(0);
     }
@@ -168,7 +177,7 @@ async function open(port: number) {
     await startServer(port);
   } catch (err) {
     // the data dir is already served elsewhere (other port, the desktop app): open that one
-    if (!(err instanceof InstanceConflictError) || !err.instance.url) throw err;
+    if (!(err instanceof InstanceConflictError) || !err.instance.url || !err.instance.ui) throw err;
     console.log(`nesev läuft bereits: ${err.instance.url}`);
     openBrowser(err.instance.url);
     return;

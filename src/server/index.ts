@@ -1,7 +1,16 @@
 import type { Server } from "bun";
 import { DEFAULT_PORT } from "./lib/app-files";
 import { resolveDataDir } from "./lib/data-location";
-import { claimInstance, currentShell, installInstanceCleanup, publishInstance, releaseInstance, startupErrorMessage } from "./lib/instance";
+import {
+  claimInstance,
+  currentShell,
+  type InstanceClaim,
+  InstanceConflictError,
+  installInstanceCleanup,
+  publishInstance,
+  releaseInstance,
+  startupErrorMessage,
+} from "./lib/instance";
 import { applyPendingRestore } from "./services/restore";
 import { createSetupApp } from "./setup";
 
@@ -20,6 +29,26 @@ const hostname = process.env.NESEV_HOST ?? "127.0.0.1";
 const selfHost = hostname === "0.0.0.0" || hostname === "::" ? "127.0.0.1" : hostname.includes(":") ? `[${hostname}]` : hostname;
 
 type Fetch = (req: Request, server: Server<undefined>) => Response | Promise<Response>;
+
+/** Background service (NESEV_SERVICE=1): how often to look whether the folder's other owner is gone. */
+const SERVICE_WAIT_MS = Number(process.env.NESEV_SERVICE_WAIT_MS) || 10_000;
+
+/**
+ * claimInstance; under the background service a conflict waits instead of failing: launchd (KeepAlive) and systemd
+ * (Restart=always) would otherwise start it again every few seconds for as long as e.g. the desktop app owns the folder.
+ */
+async function claimDataDir(dir: string, claim: InstanceClaim): Promise<void> {
+  for (let logged = false; ; ) {
+    try {
+      return await claimInstance(dir, claim);
+    } catch (err) {
+      if (!(err instanceof InstanceConflictError) || claim.shell !== "service") throw err;
+      if (!logged) console.log(`${err.message}. Der Dienst wartet, bis es beendet ist, und startet dann.`);
+      logged = true;
+      await Bun.sleep(SERVICE_WAIT_MS);
+    }
+  }
+}
 
 async function loadApp(dataDir: string): Promise<Fetch> {
   // "Backup einspielen" staged a restore: swap it in before main.ts opens the DB (services/restore.ts)
@@ -44,27 +73,26 @@ export interface StartedServer {
  */
 export async function startServer(port: number | number[] = Number(process.env.PORT ?? DEFAULT_PORT)): Promise<StartedServer> {
   installInstanceCleanup();
-  const shell = currentShell();
+  // the SPA is served only in production (main.ts); `bun run dev`'s UI is Vite's, its URL serves just the API
+  const claim: InstanceClaim = { shell: currentShell(), ui: isProd };
   const resolved = resolveDataDir();
   let listening: { url: string; port: number } | null = null;
   let handler: Fetch;
   if (resolved) {
-    await claimInstance(resolved.dir, { shell });
+    await claimDataDir(resolved.dir, claim);
     handler = await loadApp(resolved.dir);
   } else {
     console.log("nesev: no data dir chosen yet, serving the setup");
     handler = createSetupApp({
       isProd,
-      onComplete: async () => {
-        const chosen = resolveDataDir();
-        if (!chosen) throw new Error("Datenordner nicht gefunden");
-        await claimInstance(chosen.dir, { shell, ...listening });
-        try {
+      hooks: {
+        claim: (dir) => claimInstance(dir, { ...claim, ...listening }),
+        release: (dir) => releaseInstance(dir),
+        load: async () => {
+          const chosen = resolveDataDir();
+          if (!chosen) throw new Error("Datenordner nicht gefunden");
           handler = await loadApp(chosen.dir);
-        } catch (err) {
-          releaseInstance(chosen.dir);
-          throw err;
-        }
+        },
       },
     }).fetch;
   }
@@ -89,7 +117,7 @@ export async function startServer(port: number | number[] = Number(process.env.P
   const realPort = server!.port ?? ports[0]!;
   listening = { url: `http://${selfHost}:${realPort}`, port: realPort };
   process.env.PORT = String(realPort);
-  if (resolved) publishInstance(resolved.dir, { shell, ...listening });
+  if (resolved) publishInstance(resolved.dir, { ...claim, ...listening });
   console.log(`nesev ${isProd ? "server" : "API"} listening on ${listening.url}`);
   return { ...listening, setup: !resolved };
 }

@@ -9,7 +9,9 @@ import { isCompiled, VERSION } from "../../cli/version";
 // A file counts as "live" only if its pid is alive AND its URL answers as nesev serving this same data dir
 // (/api/setup/status), so stale files after a crash and reused PIDs/ports are overwritten. The own pid is never a
 // conflict (bun --hot re-runs the entry module in the same process). A claim without URL means "starting": others wait
-// for it (findLiveInstance). Side-effect free on import and independent of the data dir (used by the CLI and the
+// for it (findLiveInstance), and so are owners whose pid is alive but that don't answer in time (a blocked event loop:
+// a long sqlite write, a ZIP, a PDF): only a dead pid, a refused connection, or an answer from something that isn't nesev
+// for this folder makes a file stale. Side-effect free on import and independent of the data dir (used by the CLI and the
 // first-start setup); no DB, no lib/paths.
 
 export const INSTANCE_FILE = "server.json";
@@ -26,6 +28,11 @@ export interface InstanceInfo {
   version: string;
   shell: string;
   startedAt: string;
+  /**
+   * The URL also serves the web app (production: bun start, binary, service, desktop). `bun run dev` serves only the
+   * API (the UI is Vite's), so its URL is no place to send a browser or the desktop window.
+   */
+  ui: boolean;
 }
 
 type Env = Record<string, string | undefined>;
@@ -44,13 +51,15 @@ function parseInstance(raw: string | null): InstanceInfo | null {
   try {
     const j = JSON.parse(raw) as Partial<InstanceInfo> | null;
     if (!j || typeof j !== "object" || !Number.isInteger(j.pid) || (j.pid as number) <= 0) return null;
+    const shell = typeof j.shell === "string" ? j.shell : "";
     return {
       pid: j.pid as number,
       url: typeof j.url === "string" ? j.url : "",
       port: Number.isInteger(j.port) ? (j.port as number) : 0,
       version: typeof j.version === "string" ? j.version : "",
-      shell: typeof j.shell === "string" ? j.shell : "",
+      shell,
       startedAt: typeof j.startedAt === "string" ? j.startedAt : "",
+      ui: typeof j.ui === "boolean" ? j.ui : shell !== "dev",
     };
   } catch {
     return null;
@@ -80,8 +89,8 @@ export function pidAlive(pid: number): boolean {
 }
 
 export interface ProbeResult {
-  /** "other" = something else answers there */
-  state: "nesev" | "other" | "none";
+  /** "other" = something else answers there, "none" = nothing listens, "timeout" = no answer in time (busy or hung) */
+  state: "nesev" | "other" | "none" | "timeout";
   /** the data dir that nesev serves (null in setup mode) */
   dataDir: string | null;
 }
@@ -93,8 +102,9 @@ export async function probeNesev(baseUrl: string, timeoutMs = 2000): Promise<Pro
     const body = (await res.json().catch(() => null)) as { configured?: unknown; dataDir?: unknown } | null;
     if (!body || typeof body.configured !== "boolean") return { state: "other", dataDir: null };
     return { state: "nesev", dataDir: typeof body.dataDir === "string" ? body.dataDir : null };
-  } catch {
-    return { state: "none", dataDir: null };
+  } catch (err) {
+    const name = (err as Error | undefined)?.name;
+    return { state: name === "TimeoutError" || name === "AbortError" ? "timeout" : "none", dataDir: null };
   }
 }
 
@@ -111,9 +121,11 @@ export const sameDir = (a: string, b: string) => canonical(a) === canonical(b);
 export class InstanceConflictError extends Error {
   constructor(readonly instance: InstanceInfo) {
     super(
-      instance.url
-        ? `nesev läuft bereits mit diesem Datenordner auf ${instance.url}`
-        : `nesev startet gerade mit diesem Datenordner (Prozess ${instance.pid}). Bitte kurz warten und noch einmal versuchen.`,
+      !instance.url
+        ? `nesev startet gerade mit diesem Datenordner (Prozess ${instance.pid}). Bitte kurz warten und noch einmal versuchen.`
+        : !instance.ui
+          ? `nesev läuft bereits als Entwicklungsserver mit diesem Datenordner (${instance.url}). Bitte zuerst beenden.`
+          : `nesev läuft bereits mit diesem Datenordner auf ${instance.url}`,
     );
     this.name = "InstanceConflictError";
   }
@@ -121,7 +133,7 @@ export class InstanceConflictError extends Error {
 
 export interface LiveCheckDeps {
   selfPid?: number;
-  /** how long to wait for an instance that claimed the dir but doesn't listen yet (migrations, restore) */
+  /** how long to wait for an owner that doesn't listen yet (migrations, restore) or doesn't answer (busy) */
   waitMs?: number;
   alive?: (pid: number) => boolean;
   probe?: (url: string) => Promise<ProbeResult>;
@@ -139,13 +151,14 @@ async function judge(dataDir: string, d: LiveCheckDeps = {}): Promise<{ raw: str
     const raw = readRaw(dataDir);
     const info = parseInstance(raw);
     if (!info || info.pid === selfPid || !alive(info.pid)) return { raw, live: null };
-    if (!info.url) {
-      // claimed but not listening yet: wait; still starting after the deadline counts as live (never risk two servers)
+    const r = info.url ? await probe(info.url) : null;
+    if (!r || r.state === "timeout") {
+      // claimed but not listening yet, or alive but not answering: wait; still so after the deadline counts as live
+      // (never risk two servers on one folder)
       if (Date.now() >= deadline) return { raw, live: info };
-      await sleep(200);
+      await sleep(r ? 1000 : 200);
       continue;
     }
-    const r = await probe(info.url);
     const owner = r.state === "nesev" && r.dataDir !== null && sameDir(r.dataDir, dataDir);
     return { raw, live: owner ? info : null };
   }
@@ -156,8 +169,15 @@ export async function findLiveInstance(dataDir: string, deps: LiveCheckDeps = {}
   return (await judge(dataDir, deps)).live;
 }
 
-function fullInfo(o: { url?: string; port?: number; shell: string }, pid: number): InstanceInfo {
-  return { pid, url: o.url ?? "", port: o.port ?? 0, version: VERSION, shell: o.shell, startedAt: new Date().toISOString() };
+export interface InstanceClaim {
+  url?: string;
+  port?: number;
+  shell: string;
+  ui: boolean;
+}
+
+function fullInfo(o: InstanceClaim, pid: number): InstanceInfo {
+  return { pid, url: o.url ?? "", port: o.port ?? 0, version: VERSION, shell: o.shell, startedAt: new Date().toISOString(), ui: o.ui };
 }
 
 function writeAtomic(dataDir: string, info: InstanceInfo) {
@@ -188,7 +208,7 @@ function state(): InstanceState {
  */
 export async function claimInstance(
   dataDir: string,
-  o: { url?: string; port?: number; shell: string },
+  o: InstanceClaim,
   deps: LiveCheckDeps = {},
 ): Promise<void> {
   const pid = deps.selfPid ?? process.pid;
@@ -214,7 +234,7 @@ export async function claimInstance(
 }
 
 /** Adds the real URL/port to this process's claim once it listens (keeps startedAt). */
-export function publishInstance(dataDir: string, o: { url: string; port: number; shell: string }, pid = process.pid): void {
+export function publishInstance(dataDir: string, o: InstanceClaim & { url: string; port: number }, pid = process.pid): void {
   const current = readInstance(dataDir);
   if (current && current.pid !== pid) return; // not ours (anymore): never overwrite another server's file
   writeAtomic(dataDir, { ...fullInfo(o, pid), ...(current ? { startedAt: current.startedAt } : {}) });
@@ -254,6 +274,12 @@ export function installInstanceCleanup(): void {
 export function startupErrorMessage(err: unknown, port?: number): string {
   if (err instanceof InstanceConflictError) return err.message;
   const e = err as NodeJS.ErrnoException | undefined;
-  if (e?.code === "EADDRINUSE") return port ? `Port ${port} ist schon belegt (anderes Programm). Anderer Port: --port N` : "Der Port ist schon belegt.";
+  if (e?.code === "EADDRINUSE") {
+    if (!port) return "Der Port ist schon belegt.";
+    // the desktop app's user has no command line to pass --port
+    return process.env.NESEV_SHELL === "desktop"
+      ? `Port ${port} ist schon belegt (anderes Programm). Beende das Programm, das ihn verwendet, und versuche es erneut.`
+      : `Port ${port} ist schon belegt (anderes Programm). Anderer Port: --port N`;
+  }
   return `nesev konnte nicht starten: ${err instanceof Error ? err.message : String(err)}`;
 }

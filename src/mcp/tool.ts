@@ -30,27 +30,31 @@ export interface ToolContext {
 export const DEFAULT_WEB_URL = `http://localhost:${DEFAULT_PORT}`;
 export const DEFAULT_API_URL = `http://127.0.0.1:${DEFAULT_PORT}`;
 
-/** URL of the nesev server running on this data dir right now (its server.json, lib/instance.ts), if any. */
-function runningServerUrl(): string | null {
+/** The nesev server running on this data dir right now (its server.json, lib/instance.ts), if any. */
+function runningServer(): { url: string; ui: boolean } | null {
   const info = readInstance(DATA_DIR);
-  return info?.url && pidAlive(info.pid) ? info.url : null;
+  return info?.url && pidAlive(info.pid) ? { url: info.url, ui: info.ui } : null;
 }
 
 /**
  * NESEV_WEB_URL / NESEV_API_URL, else PORT, else the server currently running on the same data dir (the desktop app
  * listens on a random port), else the default port. Looked up per use, so a server started later is found too.
  */
-export function createContext(env: Record<string, string | undefined> = process.env, running = runningServerUrl): ToolContext {
+export function createContext(env: Record<string, string | undefined> = process.env, running = runningServer): ToolContext {
   const port = env.PORT?.trim();
   const trim = (url: string) => url.replace(/\/+$/, "");
-  const webBase = () =>
-    trim(env.NESEV_WEB_URL?.trim() || (port ? `http://localhost:${port}` : (running()?.replace("//127.0.0.1:", "//localhost:") ?? DEFAULT_WEB_URL)));
+  // web links only to a server that serves the web app (`bun run dev` serves just the API; its UI is Vite's)
+  const runningUi = () => {
+    const r = running();
+    return r?.ui ? r.url.replace("//127.0.0.1:", "//localhost:") : null;
+  };
+  const webBase = () => trim(env.NESEV_WEB_URL?.trim() || (port ? `http://localhost:${port}` : (runningUi() ?? DEFAULT_WEB_URL)));
   return {
     api,
     webUrl: (path) => `${webBase()}${path.startsWith("/") ? path : `/${path}`}`,
     dataPath: (relative) => join(DATA_DIR, relative),
     get apiUrl() {
-      return trim(env.NESEV_API_URL?.trim() || (port ? `http://127.0.0.1:${port}` : (running() ?? DEFAULT_API_URL)));
+      return trim(env.NESEV_API_URL?.trim() || (port ? `http://127.0.0.1:${port}` : (running()?.url ?? DEFAULT_API_URL)));
     },
     inServer: false,
   };

@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { DESKTOP_PORT, desktopPorts, rememberedDesktopPort } from "./main";
+import { DESKTOP_PORT, desktopPortToRemember, desktopPorts, rememberedDesktopPort } from "./main";
 import { appBundleOf } from "./update";
 
 // `nesev desktop` and the data-dir lock with real server processes (from source), each on its own temp data/config dir,
@@ -31,7 +31,14 @@ function env(o: { dataDir?: string; configDir: string }): Record<string, string>
 }
 
 function spawn(args: string[], o: { dataDir?: string; configDir: string }) {
-  const p = Bun.spawn([process.execPath, "src/cli/main.ts", ...args], { cwd: ROOT, env: env(o), stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  // production like the release binary: the server serves the web app too (ui: true in server.json)
+  const p = Bun.spawn([process.execPath, "src/cli/main.ts", ...args], {
+    cwd: ROOT,
+    env: { ...env(o), NODE_ENV: "production" },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   procs.add(p);
   let out = "";
   const reader = p.stdout.getReader();
@@ -149,7 +156,9 @@ describe("nesev desktop", () => {
       const busy = spawn(["desktop", "--port", String(blocker.port)], b);
       const { tag, data } = await busy.line();
       expect(tag).toBe("NESEV_ERROR");
-      expect(data.message).toContain(`Port ${blocker.port} ist schon belegt`);
+      expect(data.message).toBe(
+        `Port ${blocker.port} ist schon belegt (anderes Programm). Beende das Programm, das ihn verwendet, und versuche es erneut.`,
+      );
       expect(await busy.p.exited).toBe(1);
       expect(existsSync(join(b.dataDir, "server.json"))).toBe(false);
     } finally {
@@ -158,10 +167,97 @@ describe("nesev desktop", () => {
   }, 40_000);
 });
 
+describe("other server modes on the same data dir", () => {
+  /** a server from source: `bun src/server/index.ts` (dev = API only) */
+  function serverFromSource(dirs: { dataDir: string; configDir: string }, extra: Record<string, string>) {
+    const p = Bun.spawn([process.execPath, "src/server/index.ts"], { cwd: ROOT, env: { ...env(dirs), ...extra }, stdout: "pipe", stderr: "pipe" });
+    procs.add(p as unknown as Bun.Subprocess<"pipe", "pipe", "pipe">);
+    return p;
+  }
+  const waitFor = async (file: string, pred: (j: Record<string, unknown>) => boolean, ms = 30_000) => {
+    const deadline = Date.now() + ms;
+    for (;;) {
+      try {
+        const j = JSON.parse(readFileSync(file, "utf8"));
+        if (pred(j)) return j;
+      } catch {}
+      if (Date.now() > deadline) throw new Error(`timeout waiting for ${file}`);
+      await Bun.sleep(50);
+    }
+  };
+
+  test("a dev server (API only) is no instance to attach to: desktop says so (NESEV_ERROR)", async () => {
+    const dirs = freshDirs("dev");
+    const dev = serverFromSource(dirs, { PORT: String(await freePort()) });
+    const info = await waitFor(join(dirs.dataDir, "server.json"), (j) => j.url !== "");
+    expect(info).toMatchObject({ pid: dev.pid, shell: "dev", ui: false });
+    const desk = spawn(["desktop", "--port", "0"], dirs);
+    const { tag, data } = await desk.line();
+    expect(tag).toBe("NESEV_ERROR");
+    expect(data.message).toBe(`nesev läuft bereits als Entwicklungsserver mit diesem Datenordner (${info.url}). Bitte zuerst beenden.`);
+    expect(await desk.p.exited).toBe(1);
+    // nesev open doesn't send the browser to the bare API either
+    const open = Bun.spawnSync([process.execPath, "src/cli/main.ts", "open", "--port", String(await freePort())], { cwd: ROOT, env: env(dirs) });
+    expect(open.exitCode).toBe(1);
+    expect(open.stderr.toString()).toContain("als Entwicklungsserver");
+    expect(open.stdout.toString()).not.toContain("läuft bereits:");
+    dev.kill("SIGTERM");
+    await dev.exited;
+  }, 60_000);
+
+  test("the background service waits while another nesev owns the folder, then starts", async () => {
+    const dirs = freshDirs("svc");
+    const app = spawn(["desktop", "--port", "0"], dirs);
+    const { data } = await app.line();
+    const svcPort = await freePort();
+    const svcEnv = { NESEV_SERVICE: "1", NESEV_SERVICE_WAIT_MS: "200" };
+    const service = Bun.spawn([process.execPath, "src/cli/main.ts", "start", "--port", String(svcPort)], {
+      cwd: ROOT,
+      env: { ...env(dirs), ...svcEnv, NODE_ENV: "production" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    procs.add(service as unknown as Bun.Subprocess<"pipe", "pipe", "pipe">);
+    await Bun.sleep(1500);
+    expect(service.exitCode).toBeNull(); // still waiting, not exiting into a restart loop
+    expect(JSON.parse(readFileSync(join(dirs.dataDir, "server.json"), "utf8")).pid).toBe(data.pid);
+    app.p.stdin.end();
+    expect(await app.p.exited).toBe(0);
+    const info = await waitFor(join(dirs.dataDir, "server.json"), (j) => j.pid === service.pid && j.url !== "");
+    expect(info).toMatchObject({ shell: "service", url: `http://127.0.0.1:${svcPort}` });
+    service.kill("SIGTERM");
+    await service.exited;
+    const out = await new Response(service.stdout).text();
+    expect(out.match(/Der Dienst wartet/g)?.length).toBe(1); // logged once
+  }, 60_000);
+});
+
+test("MCP links: a running server with UI is used for web links, a dev server (API only) just for the API", () => {
+  const dirs = freshDirs("mcp");
+  const script = `
+    const { createContext } = await import("./src/mcp/tool.ts");
+    const dev = createContext({}, () => ({ url: "http://127.0.0.1:41001", ui: false }));
+    const app = createContext({}, () => ({ url: "http://127.0.0.1:41002", ui: true }));
+    process.stderr.write(JSON.stringify([dev.webUrl("/x"), dev.apiUrl, app.webUrl("/x"), app.apiUrl]));`;
+  const r = Bun.spawnSync([process.execPath, "-e", script], { cwd: ROOT, env: env(dirs) });
+  expect(JSON.parse(r.stderr.toString().trim().split("\n").at(-1)!)).toEqual([
+    "http://localhost:3998/x",
+    "http://127.0.0.1:41001",
+    "http://localhost:41002/x",
+    "http://127.0.0.1:41002",
+  ]);
+}, 30_000);
+
 describe("stable desktop port (the web view's storage is per origin incl. port)", () => {
-  test("default 3997, else a remembered fallback, then a free port", () => {
+  test("a remembered fallback, then the default 3997, then a free port; back on 3997 the fallback is forgotten", () => {
     expect(desktopPorts(null)).toEqual([DESKTOP_PORT, 0]);
-    expect(desktopPorts(41234)).toEqual([41234, 0]);
+    expect(desktopPorts(41234)).toEqual([41234, DESKTOP_PORT, 0]);
+    expect(desktopPorts(DESKTOP_PORT)).toEqual([DESKTOP_PORT, 0]);
+    expect(desktopPortToRemember(null, DESKTOP_PORT)).toBeUndefined(); // default: config untouched
+    expect(desktopPortToRemember(41234, 41234)).toBeUndefined();
+    expect(desktopPortToRemember(null, 50000)).toBe(50000);
+    expect(desktopPortToRemember(41234, 50000)).toBe(50000);
+    expect(desktopPortToRemember(41234, DESKTOP_PORT)).toBeNull(); // forget it
     expect(rememberedDesktopPort(41234)).toBe(41234);
     for (const bad of [0, 80, 70000, 1.5, "41234", null, undefined]) expect(rememberedDesktopPort(bad)).toBeNull();
   });

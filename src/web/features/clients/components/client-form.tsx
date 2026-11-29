@@ -90,7 +90,9 @@ export function ClientForm({
 
   return (
     <Form {...form}>
-      <UnsavedChangesGuard when={formState.isDirty} shouldBlock={() => !leaving.current} />
+      {/* also off while the save is in flight (isSubmitting re-renders; the ref alone doesn't), so neither the browser's
+          beforeunload nor the desktop shell's reload/close question asks for changes that are being saved */}
+      <UnsavedChangesGuard when={formState.isDirty && !formState.isSubmitting && !leaving.current} shouldBlock={() => !leaving.current} />
       <form onSubmit={submit} className="max-w-4xl">
         <FormSection title="Stammdaten">
           <div className="grid gap-4 sm:grid-cols-[1fr_160px]">
