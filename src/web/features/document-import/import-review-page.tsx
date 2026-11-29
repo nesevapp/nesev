@@ -59,12 +59,14 @@ function defaultsFrom(d: DocumentImportDetail): Values {
   return {
     type: storno ? "credit_note" : "invoice",
     parentId: parent?.id ?? null,
+    referencedNumber: storno ? (f.referencedNumber?.value ?? "") : "",
     number: f.number?.value ?? "",
     issueDate,
     dueDate: f.dueDate?.value ?? null,
     servicePeriodStart: f.servicePeriodStart?.value ?? null,
     servicePeriodEnd: f.servicePeriodEnd?.value ?? null,
-    title: f.title?.value ?? "",
+    // a storno of an invoice that isn't in nesev keeps the reference in its title
+    title: f.title?.value ?? (storno && !parent && f.referencedNumber ? `Storno zu Rechnung ${f.referencedNumber.value}` : ""),
     // a storno keeps its invoice's tax mode
     taxMode: parent?.taxMode ?? taxMode,
     clientId: best?.id ?? null,
@@ -138,9 +140,9 @@ function Review({ d }: { d: DocumentImportDetail }) {
   const isStorno = type === "credit_note";
   const { data: targets = [] } = useQuery({ ...documentImportCreditTargetsQuery, enabled: isStorno });
   const parent = targets.find((t) => t.id === parentId) ?? (d.referencedInvoice?.id === parentId ? d.referencedInvoice : null);
-  const refNumber = f.referencedNumber?.value ?? null;
-  /** referenced invoice not in nesev yet: import it first */
-  const missingParent = isStorno && !parent && refNumber && !d.referencedInvoice ? refNumber : null;
+  const refNumber = useWatch({ control, name: "referencedNumber" }) || null;
+  /** the cancelled invoice isn't in nesev (e.g. last year's from the old tool): a standalone credit note */
+  const standalone = isStorno && !parent;
   const creditLeft = parent ? parent.grossCents - parent.creditedCents : null;
   const [clientMode, setClientMode] = useState<"existing" | "new">(form.getValues("clientId") ? "existing" : "new");
   const [itemsKey, setItemsKey] = useState(0);
@@ -162,9 +164,14 @@ function Review({ d }: { d: DocumentImportDetail }) {
     } else form.setValue("parentId", null);
   };
 
-  const pickParent = (t: { id: number; taxMode: TaxMode; clientName: string } | null) => {
+  const pickParent = (t: { id: number; number: string; taxMode: TaxMode; clientName: string } | null) => {
     form.setValue("parentId", t?.id ?? null, { shouldDirty: true });
-    if (!t) return;
+    if (!t) {
+      // standalone: the form's client and tax mode count again
+      form.setValue("taxMode", f.taxMode?.value ?? "AT_DOMESTIC");
+      return;
+    }
+    form.setValue("referencedNumber", t.number);
     form.setValue("taxMode", t.taxMode);
     if (!form.getValues("client.name")) form.setValue("client.name", t.clientName);
   };
@@ -195,12 +202,16 @@ function Review({ d }: { d: DocumentImportDetail }) {
 
   const onSubmit = form.handleSubmit((values) => {
     if (values.type === "credit_note") {
+      if (!values.parentId && clientMode === "existing" && !values.clientId) {
+        form.setError("clientId", { message: "Bitte einen Kunden wählen oder „Neuen Kunden anlegen“" });
+        return;
+      }
       commit.mutate(
-        { id: d.id, json: { ...values, clientId: null, paidAt: null } },
+        { id: d.id, json: { ...values, clientId: values.parentId ? null : clientMode === "existing" ? values.clientId : null, paidAt: null } },
         {
           onSuccess: (res) => {
             toast.success(`Storno ${res.number} importiert`, {
-              description: parent ? `Gutschrift zu Rechnung ${parent.number}` : undefined,
+              description: parent ? `Gutschrift zu Rechnung ${parent.number}` : refNumber ? `Eigenständige Gutschrift (Rechnung ${refNumber} ist nicht in nesev)` : undefined,
               action: { label: "Öffnen", onClick: () => void navigate({ to: "/credit-notes/$id", params: { id: res.documentId } }) },
             });
             void goNext();
@@ -392,7 +403,7 @@ function Review({ d }: { d: DocumentImportDetail }) {
                   <DateInput control={control} name="servicePeriodEnd" label="Leistung bis" s={f.servicePeriodEnd} />
                 </section>
 
-                {isStorno ? (
+                {isStorno && (
                   <section className="space-y-3 border-t pt-5">
                     <h2 className="text-sm font-semibold">Storno zu Rechnung</h2>
                     <FormField
@@ -403,13 +414,14 @@ function Review({ d }: { d: DocumentImportDetail }) {
                           <FormLabel>
                             <SuggestedLabel label="Zu Rechnung" s={f.referencedNumber} />
                           </FormLabel>
-                          <Select value={parentId ? String(parentId) : ""} onValueChange={(v) => pickParent(targets.find((t) => t.id === Number(v)) ?? null)}>
+                          <Select value={parentId ? String(parentId) : "none"} onValueChange={(v) => pickParent(targets.find((t) => t.id === Number(v)) ?? null)}>
                             <FormControl>
                               <SelectTrigger className="w-full" aria-invalid={!!fieldState.error}>
-                                <SelectValue placeholder="Rechnung wählen" />
+                                <SelectValue />
                               </SelectTrigger>
                             </FormControl>
                             <SelectContent>
+                              <SelectItem value="none">{refNumber ? `${refNumber} – nicht in nesev (eigenständige Gutschrift)` : "Keine Rechnung in nesev (eigenständige Gutschrift)"}</SelectItem>
                               {targets.map((t) => (
                                 <SelectItem key={t.id} value={String(t.id)}>
                                   <span className="tabular">{t.number}</span> · {t.clientName} · {formatCents(t.grossCents)}
@@ -422,10 +434,14 @@ function Review({ d }: { d: DocumentImportDetail }) {
                         </FormItem>
                       )}
                     />
-                    {missingParent && (
-                      <div className="flex gap-2 rounded-lg border border-danger-border bg-danger-muted px-4 py-3 text-sm text-danger">
-                        <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-                        Zuerst Rechnung {missingParent} importieren – das Storno bezieht sich auf sie.
+                    {standalone && (
+                      <div className="space-y-3 rounded-lg border border-info-border bg-info-muted px-4 py-3 text-sm">
+                        <p>
+                          {refNumber ? <>Zu Rechnung: <span className="tabular font-medium">{refNumber}</span> – nicht in nesev. </> : null}
+                          Wird als eigenständige Gutschrift übernommen: mindert den Umsatz im Zeitraum des Stornos, Kunde und Steuermodus wie
+                          unten. Ist die Rechnung doch in nesev, oben auswählen (oder sie zuerst importieren).
+                        </p>
+                        <TextInput control={control} name="referencedNumber" label="Stornierte Rechnung (Nr. laut PDF)" s={f.referencedNumber} className="tabular" />
                       </div>
                     )}
                     {parent && (
@@ -447,7 +463,8 @@ function Review({ d }: { d: DocumentImportDetail }) {
                       </div>
                     )}
                   </section>
-                ) : (
+                )}
+                {(!isStorno || standalone) && (
                 <section className="space-y-3 border-t pt-5">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="mr-auto text-sm font-semibold">Kunde</h2>
@@ -656,7 +673,7 @@ function Review({ d }: { d: DocumentImportDetail }) {
                 <div className="sticky bottom-0 flex flex-wrap items-center gap-3 border-t bg-background py-4">
                   <Button
                     type="submit"
-                    disabled={commit.isPending || (grossDiff && !confirmDifference) || (isStorno && (!parent || overCredit))}
+                    disabled={commit.isPending || (grossDiff && !confirmDifference) || overCredit}
                   >
                     {commit.isPending ? <Loader2 className="animate-spin" /> : <Check />}
                     {isStorno ? "Als Storno importieren" : "Importieren"}

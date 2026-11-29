@@ -624,9 +624,14 @@ export async function commitImport(db: DbOrTx, id: number, input: ImportCommit, 
   const missingSeller = missingSellerFields(settings);
   if (missingSeller.length > 0) throw unprocessable(sellerMissingMessage(missingSeller));
   const storno = input.type === "credit_note";
-  if (storno && input.parentId == null) throw unprocessable("Bitte die Rechnung wählen, zu der das Storno gehört");
-  if (!storno && requiresClientUid(input.taxMode) && !input.client.uid.trim()) throw unprocessable("Reverse Charge erfordert die UID-Nummer des Kunden");
-  if (!storno && input.clientId != null && !getClient(db, input.clientId)) throw unprocessable("Kunde nicht gefunden");
+  // linked: a credit note of an invoice in nesev; standalone: the cancelled invoice isn't in nesev (e.g. last year's)
+  const linked = storno && input.parentId != null;
+  const refNumber = input.referencedNumber.trim();
+  if (storno && !linked && refNumber && creditTargets(db, { number: refNumber }).length) {
+    throw unprocessable(`Die Rechnung ${refNumber} ist in nesev – bitte das Storno mit ihr verknüpfen`);
+  }
+  if (!linked && requiresClientUid(input.taxMode) && !input.client.uid.trim()) throw unprocessable("Reverse Charge erfordert die UID-Nummer des Kunden");
+  if (!linked && input.clientId != null && !getClient(db, input.clientId)) throw unprocessable("Kunde nicht gefunden");
   if (input.dueDate && input.dueDate < input.issueDate) throw unprocessable("Fälligkeit liegt vor dem Rechnungsdatum");
   if (input.paidAt && input.paidAt < input.issueDate) throw unprocessable("Zahlungsdatum liegt vor dem Rechnungsdatum");
 
@@ -634,7 +639,7 @@ export async function commitImport(db: DbOrTx, id: number, input: ImportCommit, 
   const untitled = items.findIndex((i) => !i.title.trim());
   if (untitled >= 0) throw unprocessable(`Position ${untitled + 1}: Bezeichnung fehlt`);
   const totals = calcTotals(items, input.taxMode);
-  if (storno) {
+  if (linked) {
     const parent = checkStornoParent(db, input.parentId!, input.taxMode, totals.grossCents);
     if (parent.issueDate > input.issueDate) throw unprocessable(`Das Storno ist älter als die Rechnung ${parent.number} – Datum oder Rechnung prüfen`);
   }
@@ -658,13 +663,13 @@ export async function commitImport(db: DbOrTx, id: number, input: ImportCommit, 
       const again = numberTaken(tx, number);
       if (again) throw conflict(again);
 
-      if (storno) return importCreditNote(tx, id, input, { number, totals, pdfPath, settings });
+      if (linked) return importCreditNote(tx, id, input, { number, totals, pdfPath, settings });
 
       let client: Client;
       let createdClient = false;
       if (input.clientId != null) client = getClient(tx, input.clientId)!;
       else {
-        client = createClient(tx, { ...input.client, addressExtra: "", phone: "", paymentTermsDays: null, defaultTaxMode: null, eInvoiceFormat: null, eInvoiceBuyerReference: "", eInvoiceSupplierId: "", notes: `Angelegt beim Import der Rechnung ${number}` });
+        client = createClient(tx, { ...input.client, addressExtra: "", phone: "", paymentTermsDays: null, defaultTaxMode: null, eInvoiceFormat: null, eInvoiceBuyerReference: "", eInvoiceSupplierId: "", notes: `Angelegt beim Import ${storno ? "des Stornos" : "der Rechnung"} ${number}` });
         createdClient = true;
       }
       // the snapshot shows the client as on the PDF (the client may have moved since)
@@ -685,7 +690,8 @@ export async function commitImport(db: DbOrTx, id: number, input: ImportCommit, 
       const doc = tx
         .insert(documents)
         .values({
-          type: "invoice",
+          // an invoice, or a standalone storno (credit note without parent: its invoice isn't in nesev)
+          type: input.type,
           status: "final",
           number,
           clientId: client.id,
@@ -696,7 +702,7 @@ export async function commitImport(db: DbOrTx, id: number, input: ImportCommit, 
           servicePeriodEnd: input.servicePeriodEnd,
           dueDate: input.dueDate,
           taxMode: input.taxMode,
-          title: input.title,
+          title: input.title || (storno ? (refNumber ? `Storno zu Rechnung ${refNumber}` : "Storno") : ""),
           introText: "",
           closingText: "",
           netCents: totals.netCents,
@@ -712,12 +718,12 @@ export async function commitImport(db: DbOrTx, id: number, input: ImportCommit, 
         .values(items.map((item, position) => ({ ...item, articleId: null, documentId: doc.id, position })))
         .run();
       // the same as „Als bezahlt markieren“ (a payment marked by hand: EAR/Ist-UVA by this date, never moved by the bank matching)
-      if (input.paidAt) changeStatus(tx, doc.id, { action: "paid", paidAt: input.paidAt });
+      if (input.paidAt && !storno) changeStatus(tx, doc.id, { action: "paid", paidAt: input.paidAt });
       tx.update(documentImports)
         .set({ status: "imported", documentId: doc.id, storedPath: null, finishedAt: now() })
         .where(eq(documentImports.id, id))
         .run();
-      return { documentId: doc.id, type: "invoice" as const, number, clientId: client.id, createdClient };
+      return { documentId: doc.id, type: input.type, number, clientId: client.id, createdClient };
     });
   } catch (err) {
     await unlink(join(dataDir, pdfPath)).catch(() => {});

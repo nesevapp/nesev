@@ -124,7 +124,7 @@ export function buildImportPrompt(text: string, ctx: ImportPromptContext): { sys
     "- reverseChargeNote: true, wenn ein Hinweis auf Reverse Charge / Übergang der Steuerschuld / Steuerschuldnerschaft des Leistungsempfängers steht.",
     "- smallBusinessNote: true, wenn ein Kleinunternehmer-Hinweis steht (z. B. „umsatzsteuerbefreit gem. § 6 Abs. 1 Z 27 UStG“).",
     "- thirdCountryNote: true, wenn die Leistung als nicht im Inland steuerbar / Drittland ausgewiesen ist.",
-    "- items: jede Rechnungsposition in Reihenfolge: title (Bezeichnung), description (Zusatztext oder null), quantity (Menge, Zahl), unit (Einheit wie „Std.“, „Stk.“, „Pauschal“), unitPrice (Einzelpreis NETTO), taxRatePercent (z. B. 20, 10, 13, 0), discountPercent (Rabatt in Prozent oder null), lineTotal (Positionssumme netto). Keine Summenzeilen als Position.",
+    "- items: jede Rechnungsposition in Reihenfolge: title (Bezeichnung), description (Zusatztext oder null), quantity (Menge, Zahl), unit (Einheit wie „Std.“, „Stk.“, „Pauschal“), unitPrice (Einzelpreis NETTO), taxRatePercent (z. B. 20, 10, 13, 0), discountPercent (Rabatt in Prozent oder null), lineTotal (Positionssumme netto). Keine Summenzeilen als Position. Zeilen zwischen der Positionssumme (z. B. „Summe Positionen“, „Zwischensumme“) und dem Nettobetrag, die den Betrag verändern (Rabatt, Nachlass, Refundierung, Gutschrift, Abzug, Skonto, abzüglich Anzahlung …), sind ebenfalls Positionen: quantity 1, unitPrice = der Betrag mit Minus (z. B. -1198), taxRatePercent wie die übrigen Positionen, falls nicht anders angegeben.",
     "- netTotal, taxTotal, grossTotal: Nettosumme, Umsatzsteuer gesamt, Gesamtbetrag (brutto) wie gedruckt.",
     "- taxLines: USt-Aufschlüsselung je Steuersatz (ratePercent, net, tax). Ohne USt (Reverse Charge, Kleinunternehmer): ein Eintrag mit ratePercent 0.",
     "- Beträge als Zahl mit Punkt als Dezimaltrennzeichen (z. B. 1250.5), keine Tausendertrennzeichen, kein Währungszeichen. Negative Beträge (z. B. bei einem Storno) mit Minus übernehmen.",
@@ -196,6 +196,10 @@ function milli(v: unknown): number | null {
 
 const percentBp = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 100 ? Math.round(v * 100) : null);
 
+/** summary rows a small model sometimes lists as items ("Zwischensumme netto", "USt. 20 %", "Gesamtbetrag") */
+const SUMMARY_TITLE =
+  /^(zwischen)?summe\b|^gesamt(betrag|summe)?\b|^rechnungsbetrag|^endbetrag|^zahlbetrag|^(zzgl\.?\s*|enthaltene\s+)?(ust|mwst|umsatzsteuer)\b|^(netto|brutto)(betrag|summe)?\b|^total\b|^sub-?total/i;
+
 /** One model line → an ImportItem; fills in a missing unit price from the line total. */
 export function mapItem(r: NonNullable<ImportLlmOutput["items"]>[number]): ImportItem | null {
   const title = str(r.title);
@@ -219,6 +223,11 @@ export function mapItem(r: NonNullable<ImportLlmOutput["items"]>[number]): Impor
       quantity = 1000;
       unitPrice = lineTotal;
     }
+  }
+  // "2 Jahr 530,00 1.060,00" read as quantity 1: the line total decides the quantity when it is a whole multiple
+  if (lineTotal != null && discountBp === 0 && unitPrice !== 0 && Math.round((quantity * unitPrice) / 1000) !== lineTotal) {
+    const q = lineTotal / unitPrice;
+    if (Number.isInteger(q) && q > 0) quantity = q * 1000;
   }
   return {
     title: title.slice(0, 500),
@@ -271,7 +280,9 @@ export function mapImportOutput(out: ImportLlmOutput): MappedImport {
   const email = str(client.email);
   if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) put("clientEmail", email.toLowerCase(), 200);
 
-  const items = (out.items ?? []).map(mapItem).filter((i): i is ImportItem => !!i);
+  const items = (out.items ?? [])
+    .map(mapItem)
+    .filter((i): i is ImportItem => !!i && !SUMMARY_TITLE.test(i.title));
   if (items.length) fields.items = llm(items, "items");
 
   const taxLines: TaxLineSuggestion[] = [];
@@ -297,7 +308,11 @@ export function mapImportOutput(out: ImportLlmOutput): MappedImport {
     taxTotal = flip(taxTotal);
     grossTotal = flip(grossTotal);
     for (const r of taxLines) Object.assign(r, { netCents: -r.netCents, taxCents: -r.taxCents, grossCents: -r.grossCents });
-    if (fields.items) fields.items = { ...fields.items, value: fields.items.value.map((i) => ({ ...i, unitPriceCents: -i.unitPriceCents })) };
+  }
+  // the lines are flipped on their own: a model may print negative lines but positive totals (or the other way round)
+  const linesNet = fields.items?.value.reduce((sum, i) => sum + Math.round((i.quantity * i.unitPriceCents) / 1000), 0) ?? 0;
+  if (storno && fields.items && linesNet < 0) {
+    fields.items = { ...fields.items, value: fields.items.value.map((i) => ({ ...i, unitPriceCents: -i.unitPriceCents })) };
   }
   const ref = str(out.referencedInvoiceNumber);
   if (storno && ref && ref !== number) fields.referencedNumber = llm(ref.slice(0, 60), "documentKind");

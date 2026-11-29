@@ -32,8 +32,13 @@ export const importCommitSchema = z
   .object({
     /** "credit_note": a storno/correction of `parentId` (client and tax mode come from that invoice) */
     type: z.enum(["invoice", "credit_note"]).default("invoice"),
-    /** the invoice a storno belongs to (finalized, nesev's own or imported) */
+    /**
+     * the invoice a storno belongs to (finalized, nesev's own or imported); null = the cancelled invoice isn't in nesev
+     * (e.g. from an earlier year): a standalone credit note with client and tax mode from the form
+     */
     parentId: z.number().int().positive().nullable().default(null),
+    /** a storno's cancelled invoice number as printed ("RE-8/2025"); kept in the title of a standalone credit note */
+    referencedNumber: text(60).default(""),
     /** verbatim as on the PDF (user-editable); unique across all documents */
     number: text(60).min(1, "Rechnungsnummer ist erforderlich"),
     issueDate: isoDate(),
@@ -51,7 +56,6 @@ export const importCommitSchema = z
     /** the user accepts that the computed gross differs from the gross printed on the PDF */
     confirmDifference: z.boolean().default(false),
   })
-  .refine((v) => v.type === "invoice" || v.parentId != null, { message: "Bitte die Rechnung wählen, zu der das Storno gehört", path: ["parentId"] })
   .refine((v) => v.type === "invoice" || !v.paidAt, { message: "Ein Storno wird nicht bezahlt", path: ["paidAt"] })
   .refine((v) => !v.servicePeriodStart || !v.servicePeriodEnd || v.servicePeriodEnd >= v.servicePeriodStart, {
     message: "Leistungszeitraum: Ende liegt vor dem Beginn",

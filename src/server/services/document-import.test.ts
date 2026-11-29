@@ -12,6 +12,7 @@ import { nextNumber } from "../lib/numbering";
 import { parsePeriod } from "../../shared/tax-report";
 import { computeEar, computeUva } from "./tax";
 import { getDashboard } from "./dashboard";
+import { eInvoiceStatus } from "./einvoice";
 import type { LlamaEndpoint } from "../lib/llama/server";
 import { createClient } from "./clients";
 import {
@@ -641,7 +642,6 @@ describe("storno import", () => {
     const db = setupDb();
     const item = await staged(db, "storno", await analyze(STORNO_MODEL, STORNO_TEXT));
     expect(getImport(db, item.id).referencedInvoice).toBeNull();
-    expect(() => importCommitSchema.parse({ ...stornoInput(null) })).toThrow(/Rechnung wählen/);
     await expect(commitImport(db, item.id, { ...stornoInput(1), parentId: 12345 }, { dataDir })).rejects.toMatchObject({
       status: 422,
       message: expect.stringContaining("zuerst die Rechnung importieren"),
@@ -681,4 +681,201 @@ describe("storno import", () => {
     expect(db.transaction((tx) => nextNumber(tx, "invoice", 2026)).number).toBe("RE-9/2026");
     expect(importNumbering(db)[0]).toMatchObject({ count: 8, creditNotes: 1, highest: "RE-8/2026" });
   });
+});
+
+// --- adjustment lines and stornos of invoices that aren't in nesev ----------------------------------------------
+
+const ADJUST_TEXT = `Muster e.U.
+UID: ATU12345675
+Beispiel GmbH
+Hauptplatz 3
+8010 Graz
+Rechnung Nr. RE-6/2026
+Rechnungsdatum: 10.03.2026
+Pos Bezeichnung Menge Einzelpreis Gesamt
+1 Website-Betreuung 12 Monate 1 Pauschal 3.600,00 3.600,00 EUR
+2 Hosting 12 Monate 1 Pauschal 1.060,00 1.060,00 EUR
+3 Wartung 12 Monate 1 Pauschal 1.200,00 1.200,00 EUR
+Summe Positionen 5.860,00 EUR
+Refundierung von 2 x 12 Monate Hosting & 2 x 12 Monate Wartung -1.198,00 EUR
+Gesamtbetrag netto 4.662,00 EUR
+Enthaltene Umsatzsteuer 20% 932,40 EUR
+Gesamtbetrag brutto 5.594,40 EUR`;
+
+const ADJUST_MODEL: ImportLlmOutput = {
+  ...MODEL,
+  invoiceNumber: "RE-6/2026",
+  issueDate: "2026-03-10",
+  servicePeriodStart: null,
+  servicePeriodEnd: null,
+  items: [
+    { title: "Website-Betreuung 12 Monate", quantity: 1, unit: "Pauschal", unitPrice: 3600, taxRatePercent: 20, lineTotal: 3600 },
+    { title: "Hosting 12 Monate", quantity: 1, unit: "Pauschal", unitPrice: 1060, taxRatePercent: 20, lineTotal: 1060 },
+    { title: "Wartung 12 Monate", quantity: 1, unit: "Pauschal", unitPrice: 1200, taxRatePercent: 20, lineTotal: 1200 },
+  ],
+  netTotal: 4662,
+  taxTotal: 932.4,
+  grossTotal: 5594.4,
+  taxLines: [{ ratePercent: 20, net: 4662, tax: 932.4 }],
+};
+
+describe("adjustment lines after the item subtotal", () => {
+  test("a refund line the model left out becomes a negative line (rule repair), marked for review", async () => {
+    const out = await analyze(ADJUST_MODEL, ADJUST_TEXT);
+    expect(out.result.itemsMatchTotals).toBe(true);
+    const items = out.result.fields.items!;
+    expect(items.value.at(-1)).toEqual({
+      title: "Refundierung von 2 x 12 Monate Hosting & 2 x 12 Monate Wartung",
+      description: "",
+      quantity: 1000,
+      unit: "",
+      unitPriceCents: -119_800,
+      taxRateBp: 2000,
+      discountBp: 0,
+    });
+    expect(items.confidence).toBe(0.6);
+    expect(items.note).toBe("Position 4 aus Abzugszeile übernommen");
+    expect(out.result.warnings.join(" ")).toContain("Abzugszeile");
+  });
+
+  test("the model's own negative line matches directly; an invoice with it imports with a negative line", async () => {
+    const withLine = { ...ADJUST_MODEL, items: [...ADJUST_MODEL.items!, { title: "Refundierung", quantity: 1, unitPrice: -1198, taxRatePercent: 20, lineTotal: -1198 }] };
+    const out = await analyze(withLine, ADJUST_TEXT);
+    expect(out.result.itemsMatchTotals).toBe(true);
+    expect(out.result.fields.items!.confidence).toBeGreaterThanOrEqual(0.85);
+    expect(out.result.fields.kind?.value).toBe("invoice");
+    const db = setupDb();
+    const item = await staged(db, "adj", out);
+    const res = await commitImport(db, item.id, commitInput({ number: "RE-6/2026", issueDate: "2026-03-10", servicePeriodStart: null, servicePeriodEnd: null, items: out.result.fields.items!.value }), { dataDir });
+    expect(getDocument(db, res.documentId)).toMatchObject({ netCents: 466_200, taxCents: 93_240, grossCents: 559_440 });
+  });
+
+  test("no subtotal and no adjusting word: nothing is invented", () => {
+    const m = mapImportOutput({ ...ADJUST_MODEL, items: ADJUST_MODEL.items!.slice(0, 2) });
+    const r = finishExtraction(ADJUST_TEXT.replace("Summe Positionen 5.860,00 EUR\n", "").replace("Refundierung von", "Position"), m.fields, m.hints, {});
+    expect(r.itemsMatchTotals).toBe(false);
+  });
+});
+
+const OLD_STORNO_TEXT = `Muster e.U.
+UID: ATU12345675
+Beispiel GmbH                                         Stornorechnung Nr. RE-10/2026 zur Rechnung Nr. RE-8/2025
+Hauptplatz 3
+8010 Graz
+Datum: 05.01.2026
+Hiermit stelle ich die folgenden Leistungen in Rechnung:
+1 Beratung 4 Std. -100,00 -400,00
+Summe netto -400,00
+USt 20 % -80,00
+Gesamtbetrag -480,00`;
+
+describe("storno of an invoice that isn't in nesev", () => {
+  test("heading wins over copied invoice wording; reference kept", async () => {
+    const out = await analyze(
+      {
+        ...MODEL,
+        documentKind: "invoice",
+        invoiceNumber: "RE-10/2026",
+        referencedInvoiceNumber: null,
+        issueDate: "2026-01-05",
+        dueDate: null,
+        servicePeriodStart: null,
+        servicePeriodEnd: null,
+        items: [{ title: "Beratung", quantity: 4, unit: "Std.", unitPrice: -100, taxRatePercent: 20, lineTotal: -400 }],
+        netTotal: -400,
+        taxTotal: -80,
+        grossTotal: -480,
+        taxLines: [{ ratePercent: 20, net: -400, tax: -80 }],
+      },
+      OLD_STORNO_TEXT,
+    );
+    const f = out.result.fields;
+    expect(f.kind?.value).toBe("credit_note");
+    expect(f.referencedNumber?.value).toBe("RE-8/2025");
+    expect(f.items?.value[0]?.unitPriceCents).toBe(10_000);
+    expect(f.totals?.value.grossCents).toBe(48_000);
+    expect(out.result.itemsMatchTotals).toBe(true);
+    const db = setupDb();
+    expect(getImport(db, (await staged(db, "old", out)).id).referencedInvoice).toBeNull();
+  });
+
+  test("imports as a standalone credit note: client and tax mode from the form, reference in the title, revenue reduced, nothing settled", async () => {
+    const db = setupDb();
+    const item = await staged(db, "old");
+    const input = commitInput({
+      type: "credit_note",
+      parentId: null,
+      referencedNumber: "RE-8/2025",
+      number: "RE-10/2026",
+      issueDate: "2026-01-05",
+      dueDate: null,
+      servicePeriodStart: null,
+      servicePeriodEnd: null,
+      items: [{ title: "Beratung", quantity: 4000, unit: "Std.", unitPriceCents: 10_000, taxRateBp: 2000 }],
+    });
+    const res = await commitImport(db, item.id, input, { dataDir });
+    expect(res).toMatchObject({ type: "credit_note", createdClient: true });
+    const cn = getDocument(db, res.documentId);
+    expect(cn).toMatchObject({ type: "credit_note", status: "final", parentId: null, source: "import", title: "Storno zu Rechnung RE-8/2025", grossCents: 48_000, paidAt: null });
+    expect(cn.clientSnapshot).toMatchObject({ name: "Beispiel GmbH", city: "Graz" });
+    // revenue reduced in the storno's period
+    // (a quarter with only this credit: no negative KZ 000, the VAT correction shows in KZ 090)
+    expect(computeUva(db, parsePeriod("2026-Q1")!).lines.find((l) => l.kz === "090")!.amountCents).toBe(-8_000);
+    expect(getDashboard(db, 2026, "2026-11-29").kpis.revenue.cents).toBe(-40_000);
+    expect(() => eInvoiceStatus(db, res.documentId)).toThrow(/Importierte Rechnungen/);
+    expect(importNumbering(db)[0]).toMatchObject({ count: 1, creditNotes: 1, highest: "RE-10/2026" });
+    await undoImport(db, res.documentId, { dataDir });
+    expect(db.select().from(documents).where(eq(documents.id, res.documentId)).get()).toBeUndefined();
+    expect(getImport(db, item.id).status).toBe("new");
+  });
+
+  test("standalone refused when the referenced invoice is in nesev (link it instead)", async () => {
+    const db = setupDb();
+    await importedInvoice(db, "RE-8/2025", { issueDate: "2025-12-01", dueDate: null, servicePeriodStart: null, servicePeriodEnd: null });
+    const item = await staged(db, "old");
+    await expect(
+      commitImport(db, item.id, stornoInput(null, { referencedNumber: "RE-8/2025", number: "RE-10/2026", issueDate: "2026-01-05" }), { dataDir }),
+    ).rejects.toMatchObject({ status: 422, message: expect.stringContaining("bitte das Storno mit ihr verknüpfen") });
+  });
+});
+
+describe("text-layer quirks", () => {
+  // the PDF helper's text layer: label and amount of the adjustment on different lines, a qty read as 1
+  const HELPER_TEXT = ADJUST_TEXT.replace(
+    "Summe Positionen 5.860,00 EUR\nRefundierung von 2 x 12 Monate Hosting & 2 x 12 Monate Wartung -1.198,00 EUR",
+    "Refundierung von 2 x 12 Monate Hosting & 2 x 12 Monate Wartung Summe Positionen 5.860,00 €\n-1.198,00 €",
+  );
+
+  test("an invoice with a subtotal followed by a negative line is not a storno; the split adjustment line is found", async () => {
+    const out = await analyze(ADJUST_MODEL, HELPER_TEXT);
+    expect(out.result.fields.kind?.value).toBe("invoice");
+    expect(out.result.itemsMatchTotals).toBe(true);
+    expect(out.result.fields.items!.value.at(-1)).toMatchObject({ title: "Refundierung von 2 x 12 Monate Hosting & 2 x 12 Monate Wartung", unitPriceCents: -119_800 });
+  });
+
+  test("quantity from the line total; summary rows listed as items are dropped", () => {
+    const m = mapImportOutput({
+      ...MODEL,
+      items: [
+        { title: "Hosting", quantity: 1, unit: "Jahr", unitPrice: 530, taxRatePercent: 20, lineTotal: 1060 },
+        { title: "Zwischensumme netto", quantity: 1, unitPrice: 1060, taxRatePercent: 20, lineTotal: 1060 },
+        { title: "USt. 20 %", quantity: 1, unitPrice: 212, taxRatePercent: 20, lineTotal: 212 },
+      ],
+    });
+    expect(m.fields.items!.value).toEqual([{ title: "Hosting", description: "", quantity: 2000, unit: "Jahr", unitPriceCents: 53_000, taxRateBp: 2000, discountBp: 0 }]);
+  });
+});
+
+test("a quantity read as 1 is fixed from the PDF line, together with the refund line", async () => {
+  const text = ADJUST_TEXT.replace("2 Hosting 12 Monate 1 Pauschal 1.060,00 1.060,00 EUR", "2 Hosting 12 Monate\n2 Jahr 530,00 € 20 % 1.060,00 €");
+  const model = { ...ADJUST_MODEL, items: ADJUST_MODEL.items!.map((i) => (i.title?.startsWith("Hosting") ? { ...i, quantity: 1, unitPrice: 530, lineTotal: 530 } : i)) };
+  const out = await analyze(model, text);
+  expect(out.result.itemsMatchTotals).toBe(true);
+  expect(out.result.fields.items!.value.map((i) => [i.quantity, i.unitPriceCents])).toEqual([
+    [1000, 360_000],
+    [2000, 53_000],
+    [1000, 120_000],
+    [1000, -119_800],
+  ]);
+  expect(out.result.fields.items!.note).toBe("Menge in Position 2 aus der Zeilensumme; Position 4 aus Abzugszeile übernommen");
 });
