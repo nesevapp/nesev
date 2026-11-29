@@ -667,6 +667,9 @@ auto-updater; `bun run desktop:build` writes the `.app` and `.dmg` to `desktop/s
   `/opt/homebrew/bin:/usr/local/bin` for llama-server. Other origins and `target=_blank` to them open in the default
   browser, same-origin popups (PDF previews) in an app window, downloads go to ~/Downloads with an in-page notice.
   The web UI has no IPC access. WKWebView shows no `window.confirm`/`alert`/`prompt` (confirm returns false), so the
-  web app uses its own dialogs (`UnsavedChangesGuard`, AlertDialog) only.
+  web app uses its own dialogs (`UnsavedChangesGuard`, AlertDialog) only. WKWebView has no `beforeunload` prompt
+  either, so the shell asks itself before reload (⌘R), closing the main window and quit (⌘Q): it dispatches a
+  synthetic cancelable `beforeunload` in the page (twice, for TanStack's ignore-next flag) and shows a native
+  „Ungespeicherte Änderungen verwerfen?“ sheet if it was prevented; no answer within 1 s → proceed.
 - **Data:** resolved like every server (`NESEV_DATA_DIR` > config file > setup); app and CLI/service share one
   folder and the lock. Started from Finder the app has no env vars, so it uses the per-user config file.
