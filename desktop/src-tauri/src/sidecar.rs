@@ -196,6 +196,12 @@ impl Sidecar {
     });
   }
 
+  /// Starts the server again after it was stopped on purpose (e.g. a failed update install), with the loading page.
+  pub fn start_again(self: &Arc<Self>) {
+    self.events.sidecar_event(Event::Starting);
+    self.start();
+  }
+
   /// Stops the current child (if any) and starts a new one. Blocking: call off the main thread.
   pub fn restart(self: &Arc<Self>) {
     self.log.shell("restart requested");
@@ -209,6 +215,12 @@ impl Sidecar {
       return;
     }
     self.log.shell("app quits");
+    self.stop_current();
+  }
+
+  /// Before an update swaps the bundle: stop the child the normal way (stdin EOF, …), without quitting the shell.
+  pub fn stop_for_update(&self) {
+    self.log.shell("stopping the server for the update");
     self.stop_current();
   }
 
@@ -398,37 +410,10 @@ fn pid_exists(pid: u32) -> bool {
   r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
-/// A plain HTTP/1.0 GET of /api/setup/status (served by nesev in every mode) with short timeouts; any 2xx-4xx status
-/// line counts as alive.
+/// GET /api/setup/status (served by nesev in every mode); any 2xx-4xx answer counts as alive.
 fn answers_http(url: &Url) -> bool {
-  use std::io::Write;
-  use std::net::{TcpStream, ToSocketAddrs};
-  let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
-    return false;
-  };
-  let Some(addr) = (host, port).to_socket_addrs().ok().and_then(|mut a| a.next()) else {
-    return false;
-  };
-  let timeout = Duration::from_secs(2);
-  let Ok(mut stream) = TcpStream::connect_timeout(&addr, timeout) else {
-    return false;
-  };
-  let _ = stream.set_read_timeout(Some(timeout));
-  let _ = stream.set_write_timeout(Some(timeout));
-  let request = format!("GET /api/setup/status HTTP/1.0\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
-  if stream.write_all(request.as_bytes()).is_err() {
-    return false;
-  }
-  let mut status = [0u8; 12];
-  let mut read = 0;
-  while read < status.len() {
-    match stream.read(&mut status[read..]) {
-      Ok(0) | Err(_) => break,
-      Ok(n) => read += n,
-    }
-  }
-  let line = String::from_utf8_lossy(&status[..read]);
-  line.starts_with("HTTP/") && line.get(9..10).is_some_and(|d| matches!(d, "2" | "3" | "4"))
+  crate::http::get(url, "/api/setup/status", Duration::from_secs(2), 64 * 1024)
+    .is_some_and(|(code, _)| (200..500).contains(&code))
 }
 
 /// stdin EOF, SIGTERM after EOF_GRACE, SIGKILL after STOP_GRACE – always only this child's PID.

@@ -70,6 +70,55 @@ without any risk to real books:
   plist); the regular build is unchanged. After `--install` the script runs `lsregister -f` on the installed copy,
   since LaunchServices caches Info.plist (and with it LSEnvironment). No DMG for the test build.
 
+## Updates
+
+In-app updates with tauri-plugin-updater (`src/updater.rs`), not in the test build.
+
+- **Endpoint** (tauri.conf.json `plugins.updater`): `https://github.com/nesevapp/nesev/releases/latest/download/latest.json`
+  (only published releases are "latest"), minisign public key in `pubkey`. Tauri's static format:
+  ```json
+  { "version": "0.1.5", "notes": "…", "pub_date": "2026-12-01T10:00:00Z",
+    "platforms": {
+      "darwin-aarch64": { "url": "https://github.com/nesevapp/nesev/releases/download/v0.1.5/nesev_aarch64.app.tar.gz",
+                          "signature": "<content of nesev_aarch64.app.tar.gz.sig>" },
+      "darwin-x86_64":  { "url": "…/v0.1.5/nesev_x64.app.tar.gz", "signature": "<content of its .sig>" } } }
+  ```
+  `version` without "v"; `signature` is the .sig file's content (base64 text) as is; `notes` show (shortened) in the
+  dialog.
+- **Artifacts**: `bundle.createUpdaterArtifacts: true`; `tauri build` writes `bundle/macos/nesev.app.tar.gz` and
+  `nesev.app.tar.gz.sig` when `TAURI_SIGNING_PRIVATE_KEY` (key content or path) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
+  are set. CI renames them per architecture (`nesev_aarch64.app.tar.gz` + `.sig`, `nesev_x64.app.tar.gz` + `.sig`).
+  Without the key `scripts/build-desktop.ts` turns them off with a warning (local builds keep working).
+- **When**: the shell never asks GitHub itself. A minute after start and every 4 hours it asks its server
+  (`GET /api/update`: daily cache, the "Nach Updates suchen" setting, NESEV_UPDATE_CHECK=0); only if that says `newer`
+  the updater reads latest.json. Found → sheet "nesev <ver> ist verfügbar." with the notes, "Jetzt aktualisieren" /
+  "Später" ("Später" = not again for that version until the next start). App menu → "Nach Updates suchen …" checks at
+  once (also with the setting off) and says "nesev ist aktuell (<ver>)." or the error. The web UI's "Jetzt
+  aktualisieren" (update hint and Einstellungen → Updates, shown only inside the app: the shell sets
+  `window.__NESEV_DESKTOP__ = { update: true }` by an initialization script, no IPC) links to `nesev-desktop://update`,
+  which the shell intercepts and installs directly.
+- **Install**: unsaved-changes question, download with a progress notice in the page (signature checked; latest.json
+  has 30 s, the download up to 2 h), then the question again for edits made meanwhile: "Abbrechen" keeps the
+  downloaded update ("… wird beim Beenden installiert", "Jetzt neu starten" in the notice and in the menu) and installs
+  it on the next ⌘Q/closing of the main window instead. Then the server is stopped the normal way, the bundle swapped
+  in place (page covered, ⌘Q and closing refused, a Dock quit or logout waits for the swap) and `app.restart()` (same
+  env, same data dir). The folder holding the .app must be writable (probe file), else "Update nicht möglich" with a
+  hint to update by hand. Download, signature or install errors: a sheet, the app keeps running (its server is started
+  again with the loading page if it was already stopped). Sheets that end without a button count as Abbrechen/Später
+  (never as Verwerfen or install). Release notes are shown as plain text (Markdown stripped).
+- **Testing** (debug bundles only honour the overrides; never on /Applications/nesev.app):
+  ```bash
+  export TAURI_SIGNING_PRIVATE_KEY=~/.tauri/nesev-updater.key TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(cat ~/.tauri/nesev-updater.key.password)"
+  bun run desktop:build -- --updater-test 0.1.5-test   # B: keep target/debug/bundle/macos/nesev.app.tar.gz + .sig
+  bun run desktop:build -- --updater-test 0.1.4        # A: copy target/debug/bundle/macos/nesev.app to /private/tmp/…
+  ```
+  `--updater-test` builds a debug bundle with identifier `app.nesev.desktop.updtest` (own lock, app data, log) that
+  allows http endpoints. Serve a latest.json for B locally and start A's executable from a path without symlinks
+  (Tauri refuses `/tmp/…`, use `/private/tmp/…`) with isolated `NESEV_*` dirs, `NESEV_DESKTOP_PORT`,
+  `NESEV_UPDATER_ENDPOINT=http://127.0.0.1:<port>/latest.json` and optionally `NESEV_UPDATER_STATUS_URL` (instead of
+  the server's /api/update), `NESEV_UPDATER_FIRST_CHECK_SECS`, `NESEV_UPDATER_CHECK_EVERY_SECS`; with the test hook
+  (`NESEV_DESKTOP_TEST_DIR`) add `NESEV_DESKTOP_SINGLE_INSTANCE=1` to test the relaunch with the single-instance lock.
+
 ## How it works
 
 - **Sidecar** (`src/sidecar.rs`): spawns `nesev desktop` with stdin/stdout/stderr piped, cwd = the app's data dir
@@ -104,7 +153,7 @@ without any risk to real books:
 - **IPC**: only the shell's own page can call its two commands (`restart`, `open_log`); the nesev web UI on 127.0.0.1
   is a remote origin without any capability (tested: every invoke is rejected). The opener plugin's click
   interceptor is disabled for the same reason (it would route `target=_blank` through IPC).
-- **Menu**: nesev (Über, Dienste, Ausblenden, Beenden), Ablage (Im Browser öffnen ⇧⌘O, Fenster schließen),
+- **Menu**: nesev (Über, Nach Updates suchen …, Dienste, Ausblenden, Beenden), Ablage (Im Browser öffnen ⇧⌘O, Fenster schließen),
   Bearbeiten (needed for ⌘C/⌘V/⌘Z/⌘A in WKWebView), Darstellung (Neu laden ⌘R, Zoom ⌘0/⌘+/⌘-, remembered for the
   main window; Vollbild), Fenster, Hilfe. Single instance (a second launch focuses the window); the main window's
   size and position are remembered.

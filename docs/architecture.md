@@ -653,8 +653,10 @@ after code updates rerun `service:install` (rebuilds and restarts).
 ## Desktop app (macOS)
 A thin [Tauri v2](https://v2.tauri.app) shell in `desktop/` (details, build and test hooks:
 [desktop/README.md](../desktop/README.md)). It bundles the release binary as a sidecar, runs `nesev desktop` and
-shows the web UI in WKWebView. macOS arm64 only so far, ad-hoc signed (no Apple Developer ID, not notarized), no
-auto-updater; `bun run desktop:build` writes the `.app` and `.dmg` to `desktop/src-tauri/target/release/bundle/`.
+shows the web UI in WKWebView. macOS only (Apple Silicon and Intel), ad-hoc signed (no Apple Developer ID, not
+notarized). The release workflow attaches a DMG per architecture plus the updater files (see
+[releasing.md](releasing.md)); locally, `bun run desktop:build` writes the `.app` and `.dmg` to
+`desktop/src-tauri/target/release/bundle/`.
 - **`nesev desktop [--port N]`** (`src/cli/main.ts`, not in the help) sets `NESEV_SHELL=desktop` and starts like
   `nesev start` on 127.0.0.1:**3997**, so the webview's localStorage (theme, filters; kept per origin incl. port)
   survives restarts. If 3997 is taken it takes a free port and remembers it as `desktopPort` in the per-user config
@@ -676,6 +678,16 @@ auto-updater; `bun run desktop:build` writes the `.app` and `.dmg` to `desktop/s
   either, so the shell asks itself before reload (⌘R), closing the main window and quit (⌘Q): it dispatches a
   synthetic cancelable `beforeunload` in the page (twice, for TanStack's ignore-next flag) and shows a native
   „Ungespeicherte Änderungen verwerfen?“ sheet if it was prevented; no answer within 1 s → proceed.
+- **Updates** (`desktop/src-tauri/src/updater.rs`, tauri-plugin-updater): the shell doesn't ask GitHub itself. A
+  minute after start and every 4 h it asks its server's `/api/update` (the daily check, so the user's setting and
+  `NESEV_UPDATE_CHECK=0` apply); only when that reports a newer version does it read
+  `releases/latest/download/latest.json` and offer it („nesev X ist verfügbar.“, Jetzt aktualisieren / Später). The
+  app menu's „Nach Updates suchen …“ checks directly. In the web UI, the update hint shows „Jetzt aktualisieren“
+  (`nesev-desktop://update`, intercepted by the shell) only inside the app (`window.__NESEV_DESKTOP__`, set by an
+  initialization script; no IPC). Install: unsaved-changes question, download with progress notice, minisign
+  signature check against the pubkey in `tauri.conf.json`, server stopped via stdin EOF, bundle replaced in place,
+  restart. An update downloaded this way isn't quarantined, so Gatekeeper doesn't ask again; the folder holding the
+  app must be writable. The test build has no updater.
 - **Data:** resolved like every server (`NESEV_DATA_DIR` > config file > setup); app and CLI/service share one
   folder and the lock. Started from Finder the app has no env vars, so it uses the per-user config file.
 - **Test version:** `bun run desktop:build -- --test [--install]` builds „nesev Test.app“ (identifier

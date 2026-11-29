@@ -7,6 +7,16 @@ they are called out here, and database migrations always run automatically on st
 
 ## [Unreleased]
 
+## [0.1.5] – 2026-11-29
+
+### Added
+
+- **Desktop app as a download:** each release has a DMG for Apple Silicon and Intel Macs. Not notarized: allow it
+  once under Systemeinstellungen → Datenschutz & Sicherheit → „Dennoch öffnen“.
+- **Updates inside the desktop app:** when a new version is out, the app offers it („Jetzt aktualisieren“ in the
+  dialog, the update hint or Einstellungen → Updates, or nesev → Nach Updates suchen …), checks its signature,
+  installs it and restarts. Apps from 0.1.4 have to be replaced by hand once.
+
 ## [0.1.4] – 2026-11-29
 
 ### Added
@@ -145,7 +155,8 @@ user interface is German.
   security headers and a Content Security Policy for the web app; uploaded files typed by content. See
   [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/nesevapp/nesev/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/nesevapp/nesev/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/nesevapp/nesev/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/nesevapp/nesev/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/nesevapp/nesev/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/nesevapp/nesev/compare/v0.1.1...v0.1.2

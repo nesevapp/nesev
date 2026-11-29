@@ -5,7 +5,7 @@ import { FormSection } from "@/components/form-fields";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { apiErrorMessage, updateStatusQuery, useCheckForUpdates, useSetUpdateCheck } from "@/sdk";
-import { releasePageUrl, updateCommand } from "./update-hint";
+import { canUpdateInApp, DESKTOP_UPDATE_URL, releasePageUrl, updateCommand } from "./update-hint";
 
 const dateTime = (iso: string) =>
   new Intl.DateTimeFormat("de-AT", { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
@@ -39,7 +39,20 @@ export function UpdateSection() {
             </>
           )}
         </p>
-        {data.newer && data.install === "desktop" && (
+        {data.newer && canUpdateInApp(data.install) && (
+          <div className="flex flex-wrap items-center gap-3">
+            <Button size="sm" asChild>
+              <a href={DESKTOP_UPDATE_URL}>Jetzt aktualisieren</a>
+            </Button>
+            <span className="text-muted-foreground">
+              Die App lädt das Update und startet neu, deine Daten bleiben.{" "}
+              <a href={releasePageUrl(data)} target="_blank" rel="noreferrer" className="underline underline-offset-2">
+                Was ist neu
+              </a>
+            </span>
+          </div>
+        )}
+        {data.newer && data.install === "desktop" && !canUpdateInApp(data.install) && (
           <p className="text-muted-foreground">
             Aktualisieren: die neue Version der App herunterladen und die alte ersetzen, deine Daten bleiben.{" "}
             <a href={releasePageUrl(data)} target="_blank" rel="noreferrer" className="underline underline-offset-2">

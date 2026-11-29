@@ -5,6 +5,11 @@
 //   bun run desktop:build -- --skip-binary   reuse build/bin/<target>/nesev
 //   bun run desktop:build -- --sidecar <file>  bundle that executable instead (e.g. desktop/test/fake-sidecar.sh)
 //   bun run desktop:build -- --no-dmg     only the .app
+//   bun run desktop:build -- --updater-test <version>   debug bundle for testing the updater (desktop/README.md):
+//                                         identifier app.nesev.desktop.updtest, that version, http endpoints allowed,
+//                                         into desktop/src-tauri/target/debug/bundle/macos/nesev.app
+//   Updater artifacts (nesev.app.tar.gz + .sig) only with TAURI_SIGNING_PRIVATE_KEY (+ _PASSWORD) in the env;
+//   without them the build skips them with a warning.
 //   bun run desktop:build -- --test [--install]   "nesev Test.app" (macOS): own identifier, icon and port 3996, its
 //                                         data in ~/Library/Application Support/nesev Test (fixed via LSEnvironment,
 //                                         demo data seeded if that folder is empty); --install copies it to
@@ -138,14 +143,31 @@ function writeTestOverlay(): string {
   if (!plist.includes("LSEnvironment")) fail("could not add LSEnvironment to Info.plist");
   writeFileSync(join(dir, "Info.plist"), plist);
   const icons = ["32x32.png", "128x128.png", "128x128@2x.png", "icon.icns", "icon.png"].map((f) => join(TAURI_DIR, "icons/test", f));
-  const overlay = {
+  // no updater artifacts: the test build has no updater
+  return writeOverlay("tauri.test.conf.json", {
     productName: TEST_NAME,
     identifier: "app.nesev.desktop.test",
-    bundle: { icon: icons, macOS: { infoPlist: join(dir, "Info.plist") } },
-  };
-  const file = join(dir, "tauri.test.conf.json");
+    bundle: { icon: icons, macOS: { infoPlist: join(dir, "Info.plist") }, createUpdaterArtifacts: false },
+  });
+}
+
+function writeOverlay(name: string, overlay: object): string {
+  const dir = join(TAURI_DIR, "target/test-build");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, name);
   writeFileSync(file, `${JSON.stringify(overlay, null, 2)}\n`);
   return file;
+}
+
+/** Updater artifacts need the signing key; a local build without it skips them instead of failing. */
+const canSign = Boolean(process.env.TAURI_SIGNING_PRIVATE_KEY);
+function signingOverlay(extra: Record<string, unknown> = {}): string[] {
+  if (!canSign) {
+    console.warn("build-desktop: TAURI_SIGNING_PRIVATE_KEY not set – building without updater artifacts (.app.tar.gz/.sig)");
+  }
+  const bundle = { ...((extra.bundle as object) ?? {}), ...(canSign ? {} : { createUpdaterArtifacts: false }) };
+  const overlay = { ...extra, ...(Object.keys(bundle).length ? { bundle } : {}) };
+  return Object.keys(overlay).length ? ["--config", writeOverlay("tauri.build.conf.json", overlay)] : [];
 }
 
 /** Demo data into the test data dir, only if it holds nothing yet. */
@@ -165,11 +187,23 @@ const LSREGISTER =
   "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
 const test = flag("--test");
+const updaterTest = option("--updater-test");
 if (flag("--install") && !test) fail("--install only works with --test (the regular app is installed from a release)");
 if (test && process.platform !== "darwin") fail("--test is macOS only");
+if (flag("--updater-test") && !updaterTest?.match(/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/))
+  fail("--updater-test needs a version, e.g. --updater-test 0.1.5-test");
 
-const bundleDir = join(TAURI_DIR, "target/release/bundle");
-if (test) {
+let bundleDir = join(TAURI_DIR, "target/release/bundle");
+if (updaterTest) {
+  // debug build (NESEV_UPDATER_* overrides work only there), own identifier (own single-instance lock and app data)
+  const overlay = signingOverlay({
+    identifier: "app.nesev.desktop.updtest",
+    version: updaterTest,
+    plugins: { updater: { dangerousInsecureTransportProtocol: true } },
+  });
+  sh([TAURI_CLI, "build", "--debug", "--bundles", "app", ...overlay], DESKTOP, { CI: "true" });
+  bundleDir = join(TAURI_DIR, "target/debug/bundle");
+} else if (test) {
   sh([TAURI_CLI, "build", "--bundles", "app", "--config", writeTestOverlay()], DESKTOP, { CI: "true" });
   const app = join(bundleDir, "macos", `${TEST_NAME}.app`);
   if (!existsSync(app)) fail(`${relative(ROOT, app)} missing after the build`);
@@ -185,7 +219,7 @@ if (test) {
 } else {
   const bundles = process.platform === "darwin" ? (flag("--no-dmg") ? "app" : "app,dmg") : "deb,appimage";
   // CI=true: the dmg script skips its Finder/AppleScript window layout (needs Automation permission otherwise)
-  sh([TAURI_CLI, "build", "--bundles", bundles], DESKTOP, { CI: "true" });
+  sh([TAURI_CLI, "build", "--bundles", bundles, ...signingOverlay()], DESKTOP, { CI: "true" });
 }
 
 const du = (p: string) => spawnSync("du", ["-sh", p], { encoding: "utf8" }).stdout.split("\t")[0];
@@ -193,7 +227,7 @@ console.log("\nBuilt:");
 for (const sub of existsSync(bundleDir) ? readdirSync(bundleDir) : []) {
   for (const f of readdirSync(join(bundleDir, sub))) {
     const p = join(bundleDir, sub, f);
-    if (f.endsWith(".app") || f.endsWith(".dmg") || f.endsWith(".deb") || f.endsWith(".AppImage"))
+    if ([".app", ".dmg", ".deb", ".AppImage", ".app.tar.gz", ".app.tar.gz.sig"].some((ext) => f.endsWith(ext)))
       console.log(`  ${relative(ROOT, p)} (${du(p)})`);
   }
 }

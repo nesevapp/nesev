@@ -1,11 +1,19 @@
 name: Release
 
 # Push a tag v<package.json version> (e.g. v0.2.0; v0.2.0-rc.1 makes a pre-release) → checks, single-file binaries
-# for macOS/Linux, a draft GitHub release with the assets. See docs/releasing.md.
+# for macOS/Linux, the macOS desktop app (DMG + updater artifacts), a draft GitHub release with the assets.
+# Test run without a tag: gh workflow run release.yml --ref development -f dry_run=true (everything, but the assets
+# go to a workflow artifact instead of a release). See docs/releasing.md.
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Test run: build and check everything, upload the assets as a workflow artifact, create no release"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -31,6 +39,7 @@ jobs:
           bun-version: 1.4.4
 
       - name: Tag matches package.json version
+        if: github.ref_type == 'tag'
         run: |
           version=$(bun -e 'console.log(require("./package.json").version)')
           case "$GITHUB_REF_NAME" in
@@ -58,14 +67,24 @@ jobs:
         run: bun test
 
   release:
-    name: build binaries, draft release
+    name: build binaries and desktop app, draft release
     needs: check
     # macOS: compiles the Swift OCR helper for both Mac architectures; the Linux binaries are cross-compiled
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: write
+    env:
+      # a real release: a pushed tag, or a manual run on a tag with dry_run=false
+      PUBLISH: ${{ github.ref_type == 'tag' && (github.event_name == 'push' || inputs.dry_run == false) }}
     steps:
+      - name: Release or test run
+        run: |
+          if [ "$PUBLISH" = true ]; then echo "release $GITHUB_REF_NAME"
+          elif [ "${{ github.event_name }}" = workflow_dispatch ] && [ "${{ inputs.dry_run }}" = false ]; then
+            echo "::error::dry_run=false needs a tag (run the workflow on a v<version> tag)"; exit 1
+          else echo "dry run: assets go to a workflow artifact, no release"; fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -84,10 +103,58 @@ jobs:
           test "$(NESEV_CACHE_DIR="$RUNNER_TEMP/cache" build/bin/darwin-arm64/nesev --version)" = "$version"
           cd build/release && shasum -a 256 -c SHA256SUMS
 
+      # ---- desktop app (Tauri), both Mac architectures, the binaries above as sidecars ----
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable (2026-11-15)
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Updater signing key
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && [ -n "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
+            echo "updater signing key present"
+          elif [ "$PUBLISH" = true ]; then
+            echo "::error::Repository secrets TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD are required for a release (updater signatures, latest.json). See docs/releasing.md."
+            exit 1
+          else
+            echo "::warning::No updater signing key (secrets TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD): this test run builds the DMGs without updater artifacts and latest.json."
+          fi
+
+      - name: Build desktop app (DMG, updater artifacts)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ "$PUBLISH" = true ]; then bun scripts/release-desktop.ts build --require-updater
+          else bun scripts/release-desktop.ts build; fi
+
+      - name: Check desktop app
+        run: |
+          bun scripts/release-desktop.ts verify
+          cd build/release && shasum -a 256 -c SHA256SUMS && ls -l
+
       - name: Create draft release
+        if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(bun -e 'console.log(require("./package.json").version)')
           case "$GITHUB_REF_NAME" in *-*) prerelease=--prerelease ;; *) prerelease= ;; esac
           gh release create "$GITHUB_REF_NAME" build/release/* --draft --generate-notes --title "nesev $version" $prerelease
+
+      - name: Upload assets (test run)
+        if: env.PUBLISH != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets-${{ github.sha }}
+          path: build/release/
+          retention-days: 7
+          if-no-files-found: error

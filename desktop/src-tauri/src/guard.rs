@@ -47,7 +47,20 @@ pub fn confirm_discard(
   log: std::sync::Arc<crate::log::Log>,
   proceed: impl FnOnce() + Send + 'static,
 ) {
+  confirm_discard_or(window, log, proceed, || {});
+}
+
+/// Like confirm_discard, with `cancelled` called when the user keeps the changes (Abbrechen, sheet dismissed) or another
+/// question is already open. Exactly one of the two runs, unless the sheet can't be shown at all (then neither).
+pub fn confirm_discard_or(
+  window: WebviewWindow,
+  log: std::sync::Arc<crate::log::Log>,
+  proceed: impl FnOnce() + Send + 'static,
+  cancelled: impl FnOnce() + Send + 'static,
+) {
   if ASKING.swap(true, Ordering::SeqCst) {
+    log.shell("unsaved-changes question already open");
+    cancelled();
     return;
   }
   let guard = AskingGuard;
@@ -72,6 +85,8 @@ pub fn confirm_discard(
       });
       if discard {
         std::thread::spawn(proceed);
+      } else {
+        std::thread::spawn(cancelled);
       }
     });
   });
@@ -94,50 +109,19 @@ fn is_dirty(window: &WebviewWindow) -> Option<bool> {
   rx.recv_timeout(ANSWER_TIMEOUT).ok().map(|r| r.trim() == "true")
 }
 
-#[cfg(target_os = "macos")]
+/// The question as a sheet. true = Verwerfen, or no native window left (nothing to protect); Abbrechen or a sheet that
+/// ended without a button = keep the changes. If the sheet can't be shown, `answer` is dropped uncalled (and its
+/// AskingGuard with it): nothing happens, the next ⌘Q asks again.
 fn ask(window: &WebviewWindow, answer: impl FnOnce(bool) + Send + 'static) {
-  use std::sync::Mutex;
-
-  use block2::RcBlock;
-  use objc2::MainThreadMarker;
-  use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSModalResponse, NSWindow};
-  use objc2_foundation::NSString;
-
-  let answer = Mutex::new(Some(answer));
-  let target = window.clone();
-  // if the closure can't be scheduled it's dropped, and the AskingGuard inside `answer` with it
-  let _ = window.run_on_main_thread(move || {
-    // returning without calling `answer` drops it (and its AskingGuard): nothing happens, the next ⌘Q asks again
-    let Some(mtm) = MainThreadMarker::new() else { return };
-    // no native window left: nothing to protect, proceed
-    let Ok(ns_window) = target.ns_window() else {
-      if let Some(f) = answer.lock().unwrap().take() {
-        f(true);
-      }
-      return;
-    };
-    let _ = target.set_focus();
-    let ns_window: &NSWindow = unsafe { &*(ns_window as *const NSWindow) };
-    let alert = NSAlert::new(mtm);
-    alert.setAlertStyle(NSAlertStyle::Warning);
-    alert.setMessageText(&NSString::from_str("Ungespeicherte Änderungen verwerfen?"));
-    alert.setInformativeText(&NSString::from_str(
-      "Deine Änderungen auf dieser Seite sind noch nicht gespeichert und gehen dabei verloren.",
-    ));
-    let discard = alert.addButtonWithTitle(&NSString::from_str("Verwerfen"));
-    discard.setHasDestructiveAction(true);
-    let cancel = alert.addButtonWithTitle(&NSString::from_str("Abbrechen"));
-    cancel.setKeyEquivalent(&NSString::from_str("\u{1b}"));
-    let handler = RcBlock::new(move |response: NSModalResponse| {
-      if let Some(f) = answer.lock().unwrap().take() {
-        f(response == NSAlertFirstButtonReturn);
-      }
-    });
-    alert.beginSheetModalForWindow_completionHandler(ns_window, Some(&handler));
+  let alert = crate::dialog::Alert {
+    title: "Ungespeicherte Änderungen verwerfen?".into(),
+    text: "Deine Änderungen auf dieser Seite sind noch nicht gespeichert und gehen dabei verloren.".into(),
+    buttons: vec!["Verwerfen".into(), "Abbrechen".into()],
+    warning: true,
+    destructive: true,
+  };
+  crate::dialog::show(window, alert, move |reply| {
+    use crate::dialog::Answer;
+    answer(matches!(reply, Answer::Button(0) | Answer::NoWindow))
   });
-}
-
-#[cfg(not(target_os = "macos"))]
-fn ask(_window: &WebviewWindow, answer: impl FnOnce(bool) + Send + 'static) {
-  answer(true);
 }

@@ -1,12 +1,15 @@
 //! nesev desktop shell: runs the nesev server (`nesev desktop`, bundled as a sidecar binary next to this executable)
 //! and shows its web UI in the system webview. See desktop/README.md.
 
+mod dialog;
 mod guard;
+mod http;
 mod log;
 mod menu;
 mod sidecar;
 #[cfg(debug_assertions)]
 mod testhook;
+mod updater;
 mod windows;
 
 use std::collections::HashMap;
@@ -27,6 +30,9 @@ pub struct Shell {
   pub downloads: Downloads,
   /// zoom per window label (menu Darstellung)
   pub zoom: Mutex<HashMap<String, f64>>,
+  /// in-app updates (off in the test build)
+  pub updates: updater::Updates,
+  pub updates_enabled: bool,
   settings_file: PathBuf,
 }
 
@@ -97,13 +103,21 @@ fn open_log(app: AppHandle) {
 
 /// Menu "nesev beenden" (⌘Q): asks first when the main window's page has unsaved changes.
 pub fn quit(app: &AppHandle) {
+  let shell = app.state::<Arc<Shell>>().inner().clone();
+  // the bundle is being swapped: the app restarts by itself in a moment
+  if updater::is_installing(&shell) {
+    shell.log.shell("quit ignored: an update is being installed");
+    return;
+  }
   let Some(main) = app.get_webview_window(MAIN) else {
     app.exit(0);
     return;
   };
-  let log = app.state::<Arc<Shell>>().log.clone();
   let handle = app.clone();
-  guard::confirm_discard(main, log, move || handle.exit(0));
+  guard::confirm_discard(main, shell.log.clone(), move || {
+    updater::install_pending_before_exit(&handle, &shell);
+    handle.exit(0);
+  });
 }
 
 fn show_main(app: &AppHandle) {
@@ -162,16 +176,26 @@ fn sidecar_program() -> PathBuf {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+  let context = tauri::generate_context!();
+  // the test build ("nesev Test") gets no updater at all
+  // (macOS only for now: the shell is built and tested there; the bundle swap is platform-specific)
+  let updates_enabled = cfg!(target_os = "macos") && !context.config().identifier.ends_with(".test");
   let mut builder = tauri::Builder::default();
   // first plugin: a second launch only focuses the running app. Debug test runs (NESEV_DESKTOP_TEST_DIR) skip it, so
-  // they work while someone has the app open.
-  if !(cfg!(debug_assertions) && std::env::var_os("NESEV_DESKTOP_TEST_DIR").is_some()) {
+  // they work while someone has the app open, unless NESEV_DESKTOP_SINGLE_INSTANCE=1 (updater restart test).
+  let skip_single_instance = cfg!(debug_assertions)
+    && std::env::var_os("NESEV_DESKTOP_TEST_DIR").is_some()
+    && std::env::var("NESEV_DESKTOP_SINGLE_INSTANCE").as_deref() != Ok("1");
+  if !skip_single_instance {
     builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
       if let Some(shell) = app.try_state::<Arc<Shell>>() {
         shell.log.shell("second launch: focusing the window");
       }
       show_main(app);
     }));
+  }
+  if updates_enabled {
+    builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
   }
   let app = builder
     .plugin(
@@ -200,10 +224,16 @@ pub fn run() {
         // closing the main window asks first when its page has unsaved changes, then destroys it (no new event)
         WindowEvent::CloseRequested { api, .. } => {
           api.prevent_close();
-          if let Some(main) = window.app_handle().get_webview_window(MAIN) {
-            let log = window.app_handle().state::<Arc<Shell>>().log.clone();
+          let app = window.app_handle().clone();
+          let shell = app.state::<Arc<Shell>>().inner().clone();
+          if updater::is_installing(&shell) {
+            shell.log.shell("close ignored: an update is being installed");
+            return;
+          }
+          if let Some(main) = app.get_webview_window(MAIN) {
             let target = main.clone();
-            guard::confirm_discard(main, log, move || {
+            guard::confirm_discard(main, shell.log.clone(), move || {
+              updater::install_pending_before_exit(&app, &shell);
               let _ = target.destroy();
             });
           }
@@ -213,7 +243,7 @@ pub fn run() {
         _ => {}
       }
     })
-    .setup(|app| {
+    .setup(move |app| {
       let handle = app.handle().clone();
       let log = Arc::new(Log::open(&app.path().app_log_dir()?));
       let data_dir = app.path().app_data_dir()?;
@@ -238,6 +268,8 @@ pub fn run() {
         sidecar: sidecar.clone(),
         downloads: Downloads::default(),
         zoom: Mutex::new(HashMap::new()),
+        updates: updater::Updates::default(),
+        updates_enabled,
         settings_file: data_dir.join("shell.json"),
       });
       app.manage(shell.clone());
@@ -248,15 +280,22 @@ pub fn run() {
         shell.zoom.lock().unwrap().insert(MAIN.into(), zoom);
       }
       sidecar.start();
+      if updates_enabled {
+        updater::start_auto_checks(&handle);
+      }
       #[cfg(debug_assertions)]
       testhook::start(&handle);
       Ok(())
     })
-    .build(tauri::generate_context!())
+    .build(context)
     .expect("error while building the nesev desktop app");
 
   app.run(|app, event| match event {
-    RunEvent::Exit => app.state::<Arc<Shell>>().sidecar.shutdown(),
+    RunEvent::Exit => {
+      let shell = app.state::<Arc<Shell>>();
+      updater::wait_for_install(&shell);
+      shell.sidecar.shutdown();
+    }
     #[cfg(target_os = "macos")]
     RunEvent::Reopen { .. } => show_main(app),
     _ => {}

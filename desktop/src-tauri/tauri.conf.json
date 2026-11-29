@@ -16,15 +16,35 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["app", "dmg"],
+    "targets": [
+      "app",
+      "dmg"
+    ],
+    "createUpdaterArtifacts": true,
     "category": "Finance",
     "shortDescription": "Rechnungen und Buchhaltung für österreichische Einzelunternehmen",
-    "externalBin": ["binaries/nesev"],
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.png"],
+    "externalBin": [
+      "binaries/nesev"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.png"
+    ],
     "macOS": {
       "minimumSystemVersion": "13.0",
       "signingIdentity": "-",
       "hardenedRuntime": false
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDAzMkNGMjVGRjVDQ0YzMzAKUldRdzg4ejFYL0lzQXpCaHhrK1VKK2llMkNoSWpYdUFTaW9kV0duZGtFa2N1K1hNbTY2MVVuUy8K",
+      "endpoints": [
+        "https://github.com/nesevapp/nesev/releases/latest/download/latest.json"
+      ]
     }
   }
 }

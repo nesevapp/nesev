@@ -13,6 +13,7 @@ const ZOOM_IN: &str = "zoom-in";
 const ZOOM_OUT: &str = "zoom-out";
 const ZOOM_RESET: &str = "zoom-reset";
 const SHOW_LOG: &str = "show-log";
+const CHECK_UPDATES: &str = "check-updates";
 pub const QUIT: &str = "quit";
 
 const ZOOM_STEPS: [f64; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
@@ -36,16 +37,29 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     &[
       &PredefinedMenuItem::about(app, Some(&format!("Über {name}")), Some(about))?,
       &PredefinedMenuItem::separator(app)?,
-      &PredefinedMenuItem::services(app, Some("Dienste"))?,
-      &PredefinedMenuItem::separator(app)?,
-      &PredefinedMenuItem::hide(app, Some(&format!("{name} ausblenden")))?,
-      &PredefinedMenuItem::hide_others(app, Some("Andere ausblenden"))?,
-      &PredefinedMenuItem::show_all(app, Some("Alle einblenden"))?,
-      &PredefinedMenuItem::separator(app)?,
-      // own item instead of the predefined one: quitting asks first when the page has unsaved changes
-      &MenuItem::with_id(app, QUIT, format!("{name} beenden"), true, Some("CmdOrCtrl+Q"))?,
     ],
   )?;
+  // the test build has no updater
+  if cfg!(target_os = "macos") && !app.config().identifier.ends_with(".test") {
+    app_menu.append(&MenuItem::with_id(
+      app,
+      CHECK_UPDATES,
+      "Nach Updates suchen …",
+      true,
+      None::<&str>,
+    )?)?;
+    app_menu.append(&PredefinedMenuItem::separator(app)?)?;
+  }
+  app_menu.append_items(&[
+    &PredefinedMenuItem::services(app, Some("Dienste"))?,
+    &PredefinedMenuItem::separator(app)?,
+    &PredefinedMenuItem::hide(app, Some(&format!("{name} ausblenden")))?,
+    &PredefinedMenuItem::hide_others(app, Some("Andere ausblenden"))?,
+    &PredefinedMenuItem::show_all(app, Some("Alle einblenden"))?,
+    &PredefinedMenuItem::separator(app)?,
+    // own item instead of the predefined one: quitting asks first when the page has unsaved changes
+    &MenuItem::with_id(app, QUIT, format!("{name} beenden"), true, Some("CmdOrCtrl+Q"))?,
+  ])?;
   let file_menu = Submenu::with_items(
     app,
     "Ablage",
@@ -128,6 +142,9 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 pub fn handle(app: &AppHandle, shell: &Shell, id: &str) {
   if id == QUIT {
     return crate::quit(app);
+  }
+  if id == CHECK_UPDATES {
+    return crate::updater::check_from_menu(app);
   }
   let Some(window) = focused_window(app) else { return };
   match id {

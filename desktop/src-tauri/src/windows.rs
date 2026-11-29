@@ -93,7 +93,13 @@ fn with_handlers<'a>(
   let (nav_app, nav_shell) = (app.clone(), shell.clone());
   let (new_app, new_shell) = (app.clone(), shell.clone());
   let dl_shell = shell.clone();
+  // tells the web UI it runs inside the app (no IPC, just a flag): it then offers "Jetzt aktualisieren"
+  let marker = format!(
+    "Object.defineProperty(window, \"__NESEV_DESKTOP__\", {{ value: Object.freeze({{ update: {} }}) }});",
+    shell.updates_enabled
+  );
   builder
+    .initialization_script(marker)
     .disable_drag_drop_handler()
     .on_navigation(move |url| allow_navigation(&nav_app, &nav_shell, url))
     .on_new_window(move |url, features| new_window(&new_app, &new_shell, url, features))
@@ -157,6 +163,21 @@ fn open_external(app: &AppHandle, shell: &Shell, url: &Url) {
 }
 
 fn handle_action(app: &AppHandle, shell: &Shell, url: &Url) {
+  // nesev-desktop://update: the web UI's "Jetzt aktualisieren"
+  if url.host_str() == Some("update") {
+    if shell.updates_enabled {
+      shell.log.shell("update requested by the page");
+      crate::updater::install_from_web(app);
+    }
+    return;
+  }
+  // nesev-desktop://restart-update: "Jetzt neu starten" for an update that was postponed
+  if url.host_str() == Some("restart-update") {
+    if shell.updates_enabled {
+      crate::updater::restart_with_pending(app);
+    }
+    return;
+  }
   // nesev-desktop://reveal/<id>
   if url.host_str() == Some("reveal") {
     let id = url.path().trim_start_matches('/').parse::<u64>().ok();

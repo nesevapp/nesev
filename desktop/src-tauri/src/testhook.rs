@@ -8,6 +8,7 @@
 //! - `menu.<n>.<id>`: runs a menu item (open-in-browser, reload, zoom-in, zoom-out, zoom-reset, show-log) in the
 //!   window labelled by the file's content (default: main).
 //! - `dialog.<n>`: content is a button title; clicks it in the main window's sheet (unsaved-changes question).
+//!   `!dismiss` ends the sheet without a button (NSModalResponseStop), like a window closed under it.
 //!   `state.json` lists the sheet's buttons as `sheet`.
 //! - `resize.<n>`: content `<width> <height>`; resizes the main window (logical px).
 //! - `quit.<n>`: app.exit(0); `terminate.<n>`: NSApp terminate (like Cmd+Q); `close.<n>`: closes the window
@@ -112,6 +113,11 @@ pub fn start(app: &AppHandle) {
               let log = shell.log.clone();
               let w2 = w.clone();
               let _ = w.run_on_main_thread(move || {
+                if title == "!dismiss" {
+                  end_sheet(&w2);
+                  log.shell("testhook: sheet ended without a button");
+                  return;
+                }
                 let clicked = sheet_buttons(&w2, Some(&title));
                 log.shell(&format!(
                   "testhook: dialog button {title:?} clicked: {}",
@@ -337,5 +343,21 @@ fn sheet_buttons(window: &tauri::WebviewWindow, click: Option<&str>) -> Vec<Stri
       titles.push(title);
     }
     titles
+  }
+}
+
+/// Main thread only: ends the window's attached sheet without a button.
+#[cfg(target_os = "macos")]
+fn end_sheet(window: &tauri::WebviewWindow) {
+  use objc2::msg_send;
+  use objc2::runtime::AnyObject;
+  let Ok(ns_window) = window.ns_window() else { return };
+  unsafe {
+    let ns_window = &*(ns_window as *mut AnyObject);
+    let sheet: *mut AnyObject = msg_send![ns_window, attachedSheet];
+    if !sheet.is_null() {
+      // NSModalResponseStop = -1000
+      let _: () = msg_send![ns_window, endSheet: &*sheet, returnCode: -1000isize];
+    }
   }
 }
