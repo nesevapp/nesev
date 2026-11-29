@@ -4,7 +4,6 @@ import { formatArticleNumber, parseArticleNumber } from "../../shared/schemas/ar
 import { formatClientNumber, parseClientNumber } from "../../shared/schemas/client";
 import { formatDate, todayIso } from "../../shared/dates";
 import {
-  DOCUMENT_NUMBER_PREFIX,
   DOCUMENT_STATUS_LABELS,
   DOCUMENT_TYPE_LABELS,
   type DocumentType,
@@ -13,6 +12,7 @@ import {
   OVERDUE_LABEL,
 } from "../../shared/documents";
 import { formatCents, parseMoneyToCents } from "../../shared/money";
+import { formatNumber, type NumberFormats, parseNumber, patternLead, patternsOf, tokenizePattern } from "../../shared/numbering";
 import type { DbOrTx } from "../db/client";
 import {
   articles,
@@ -25,13 +25,17 @@ import {
   recurringInvoices,
   reminders,
 } from "../db/schema";
+import { getNumberFormats } from "../lib/numbering";
 
 // Global search (Cmd+K palette): one query over every entity, grouped by type.
 // - Text matches are substring LIKEs (wildcards escaped) over a folded form of column and term:
 //   lower-case, German umlauts/ß and a few accents stripped. A second variant also folds "ae/oe/ue",
 //   so "Mueller", "Müller" and "muller" find each other.
-// - Numbers accept loose spellings: "RE-2026-0012", "RE-2026-12", "2026-0012", "re12", "12" (any year).
-//   A letter prefix limits the number match to its type (RE, AN, GS, MA, ER, K, A, AV).
+// - Numbers accept loose spellings: "RE-2026-0012", "RE-2026-12", "2026-0012", "re12", "12" (any year), and the
+//   configured formats (Nummernkreise, src/shared/numbering.ts): with "RE-{N}/{JJJJ}" also "RE-16/2026", "16/2026",
+//   "RE 16 2026", "RE-16". Both the configured and the default format are searched (older numbers keep theirs).
+//   A letter prefix limits the number match to its type (RE, AN, GS, MA, ER or the configured one, K, A, AV).
+//   Any number typed exactly (also imported ones of another shape, "2026-015") is an exact hit.
 // - Inputs that parse as money ("1.234,56", "1234.56", "500 €") also match gross/net amounts.
 // - Rank per group: exact number (0) → number of any year (1) → amount (2) → text (3), then newest first.
 // - Multi-word queries without a hit as a whole are read word by word (see "multi-word queries" below).
@@ -146,7 +150,11 @@ export interface ParsedQuery {
 
 export function parseQuery(q: string): ParsedQuery {
   const term = q.trim().replace(/\s+/g, " ");
-  const num = /^(?:([a-z]{1,2})[\s.-]*)?(?:(\d{4})[\s./-]+)?(\d{1,6})$/i.exec(term);
+  // "RE-2026-0012", "2026 12", "re12" (year first or none) …
+  const yearFirst = /^(?:([a-z]{1,4})[\s.#_-]*)?(?:(\d{4})[\s./_#-]+)?(\d{1,6})$/i.exec(term);
+  // … or "RE-16/2026", "16/2026", "RE 16 2026" (year last)
+  const yearLast = yearFirst ? null : /^(?:([a-z]{1,4})[\s.#_-]*)?(\d{1,6})[\s./_#-]+((?:19|20)\d{2})$/i.exec(term);
+  const num = yearFirst ?? (yearLast ? [yearLast[0], yearLast[1], yearLast[3], yearLast[2]] : null);
   const looksLikeAmount = /^-?(?:€\s*)?[\d.,\s]*\d(?:[.,]\d{1,2})?\s*(?:€|eur)?$/i.test(term) && /\d/.test(term);
   const amount = looksLikeAmount ? parseMoneyToCents(term.replace(/eur$/i, "")) : null;
   return {
@@ -158,20 +166,41 @@ export function parseQuery(q: string): ParsedQuery {
   };
 }
 
-const pad4 = (n: number) => String(n).padStart(4, "0");
+const escapeLike = (s: string) => s.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 
-/** Exact / any-year conditions for "XX-YYYY-NNNN" numbers, or null when the query isn't one for this type. */
-function yearNumberMatch(p: ParsedQuery, type: NumberedType, column: unknown): { exact: SQL; seq: SQL } | null {
-  const prefix = DOCUMENT_NUMBER_PREFIX[type];
-  if (p.seq === null || (p.prefix !== null && p.prefix !== prefix)) return null;
-  const suffix = `-${pad4(p.seq)}`;
-  if (p.year !== null) {
-    const exact = sql`${column} = ${`${prefix}-${p.year}${suffix}`}`;
-    return { exact, seq: exact };
+/** LIKE pattern for sequence `seq` of any year: "RE-{N}/{JJJJ}", 16 → "RE-16/____". */
+function anyYearLike(pattern: string, seq: number): string {
+  const tokens = tokenizePattern(pattern);
+  if ("error" in tokens) return "";
+  return tokens
+    .map((t) => (t.kind === "literal" ? escapeLike(t.text) : t.kind === "year4" ? "____" : t.kind === "year2" ? "__" : String(seq).padStart(t.width, "0")))
+    .join("");
+}
+
+/**
+ * Exact / any-year conditions for the numbers of a type (configured and default pattern): the term in one of the
+ * patterns ("ER-8/26"), prefix + year + sequence in either order, prefix + sequence of any year ("RE-12"), or the
+ * term itself (any shape, e.g. imported "2026-015").
+ */
+function yearNumberMatch(p: ParsedQuery, formats: NumberFormats, type: NumberedType, column: unknown): { exact: SQL; seq: SQL } {
+  const patterns = patternsOf(formats, type);
+  const exactNumbers = new Set<string>();
+  for (const pattern of patterns) {
+    const direct = parseNumber(pattern, p.term);
+    if (direct) for (const pt of patterns) exactNumbers.add(formatNumber(pt, direct.year, direct.seq));
   }
-  const seq = sql`${column} LIKE ${`${prefix}-____${suffix}`}`;
-  // "RE-12" names one type explicitly; a bare "12" is only a candidate across years and types
-  return { exact: p.prefix !== null ? seq : sql`0`, seq };
+  let anyYear: SQL | undefined;
+  if (p.seq !== null && (p.prefix === null || patterns.some((pt) => patternLead(pt) === p.prefix))) {
+    if (p.year !== null) for (const pt of patterns) exactNumbers.add(formatNumber(pt, p.year, p.seq));
+    else anyYear = or(...patterns.map((pt) => sql`${column} LIKE ${anyYearLike(pt, p.seq!)} ESCAPE '\\'`));
+  }
+  const exact = or(
+    sql`${column} = ${p.term} collate nocase`,
+    exactNumbers.size ? sql`${column} in (${sql.join([...exactNumbers].map((n) => sql`${n}`), sql`, `)})` : undefined,
+    // "RE-12" names one type explicitly; a bare "12" is only a candidate across years and types
+    p.prefix !== null ? anyYear : undefined,
+  )!;
+  return { exact, seq: anyYear ? or(exact, anyYear)! : exact };
 }
 
 /** Integer numbers shown as "K-0001" / "A-0001" / "AV-0001". */
@@ -249,18 +278,20 @@ interface TermQuery {
   mode: "phrase" | "all" | "any" | "list";
   parts: ParsedQuery[];
   statuses: SearchStatus[];
+  /** configured number patterns (Nummernkreise) */
+  formats: NumberFormats;
 }
 
 interface Match {
   where: SQL;
   rank: SQL<number>;
 }
-type Cond = (p: ParsedQuery) => Match;
+type Cond = (p: ParsedQuery, formats: NumberFormats) => Match;
 
 /** where + rank of a query: per-part conditions combined by mode. `any` ranks 3 + the number of words missed. */
 function combine(q: TermQuery, cond: Cond): Match {
   if (q.mode === "list") return { where: sql`1`, rank: sql<number>`3` };
-  const ms = q.parts.map(cond);
+  const ms = q.parts.map((p) => cond(p, q.formats));
   if (q.mode === "phrase" || ms.length === 1) return ms[0]!;
   if (q.mode === "all") return { where: and(...ms.map((m) => m.where))!, rank: sql<number>`min(${sql.join(ms.map((m) => m.rank), sql`, `)})` };
   const hits = sql.join(ms.map((m) => sql`(case when ${m.where} then 1 else 0 end)`), sql` + `);
@@ -282,12 +313,12 @@ const docSnapshotName = sql`json_extract(${documents.clientSnapshot}, '$.name')`
 
 const docCond =
   (type: DocumentType): Cond =>
-  (p) => {
-    const nums = yearNumberMatch(p, type, documents.number);
+  (p, formats) => {
+    const nums = yearNumberMatch(p, formats, type, documents.number);
     const amount = amountMatch(p, documents.grossCents, documents.netCents);
     return {
-      where: or(rawContains(p.term, documents.number), textMatch(p.term, [documents.title, clients.name, docSnapshotName]), nums?.seq, amount ?? undefined)!,
-      rank: rankSql(nums?.exact ?? null, nums?.seq ?? null, amount),
+      where: or(rawContains(p.term, documents.number), textMatch(p.term, [documents.title, clients.name, docSnapshotName]), nums.seq, amount ?? undefined)!,
+      rank: rankSql(nums.exact, nums.seq, amount),
     };
   };
 
@@ -385,18 +416,18 @@ function searchClients(db: DbOrTx, q: TermQuery, limit: number): SearchResult[] 
   }));
 }
 
-const expenseCond: Cond = (p) => {
-  const nums = yearNumberMatch(p, "expense", expenses.number);
+const expenseCond: Cond = (p, formats) => {
+  const nums = yearNumberMatch(p, formats, "expense", expenses.number);
   const amount = amountMatch(p, expenses.grossCents, expenses.netCents);
   return {
     where: or(
       rawContains(p.term, expenses.number),
       rawContains(p.term, expenses.supplierInvoiceNumber),
       textMatch(p.term, [expenses.supplierName, expenses.description]),
-      nums?.seq,
+      nums.seq,
       amount ?? undefined,
     )!,
-    rank: rankSql(nums?.exact ?? null, nums?.seq ?? null, amount),
+    rank: rankSql(nums.exact, nums.seq, amount),
   };
 };
 
@@ -441,11 +472,11 @@ function searchExpenses(db: DbOrTx, q: TermQuery, limit: number): SearchResult[]
 
 const reminderSnapshotName = sql`json_extract(${reminders.clientSnapshot}, '$.name')`;
 
-const reminderCond: Cond = (p) => {
-  const nums = yearNumberMatch(p, "reminder", reminders.number);
+const reminderCond: Cond = (p, formats) => {
+  const nums = yearNumberMatch(p, formats, "reminder", reminders.number);
   return {
-    where: or(rawContains(p.term, reminders.number), rawContains(p.term, documents.number), textMatch(p.term, [clients.name, reminderSnapshotName]), nums?.seq)!,
-    rank: rankSql(nums?.exact ?? null, nums?.seq ?? null, null),
+    where: or(rawContains(p.term, reminders.number), rawContains(p.term, documents.number), textMatch(p.term, [clients.name, reminderSnapshotName]), nums.seq)!,
+    rank: rankSql(nums.exact, nums.seq, null),
   };
 };
 
@@ -649,31 +680,40 @@ function runGroups(db: DbOrTx, q: TermQuery, types: SearchResultType[], limit: n
 }
 
 /** Text words under a filter: phrase, then every word, then any word; no words = everything the filter allows. */
-function wordSearch(db: DbOrTx, words: string[], types: SearchResultType[], statuses: SearchStatus[], limit: number, skipPhrase = false): SearchGroup[] {
-  if (!words.length) return types.length || statuses.length ? runGroups(db, { mode: "list", parts: [], statuses }, types, limit) : [];
-  const phrase = skipPhrase ? [] : runGroups(db, { mode: "phrase", parts: [parseQuery(words.join(" "))], statuses }, types, limit);
+function wordSearch(
+  db: DbOrTx,
+  formats: NumberFormats,
+  words: string[],
+  types: SearchResultType[],
+  statuses: SearchStatus[],
+  limit: number,
+  skipPhrase = false,
+): SearchGroup[] {
+  if (!words.length) return types.length || statuses.length ? runGroups(db, { mode: "list", parts: [], statuses, formats }, types, limit) : [];
+  const phrase = skipPhrase ? [] : runGroups(db, { mode: "phrase", parts: [parseQuery(words.join(" "))], statuses, formats }, types, limit);
   if (phrase.length || words.length === 1) return phrase;
   const parts = words.map(parseQuery);
-  const all = runGroups(db, { mode: "all", parts, statuses }, types, limit);
-  return all.length ? all : runGroups(db, { mode: "any", parts, statuses }, types, limit);
+  const all = runGroups(db, { mode: "all", parts, statuses, formats }, types, limit);
+  return all.length ? all : runGroups(db, { mode: "any", parts, statuses, formats }, types, limit);
 }
 
 export function search(db: DbOrTx, q: string, limit = 6): SearchResponse {
   const p = parseQuery(q);
   if (!p.term) return { q, groups: [] };
-  const groups = runGroups(db, { mode: "phrase", parts: [p], statuses: [] }, [], limit);
+  const formats = getNumberFormats(db);
+  const groups = runGroups(db, { mode: "phrase", parts: [p], statuses: [], formats }, [], limit);
   // single words, numbers and amounts ("re 2026 12", "€ 1.200") stay whole
   if (groups.length || !p.term.includes(" ") || p.seq !== null || p.amountCents !== null) return { q, groups };
 
   const { words, types, statuses } = parseWords(p.term);
   if (types.length || statuses.length) {
-    const filtered = wordSearch(db, words, types, statuses, limit);
+    const filtered = wordSearch(db, formats, words, types, statuses, limit);
     if (filtered.length) return { q, groups: filtered };
     // the filter left nothing: the same words unfiltered
-    const unfiltered = wordSearch(db, words, [], [], limit);
+    const unfiltered = wordSearch(db, formats, words, [], [], limit);
     if (unfiltered.length) return { q, groups: unfiltered };
   }
   // the type words may be part of a name after all
   const all = p.term.split(" ").filter((w) => !STOP_WORDS.has(foldText(w, true)));
-  return { q, groups: wordSearch(db, all, [], [], limit, all.join(" ") === p.term) };
+  return { q, groups: wordSearch(db, formats, all, [], [], limit, all.join(" ") === p.term) };
 }

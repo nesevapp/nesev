@@ -10,7 +10,9 @@ import {
   type NewClient,
   recurringExpenses,
   reminders,
+  settings,
 } from "../db/schema";
+import { getSettings } from "./settings";
 import { foldText, parseQuery, parseWords, search, type SearchResultType } from "./search";
 
 let clientNo = 0;
@@ -333,5 +335,47 @@ describe("search", () => {
     for (let i = 0; i < 10; i++) addDoc(db, alpen.id, { number: `RE-2024-${String(i + 1).padStart(4, "0")}` });
     expect(ids(search(db, "alpen", 3), "invoice")).toHaveLength(3);
     expect(ids(search(db, "alpen"), "invoice")).toHaveLength(6);
+  });
+});
+
+describe("configured number formats (Nummernkreise)", () => {
+  function seedFormats() {
+    const s = seed();
+    getSettings(s.db);
+    s.db.update(settings).set({ numberFormats: { invoice: "RE-{N}/{JJJJ}", expense: "ER-{N}/{JJ}" } }).run();
+    const inv16 = addDoc(s.db, s.alpen.id, { number: "RE-16/2026", grossCents: 50000 });
+    const imported = addDoc(s.db, s.alpen.id, { number: "2026-015", source: "import" });
+    const exp8 = s.db.insert(expenses).values({ number: "ER-8/26", supplierName: "Hofer", issueDate: "2026-05-01" }).returning().get();
+    return { ...s, inv16, imported, exp8 };
+  }
+
+  test("parseQuery reads year-last spellings", () => {
+    expect(parseQuery("RE-16/2026")).toMatchObject({ prefix: "RE", year: 2026, seq: 16 });
+    expect(parseQuery("16/2026")).toMatchObject({ prefix: null, year: 2026, seq: 16 });
+    expect(parseQuery("RE 16 2026")).toMatchObject({ prefix: "RE", year: 2026, seq: 16 });
+    expect(parseQuery("2026/16")).toMatchObject({ prefix: null, year: 2026, seq: 16 });
+  });
+
+  test("RE-16/2026, 16/2026, RE 16 2026, re-16 and RE16 find the invoice first", () => {
+    const { db, inv16 } = seedFormats();
+    for (const q of ["RE-16/2026", "re-16/2026", "16/2026", "RE 16 2026", "RE-16", "RE16"]) {
+      const res = search(db, q);
+      expect({ q, first: res.groups[0]?.results[0] }).toMatchObject({ q, first: { type: "invoice", id: inv16.id, rank: 0 } });
+    }
+    // a bare 16: candidate of any year (rank 1)
+    expect(search(db, "16").groups.find((g) => g.type === "invoice")!.results[0]).toMatchObject({ id: inv16.id, rank: 1 });
+  });
+
+  test("default-format numbers keep working next to the configured format", () => {
+    const { db, inv12, inv12old } = seedFormats();
+    expect(search(db, "RE-2026-0012").groups[0]!.results[0]).toMatchObject({ id: inv12.id, rank: 0 });
+    expect(ids(search(db, "RE12"), "invoice")).toEqual([inv12.id, inv12old.id]);
+    expect(ids(search(db, "12/2026"), "invoice")[0]).toBe(inv12.id);
+  });
+
+  test("2-digit years and imported numbers of any shape", () => {
+    const { db, exp8, imported } = seedFormats();
+    expect(search(db, "ER-8/26").groups[0]!.results[0]).toMatchObject({ type: "expense", id: exp8.id, rank: 0 });
+    expect(search(db, "2026-015").groups[0]!.results[0]).toMatchObject({ type: "invoice", id: imported.id, rank: 0 });
   });
 });
