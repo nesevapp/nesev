@@ -32,13 +32,25 @@ import { cn } from "@/lib/utils";
 import { FORM_TABS, HASH_TABS, SETTINGS_TAB_LABELS, type SettingsTab, tabsOfFields } from "./settings-tabs";
 import { SettingsAreaPage, SettingsTabs } from "./settings-area";
 import { UnitSettingsSection } from "./unit-settings";
+import { NumberingSettingsSection } from "./numbering-settings";
 import { AppearanceSettingsSection } from "./appearance-settings";
 import { TaxStatusSettings } from "./tax-status-settings";
 
 function toFormValues(s: Settings): SettingsFormValues {
   // receiptInboxPath is saved by its own block (ReceiptInboxSettings), not by this form
   // smallBusiness / vatBasis: dated, edited in the Steuerstatus list (TaxStatusSettings), not by this form
-  const { id: _id, logoPath: _logo, createdAt: _c, updatedAt: _u, receiptInboxPath: _inbox, smallBusiness: _sb, vatBasis: _vb, ...values } = s;
+  // numberFormats: saved by the Nummernkreise section (NumberingSettingsSection)
+  const {
+    id: _id,
+    logoPath: _logo,
+    createdAt: _c,
+    updatedAt: _u,
+    receiptInboxPath: _inbox,
+    smallBusiness: _sb,
+    vatBasis: _vb,
+    numberFormats: _nf,
+    ...values
+  } = s;
   return values;
 }
 
@@ -257,6 +269,7 @@ export function SettingsPage() {
 
               {saveBar}
             </form>
+            <NumberingSettingsSection />
             <UnitSettingsSection />
           </TabsContent>
         </Form>

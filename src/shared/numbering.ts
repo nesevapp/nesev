@@ -64,7 +64,8 @@ export function tokenizePattern(pattern: string): PatternToken[] | { error: stri
     }
     if (ch === "}") return { error: "Geschweifte Klammer ohne Anfang" };
     if (!LITERAL_RE.test(ch)) {
-      return { error: `Zeichen „${ch === " " ? "Leerzeichen" : ch}“ ist nicht erlaubt: nur Buchstaben (ohne Umlaute), Ziffern und - / . _ #` };
+      const what = ch === " " ? "Leerzeichen sind" : `Das Zeichen „${ch}“ ist`;
+      return { error: `${what} nicht erlaubt: nur Buchstaben (ohne Umlaute), Ziffern und - / . _ #` };
     }
     const last = tokens.at(-1);
     if (last?.kind === "literal") last.text += ch;

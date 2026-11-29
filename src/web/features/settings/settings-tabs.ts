@@ -32,6 +32,7 @@ export const settingsSearch = z.object({ tab: z.enum(SETTINGS_TABS).optional().c
 /** Old section anchors (`/settings#assistent`) → the tab that now holds the section. */
 export const HASH_TABS: Record<string, SettingsTab> = {
   einheiten: "belege",
+  nummernkreise: "belege",
   steuerstatus: "belege",
   mahnwesen: "mahnwesen",
   prognose: "finanzen",
