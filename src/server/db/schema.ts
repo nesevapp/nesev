@@ -774,3 +774,4 @@ export type ChatMessage = typeof chatMessages.$inferSelect;
 export type NewFixedAsset = typeof fixedAssets.$inferInsert;
 export type NewPdfTemplate = typeof pdfTemplates.$inferInsert;
 export type TaxStatusPeriodRow = typeof taxStatusPeriods.$inferSelect;
+export type DocumentImport = typeof documentImports.$inferSelect;
