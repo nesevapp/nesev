@@ -7,6 +7,14 @@ they are called out here, and database migrations always run automatically on st
 
 ## [Unreleased]
 
+### Added
+
+- **Desktop app as a download:** each release has a DMG for Apple Silicon and Intel Macs. Not notarized: allow it
+  once under Systemeinstellungen → Datenschutz & Sicherheit → „Dennoch öffnen“.
+- **Updates inside the desktop app:** when a new version is out, the app offers it („Jetzt aktualisieren“ in the
+  dialog, the update hint or Einstellungen → Updates, or nesev → Nach Updates suchen …), checks its signature,
+  installs it and restarts. Apps from 0.1.4 have to be replaced by hand once.
+
 ## [0.1.4] – 2026-11-29
 
 ### Added
