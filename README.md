@@ -99,6 +99,7 @@ All screenshots show demo data.
 | Assistant (llama.cpp), voice input (whisper.cpp) | ✓ | ✓ | untested |
 | Background service | launchd (`nesev service install`) | systemd user unit (`nesev service install`) | – |
 | Release binary + one-line installer | ✓ (Apple silicon, Intel) | ✓ (x64, arm64) | – |
+| Desktop app (Tauri, [experimental](desktop/README.md)) | build from source (Apple silicon) | – | – |
 
 The core app is plain TypeScript and SQLite and is tested on macOS and Linux in CI. The macOS release binary ships
 the Apple Vision helper precompiled; from source, OCR and receipt cropping need the Xcode command line tools

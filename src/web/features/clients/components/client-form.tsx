@@ -2,7 +2,6 @@ import { type ReactNode, useRef } from "react";
 import { type Control, useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
-import { useBlocker } from "@tanstack/react-router";
 import { Building2, User } from "lucide-react";
 import { COUNTRY_OPTIONS } from "@shared/countries";
 import {
@@ -14,6 +13,7 @@ import {
 } from "@shared/schemas/client";
 import { defaultTaxMode, isEuCountry, TAX_MODE_LABELS, TAX_MODES, type TaxMode } from "@shared/tax";
 import { FormSection, NumberField, TextField, TextareaField } from "@/components/form-fields";
+import { UnsavedChangesGuard } from "@/components/unsaved-changes-guard";
 import { Button } from "@/components/ui/button";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
@@ -72,13 +72,9 @@ export function ClientForm({
   });
   const { control, formState } = form;
 
-  // Leaving with unsaved changes asks first (same guard as the document and expense editors).
+  // Leaving with unsaved changes asks first (<UnsavedChangesGuard> below, same as the document and expense editors;
+  // no window.confirm: the desktop app's WKWebView answers it with false without showing anything).
   const leaving = useRef(false);
-  useBlocker({
-    shouldBlockFn: () =>
-      !leaving.current && formState.isDirty && !window.confirm("Ungespeicherte Änderungen verwerfen?"),
-    enableBeforeUnload: () => !leaving.current && formState.isDirty,
-  });
   const submit = form.handleSubmit(async (values) => {
     leaving.current = true;
     try {
@@ -94,6 +90,9 @@ export function ClientForm({
 
   return (
     <Form {...form}>
+      {/* also off while the save is in flight (isSubmitting re-renders; the ref alone doesn't), so neither the browser's
+          beforeunload nor the desktop shell's reload/close question asks for changes that are being saved */}
+      <UnsavedChangesGuard when={formState.isDirty && !formState.isSubmitting && !leaving.current} shouldBlock={() => !leaving.current} />
       <form onSubmit={submit} className="max-w-4xl">
         <FormSection title="Stammdaten">
           <div className="grid gap-4 sm:grid-cols-[1fr_160px]">

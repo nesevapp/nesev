@@ -15,7 +15,8 @@ Contents: [Server, data dir and first start](#server-data-dir-and-first-start) �
 [Recurring invoices, Fixkosten & forecast](#recurring-invoices-fixkosten--forecast) · [Expenses](#expenses-ausgaben) ·
 [Receipt OCR](#receipt-ocr) · [Taxes](#taxes) · [Fixed assets / AfA](#fixed-assets--afa) · [Bank](#bank) ·
 [Frontend SDK](#frontend-sdk) · [Search & shortcuts](#search--shortcuts) · [Guided tour](#guided-tour) ·
-[Data, export & backups](#data-export--backups) · [Security](#security) · [Background service](#background-service-macos)
+[Data, export & backups](#data-export--backups) · [Security](#security) · [Background service](#background-service-macos) ·
+[Desktop app](#desktop-app-macos)
 
 ---
 
@@ -24,8 +25,11 @@ Contents: [Server, data dir and first start](#server-data-dir-and-first-start) �
 - **One port.** `PORT` (default **3998**, `DEFAULT_PORT` in `src/server/lib/app-files.ts`) is used everywhere: the
   production server serves the API and the built SPA on it, the Vite dev server (5173 or the next free port) proxies
   `/api` to it, the service installer and the MCP server's `NESEV_API_URL` / `NESEV_WEB_URL` defaults follow it.
-  The server listens on `127.0.0.1` unless `NESEV_HOST` says otherwise.
-- **Entry split.** `src/server/index.ts` only resolves the data dir and starts listening. With a data dir it
+  The server listens on `127.0.0.1` unless `NESEV_HOST` says otherwise. The desktop app's server uses **3997**
+  (see [Desktop app](#desktop-app-macos)).
+- **Entry split.** `src/server/index.ts` only resolves the data dir and starts listening: it exports
+  `startServer(port | ports[])` (first free port of the list; 0 = any) and calls it itself when it is the main module
+  (`bun run dev`, `bun start`); the CLI (`nesev start` / `desktop`) calls the same function. With a data dir it
   dynamically imports `src/server/main.ts`, which opens the DB (migrations run here), adds the SPA fallback in
   production and starts the background work: daily backups, the recurring-invoice scheduler, PDF re-freeze, the
   Belege-Eingang scanner, receipt-queue recovery and llama-server orphan reaping. `src/server/app.ts` (the Hono app,
@@ -49,13 +53,29 @@ Contents: [Server, data dir and first start](#server-data-dir-and-first-start) �
   writes the config file and loads `main.ts` in-process, no restart. `POST /api/setup/restore` does the same from a
   backup (`restoreIntoEmptyDir`). A configured folder without `nesev.db` (moved, drive not connected) counts as not
   set up: the setup names it (`missingDataDir`) instead of the app silently creating empty books.
+- **One server per data dir** (`lib/instance.ts`), for every mode (dev, `bun start`, `nesev start`, service,
+  desktop): right after the data dir is resolved, before a staged restore is applied or the DB opened, the server
+  claims `<data dir>/server.json` (`{pid,url,port,version,shell,ui,startedAt}`, created with O_EXCL; the URL is
+  filled in once it listens; `ui` is false for `bun run dev`, which serves only the API) and removes it on exit, SIGINT/SIGTERM/SIGHUP or the export route's restart. An entry is live
+  if its pid is alive **and** its URL answers `/api/setup/status` as nesev for the same folder. Stale (overwritten)
+  means only: dead pid, connection refused, another program on the port, or a nesev for another folder; a live pid
+  whose probe times out (busy event loop) is retried and then counts as live, never as stale; the own pid is never a conflict (`bun --hot` re-runs the module). A
+  second server stops with „nesev läuft bereits mit diesem Datenordner auf <url>“; `nesev open` opens that URL
+  instead, `nesev desktop` attaches to it (not to a dev server without UI: error instead), and the setup refuses such a
+  folder (409; the setup claims the folder before it writes the config, the DB marker or a restored backup, rolls
+  back if loading fails, and answers concurrent requests with 409). The background service (`NESEV_SERVICE=1`)
+  doesn't exit on a conflict (launchd/systemd would restart it every 10 s) but waits, checking every 10 s, and starts
+  once the owner is gone. A starting server (no URL yet) is waited for up to 30 s. Servers of nesev ≤ 0.1.3 write no `server.json` and aren't detected. The stdio MCP
+  server isn't part of the lock (it shares the DB through WAL as before), but it uses the running server's URL from
+  `server.json` for links and `NESEV_API_URL` when neither those variables nor `PORT` are set.
 - **Shipped files vs. data.** `lib/app-files.ts` locates what ships with nesev (migrations, fonts, `dist/web`);
   `lib/paths.ts` the user's data (`DATA_DIR`, `ASSETS_DIR`, `PDFS_DIR`, `RECEIPTS_DIR`, `DB_PATH`; `NESEV_DB`
   overrides the database file). Without a resolved dir, `DATA_DIR` is only a placeholder: `db/index.ts` refuses to
   open a database (nothing is ever written there), and the MCP server refuses to start before the setup.
 - **Release binary.** `scripts/build-binary.ts` compiles `src/cli/main.ts` with the shipped files embedded; at start
-  they are extracted once per build to the cache dir and `NESEV_APP_ROOT` points `APP_ROOT` there. Details:
-  [releasing.md](releasing.md).
+  they are extracted once per build to the cache dir and `NESEV_APP_ROOT` points `APP_ROOT` there. It is built with
+  `--no-compile-autoload-dotenv --no-compile-autoload-bunfig`, so a `.env` or `bunfig.toml` (whose `preload` would
+  run code) in the folder it's started from is ignored. Details: [releasing.md](releasing.md).
 
 ## Core rules
 - **Units:** money in integer cents, quantity in milli-units (1000 = 1), rates in basis points (2000 = 20 %). Dates
@@ -606,7 +626,9 @@ at startup, so tests and scripts never hit the network), the server reads `relea
 once a day (an hour after an error), compares its tag with `VERSION` (`src/cli/version.ts`) and flags it as a security
 release when the notes mention "security"/`GHSA-`. On by default; `updateCheck` in the per-user config file (setup
 checkbox, switch under Export & Backup), `NESEV_UPDATE_CHECK=0` turns it off and locks the switch. The sidebar shows a
-dismissible card (per version; security updates come back) with `nesev update` or the git commands for a checkout.
+dismissible card (per version; security updates come back) with `nesev update` or the git commands for a checkout;
+in the desktop app (`install: "desktop"`, from `NESEV_SHELL=desktop`) a link to download the new app from the
+release page. `nesev update`, `uninstall` and `service install` refuse to run from inside an `.app` bundle.
 
 ## Security
 Details and the threat model are in [SECURITY.md](../SECURITY.md). In code:
@@ -627,3 +649,36 @@ KeepAlive) and loads it with `launchctl bootstrap`. Logs: `~/Library/Logs/nesev/
 `service:status` shows state/PID and pings the port, `service:uninstall` boots it out and removes the plist.
 `--dry-run` writes the plist to a temp dir and runs `plutil -lint` only. Stop a dev server on the same port first;
 after code updates rerun `service:install` (rebuilds and restarts).
+
+## Desktop app (macOS)
+A thin [Tauri v2](https://v2.tauri.app) shell in `desktop/` (details, build and test hooks:
+[desktop/README.md](../desktop/README.md)). It bundles the release binary as a sidecar, runs `nesev desktop` and
+shows the web UI in WKWebView. macOS arm64 only so far, ad-hoc signed (no Apple Developer ID, not notarized), no
+auto-updater; `bun run desktop:build` writes the `.app` and `.dmg` to `desktop/src-tauri/target/release/bundle/`.
+- **`nesev desktop [--port N]`** (`src/cli/main.ts`, not in the help) sets `NESEV_SHELL=desktop` and starts like
+  `nesev start` on 127.0.0.1:**3997**, so the webview's localStorage (theme, filters; kept per origin incl. port)
+  survives restarts. If 3997 is taken it takes a free port and remembers it as `desktopPort` in the per-user config
+  file (written only then), tried first next time, then 3997 again (back on 3997 the remembered port is dropped);
+  `--port 0` = any free port, nothing remembered. `NESEV_DESKTOP_PORT` makes the shell pass `--port`.
+- **Protocol on stdout:** exactly one line, `NESEV_READY {"url","pid","attached","setup"}` once it serves (setup =
+  first-start setup), `NESEV_READY {…,"attached":true}` + exit 0 when another live nesev owns the data dir (the app
+  loads that URL and never stops that server; it watches it and starts its own sidecar once it is gone), or `NESEV_ERROR {"message"}` + exit 1 (German message). Other output
+  is free-form; the shell logs it to `~/Library/Logs/app.nesev.desktop/nesev.log`.
+- **Lifetime:** the shell keeps the sidecar's stdin open; EOF (app quit or killed) shuts the server down like
+  SIGTERM (llama-server child stopped, `server.json` removed). Bun's `process.stdin` never reports EOF for a FIFO on
+  macOS, so the watcher reads fd 0 directly. On quit the shell closes stdin, then sends SIGTERM after 2 s and SIGKILL
+  after 5 s, only to its own child.
+- **Shell:** cwd = `~/Library/Application Support/app.nesev.desktop` (window state and zoom only), PATH extended by
+  `/opt/homebrew/bin:/usr/local/bin` for llama-server. Other origins and `target=_blank` to them open in the default
+  browser, same-origin popups (PDF previews) in an app window, downloads go to ~/Downloads with an in-page notice.
+  The web UI has no IPC access. WKWebView shows no `window.confirm`/`alert`/`prompt` (confirm returns false), so the
+  web app uses its own dialogs (`UnsavedChangesGuard`, AlertDialog) only. WKWebView has no `beforeunload` prompt
+  either, so the shell asks itself before reload (⌘R), closing the main window and quit (⌘Q): it dispatches a
+  synthetic cancelable `beforeunload` in the page (twice, for TanStack's ignore-next flag) and shows a native
+  „Ungespeicherte Änderungen verwerfen?“ sheet if it was prevented; no answer within 1 s → proceed.
+- **Data:** resolved like every server (`NESEV_DATA_DIR` > config file > setup); app and CLI/service share one
+  folder and the lock. Started from Finder the app has no env vars, so it uses the per-user config file.
+- **Test version:** `bun run desktop:build -- --test [--install]` builds „nesev Test.app“ (identifier
+  `app.nesev.desktop.test`, TEST icon, port 3996) with its own data and config folder under
+  `~/Library/Application Support/nesev Test` fixed in its Info.plist (`LSEnvironment`), seeded with demo data; a test
+  build refuses to start without them. `--install` replaces only `/Applications/nesev Test.app`.

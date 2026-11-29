@@ -5,7 +5,7 @@ import { FormSection } from "@/components/form-fields";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { apiErrorMessage, updateStatusQuery, useCheckForUpdates, useSetUpdateCheck } from "@/sdk";
-import { updateCommand } from "./update-hint";
+import { releasePageUrl, updateCommand } from "./update-hint";
 
 const dateTime = (iso: string) =>
   new Intl.DateTimeFormat("de-AT", { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
@@ -39,7 +39,15 @@ export function UpdateSection() {
             </>
           )}
         </p>
-        {data.newer && (
+        {data.newer && data.install === "desktop" && (
+          <p className="text-muted-foreground">
+            Aktualisieren: die neue Version der App herunterladen und die alte ersetzen, deine Daten bleiben.{" "}
+            <a href={releasePageUrl(data)} target="_blank" rel="noreferrer" className="underline underline-offset-2">
+              Zum Download
+            </a>
+          </p>
+        )}
+        {data.newer && data.install !== "desktop" && (
           <p className="text-muted-foreground">
             Aktualisieren im Terminal: <code className="font-mono text-foreground">{updateCommand(data.install)}</code>
             {data.url && (

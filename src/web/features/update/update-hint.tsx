@@ -6,10 +6,14 @@ import { type UpdateStatus, updateStatusQuery } from "@/sdk";
 
 const DISMISS_KEY = "nesev.update-dismissed";
 
-/** The command that updates this install (release binary or source checkout). */
-export function updateCommand(install: UpdateStatus["install"]): string {
+/** The command that updates this install (release binary or source checkout); the desktop app has none (new download). */
+export function updateCommand(install: UpdateStatus["install"]): string | null {
+  if (install === "desktop") return null;
   return install === "binary" ? "nesev update" : "git pull && bun install && bun run build";
 }
+
+/** The release page (notes + app downloads): the release's own link, else the latest release. */
+export const releasePageUrl = (data: UpdateStatus) => data.url ?? "https://github.com/nesevapp/nesev/releases/latest";
 
 function dismissedVersion(): string | null {
   try {
@@ -35,6 +39,7 @@ export function UpdateHint() {
     setDismissed(data.latest);
   };
   const Icon = data.security ? ShieldAlert : ArrowUpCircle;
+  const command = updateCommand(data.install);
 
   return (
     <div
@@ -56,12 +61,23 @@ export function UpdateHint() {
         <Icon className="size-4 shrink-0" strokeWidth={1.75} />
         {data.security ? "Sicherheitsupdate" : "Update"}: nesev {data.latest}
       </span>
-      <span className={cn(!data.security && "text-muted-foreground")}>
-        Du hast {data.current}. Im Terminal: <code className="font-mono">{updateCommand(data.install)}</code>
-      </span>
-      {data.url && (
-        <a href={data.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline-offset-2 hover:underline">
-          Was ist neu <ExternalLink className="size-3" />
+      {command ? (
+        <span className={cn(!data.security && "text-muted-foreground")}>
+          Du hast {data.current}. Im Terminal: <code className="font-mono">{command}</code>
+        </span>
+      ) : (
+        <span className={cn(!data.security && "text-muted-foreground")}>
+          Du hast {data.current}. Lade die neue Version der App herunter und ersetze die alte, deine Daten bleiben.
+        </span>
+      )}
+      {(data.url || !command) && (
+        <a
+          href={releasePageUrl(data)}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 underline-offset-2 hover:underline"
+        >
+          {command ? "Was ist neu" : "Neue Version herunterladen"} <ExternalLink className="size-3" />
         </a>
       )}
     </div>
