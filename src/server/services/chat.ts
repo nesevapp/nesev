@@ -16,11 +16,12 @@ import { chatUploadsSchema, messageUploads, resultCards } from "../../shared/cha
 import type { DbOrTx } from "../db/client";
 import { type ChatConversation, type ChatMessage, chatConversations, chatMessages } from "../db/schema";
 import { type LlamaEndpoint, LlamaServerError } from "../lib/llama/server";
+import { getNumberFormats } from "../lib/numbering";
 import { AbortedError } from "../lib/ocr/run";
 import { ChatLlmError, type LlmMessage, type LlmTool, streamChat } from "./chat-llm";
 import { claimRetryMessage, detectClaims, honestReply, isWriteRequest, unbackedClaims } from "./chat-claims";
 import { checkContextUse } from "./chat-context";
-import { knownNumbers, NumberGate, neutralizeNumbers, numberRetryMessage, unknownNumbers } from "./chat-numbers";
+import { knownNumbers, NumberGate, neutralizeNumbers, numberMatcher, numberRetryMessage, unknownNumbers } from "./chat-numbers";
 import { OFFER_NUDGE, offerInsteadOfAction } from "./chat-offers";
 import { checkProvenance } from "./chat-provenance";
 import { ChatModelError } from "./chat-settings";
@@ -593,7 +594,7 @@ async function runLoop(deps: ChatDeps, state: TurnState, emit: Emit, signal?: Ab
     const holdText = forcedHold || writeTurn;
     const extra: LlmMessage[] = correction ?? [];
     correction = null;
-    const known = knownNumbers(rows, [state.contextTitle]);
+    const known = knownNumbers(rows, [state.contextTitle], numberMatcher(getNumberFormats(deps.db)));
     const gate = new NumberGate(known);
     let assistant: ChatMessage | null = null;
     let thinkingSent = false;
