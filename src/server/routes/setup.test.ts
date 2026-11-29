@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readConfig, resolveDataDir } from "../lib/data-location";
+import { InstanceConflictError } from "../lib/instance";
 import setup, { setSetupCompleteHook } from "./setup";
 
 // The setup routes read NESEV_CONFIG_DIR at request time; nothing here opens a DB.
@@ -40,6 +41,19 @@ describe("POST /complete", () => {
     setSetupCompleteHook(async () => {});
     await post("/complete", { path: join(root, "books"), updateCheck: false });
     expect(readConfig(join(root, "cfg", "config.json")).updateCheck).toBe(false);
+  });
+
+  test("another server claiming the folder meanwhile → 409 with its message, the setup stays open", async () => {
+    let calls = 0;
+    setSetupCompleteHook(async () => {
+      if (++calls === 1) {
+        throw new InstanceConflictError({ pid: 1, url: "http://127.0.0.1:4100", port: 4100, version: "", shell: "", startedAt: "" });
+      }
+    });
+    const res = await post("/complete", { path: join(root, "books") });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toBe("nesev läuft bereits mit diesem Datenordner auf http://127.0.0.1:4100");
+    expect((await post("/complete", { path: join(root, "other") })).status).toBe(200);
   });
 
   test("409 once set up, 400 for an unusable path", async () => {
