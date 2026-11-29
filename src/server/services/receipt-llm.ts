@@ -25,7 +25,7 @@ export class LlmError extends Error {
 export const noVisionMessage = () =>
   "Das Modell kann keine Bilder lesen – mmproj-Datei eintragen bzw. neben das Modell legen oder Modus „Text“ wählen";
 
-async function request(fetchFn: FetchFn, url: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<Response> {
+export async function request(fetchFn: FetchFn, url: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<Response> {
   const { timeoutMs = 5_000, signal, ...rest } = init;
   const timeout = AbortSignal.timeout(timeoutMs);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -39,7 +39,7 @@ async function request(fetchFn: FetchFn, url: string, init: RequestInit & { time
 }
 
 /** Error text of a failed response: `{error:{message}}` (llama-server), `{error:"…"}` or plain text. */
-async function errorText(res: Response): Promise<string> {
+export async function errorText(res: Response): Promise<string> {
   const raw = await res.text().catch(() => "");
   try {
     const body = JSON.parse(raw) as { error?: string | { message?: string }; message?: string };

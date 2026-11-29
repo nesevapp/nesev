@@ -1,0 +1,483 @@
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { eq } from "drizzle-orm";
+import { compareTotals, fallbackItems, type ImportExtraction } from "../../shared/document-import";
+import { DEFAULT_OCR_SETTINGS } from "../../shared/receipts";
+import { importCommitSchema, type ImportCommitInput } from "../../shared/schemas/document-import";
+import { createTestDb } from "../db/client";
+import { bankAccounts, bankMatches, bankTransactions, documentImports, documentItems, documents } from "../db/schema";
+import type { LlamaEndpoint } from "../lib/llama/server";
+import { createClient } from "./clients";
+import {
+  claimNextImport,
+  commitImport,
+  dismissImports,
+  enqueueImports,
+  getImport,
+  importNumbering,
+  importPdfPath,
+  ImportWorker,
+  listImports,
+  matchClients,
+  recoverStaleImports,
+  stageImportFile,
+  undoBlockers,
+  undoImport,
+} from "./document-import";
+import { groundClient, type ImportLlmOutput, mapImportOutput } from "./document-import-llm";
+import { analyzeImport, finishExtraction, type ImportAnalyzeOutput, paidHint, textHints } from "./document-import-pipeline";
+import { createCreditNote, getDocument } from "./documents";
+import { refreezeMissingPdfs } from "./pdf-refreeze";
+import { ImportedPdfMissingError, renderDocumentPdfWith } from "./pdf";
+import { seedSeller } from "./test-seller";
+import { updateSettings } from "./settings";
+
+const root = mkdtempSync(join(tmpdir(), "nesev-document-import-test-"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+let dataDir = root;
+let n = 0;
+beforeEach(() => {
+  dataDir = join(root, `d${++n}`);
+  mkdirSync(join(dataDir, "pdfs"), { recursive: true });
+});
+
+const pdfBytes = (tag: string) => new TextEncoder().encode(`%PDF-1.4\n% ${tag}\n%%EOF`);
+
+const OWN = { companyName: "Muster e.U.", uid: "ATU12345675", iban: "AT611904300234573201" };
+
+const TEXT = `Muster e.U.
+Musterstraße 1, 1010 Wien
+UID: ATU12345675
+
+Beispiel GmbH
+z. H. Anna Berger
+Hauptplatz 3
+8010 Graz
+UID: ATU13585627
+
+Rechnung Nr. RE-3/2026
+Rechnungsdatum: 15.03.2026
+Leistungszeitraum: 01.03.2026 - 31.03.2026
+Fällig am: 29.03.2026
+
+Pos Bezeichnung Menge Einheit Einzelpreis Gesamt
+1 Webdesign 10 Std. 95,00 950,00
+2 Hosting 1 Pauschal 120,00 120,00
+
+Summe netto 1.070,00
+USt 20 % 214,00
+Gesamtbetrag 1.284,00
+Bankverbindung: IBAN AT61 1904 3002 3457 3201`;
+
+const MODEL: ImportLlmOutput = {
+  invoiceNumber: "RE-3/2026",
+  issueDate: "2026-03-15",
+  dueDate: "2026-03-29",
+  servicePeriodStart: "2026-03-01",
+  servicePeriodEnd: "2026-03-31",
+  subject: null,
+  client: { name: "Beispiel GmbH", contactPerson: "z. H. Anna Berger", street: "Hauptplatz 3", zip: "8010", city: "Graz", country: "AT", uid: "ATU13585627", email: null },
+  reverseChargeNote: false,
+  smallBusinessNote: false,
+  thirdCountryNote: false,
+  items: [
+    { title: "Webdesign", description: null, quantity: 10, unit: "Std.", unitPrice: 95, taxRatePercent: 20, discountPercent: null, lineTotal: 950 },
+    { title: "Hosting", description: null, quantity: 1, unit: "Pauschal", unitPrice: 120, taxRatePercent: 20, discountPercent: null, lineTotal: 120 },
+  ],
+  netTotal: 1070,
+  taxTotal: 214,
+  grossTotal: 1284,
+  taxLines: [{ ratePercent: 20, net: 1070, tax: 214 }],
+  paid: false,
+  paidDate: null,
+  confidence: { invoiceNumber: 0.95, issueDate: 0.9, dueDate: 0.9, servicePeriod: 0.8, client: 0.9, items: 0.9, totals: 0.95, taxMode: 0.8, paid: 0.8 },
+};
+
+const endpoint: LlamaEndpoint = { baseUrl: "http://fake/v1", apiKey: "k", port: 1, model: "fake-model", vision: false, startMs: 0 };
+const fakeLlama = { run: <T>(_o: unknown, _c: unknown, fn: (e: LlamaEndpoint) => Promise<T>) => fn(endpoint) };
+const modelFetch = (out: ImportLlmOutput) => async (_url: string, _init?: RequestInit) =>
+  new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(out) }, finish_reason: "stop" }] }), { status: 200 });
+const tools = (text: string) => ({
+  pdfText: async () => ({ pageCount: 1, pages: [text] }),
+  ocr: async () => {
+    throw new Error("no OCR in tests");
+  },
+});
+
+async function analyze(out: ImportLlmOutput | null, text = TEXT, file?: string) {
+  const f = file ?? join(dataDir, "x.pdf");
+  if (!file) writeFileSync(f, pdfBytes("x"));
+  return analyzeImport({
+    file: f,
+    settings: { ...DEFAULT_OCR_SETTINGS, llmEnabled: out !== null },
+    context: { ownName: OWN.companyName, ownUid: OWN.uid, ownIban: OWN.iban },
+    tools: tools(text),
+    llama: fakeLlama,
+    llamaConfig: { binary: "/bin/false", model: "/m.gguf", mmproj: null, contextSize: 8192 },
+    fetchFn: modelFetch(out ?? MODEL),
+  });
+}
+
+function setupDb() {
+  const db = createTestDb();
+  seedSeller(db);
+  updateSettings(db, OWN);
+  return db;
+}
+
+async function staged(db: ReturnType<typeof setupDb>, tag = "a", result?: ImportAnalyzeOutput) {
+  const r = await stageImportFile(db, { name: `Rechnung ${tag}.pdf`, bytes: pdfBytes(tag) }, { dataDir });
+  if (r.kind !== "added") throw new Error("not added");
+  if (result) {
+    db.update(documentImports).set({ status: "analyzed", result: result.result, text: result.text }).where(eq(documentImports.id, r.item.id)).run();
+  }
+  return r.item;
+}
+
+const commitInput = (over: Partial<ImportCommitInput> = {}) =>
+  importCommitSchema.parse({
+    number: "RE-3/2026",
+    issueDate: "2026-03-15",
+    dueDate: "2026-03-29",
+    servicePeriodStart: "2026-03-01",
+    servicePeriodEnd: "2026-03-31",
+    taxMode: "AT_DOMESTIC",
+    clientId: null,
+    client: { type: "company", name: "Beispiel GmbH", contactPerson: "Anna Berger", street: "Hauptplatz 3", zip: "8010", city: "Graz", country: "AT", uid: "ATU13585627", email: "" },
+    items: [
+      { title: "Webdesign", description: "", quantity: 10_000, unit: "Std.", unitPriceCents: 9500, taxRateBp: 2000, discountBp: 0 },
+      { title: "Hosting", description: "", quantity: 1000, unit: "Pauschal", unitPriceCents: 12000, taxRateBp: 2000, discountBp: 0 },
+    ],
+    ...over,
+  });
+
+describe("upload / staging", () => {
+  test("stages PDFs under imports/, dedupes by sha256 and never queues an analysis", async () => {
+    const db = setupDb();
+    const a = await staged(db, "a");
+    expect(a.status).toBe("new");
+    expect(a.storedPath).toMatch(/^imports\/[0-9a-f]{12}-Rechnung_a\.pdf$/);
+    expect(existsSync(join(dataDir, a.storedPath!))).toBe(true);
+    const again = await stageImportFile(db, { name: "kopie.pdf", bytes: pdfBytes("a") }, { dataDir });
+    expect(again).toMatchObject({ kind: "duplicate", reason: "bereits hochgeladen" });
+    expect(listImports(db).map((i) => i.status)).toEqual(["new"]);
+  });
+
+  test("refuses non-PDFs, empty and oversized files", async () => {
+    const db = setupDb();
+    await expect(stageImportFile(db, { name: "x.png", bytes: new Uint8Array([1, 2, 3]) }, { dataDir })).rejects.toThrow(/nur PDF/);
+    await expect(stageImportFile(db, { name: "x.pdf", bytes: new Uint8Array() }, { dataDir })).rejects.toThrow(/leer/);
+    await expect(stageImportFile(db, { name: "x.pdf", bytes: new TextEncoder().encode("hello") }, { dataDir })).rejects.toThrow(/keine gültige PDF/);
+  });
+
+  test("a dismissed file comes back on re-upload; an imported one is reported", async () => {
+    const db = setupDb();
+    const a = await staged(db, "a");
+    await dismissImports(db, [a.id], dataDir);
+    expect(existsSync(join(dataDir, a.storedPath!))).toBe(false);
+    const back = await stageImportFile(db, { name: "a.pdf", bytes: pdfBytes("a") }, { dataDir });
+    expect(back.kind).toBe("added");
+    await commitImport(db, a.id, commitInput(), { dataDir });
+    const dup = await stageImportFile(db, { name: "a.pdf", bytes: pdfBytes("a") }, { dataDir });
+    expect(dup).toMatchObject({ kind: "duplicate", reason: "bereits importiert als RE-3/2026" });
+  });
+});
+
+describe("extraction", () => {
+  test("maps the model answer for an outgoing invoice and checks the lines against the totals", async () => {
+    const out = await analyze(MODEL);
+    expect(out.status).toBe("analyzed");
+    expect(out.error).toBe("");
+    const f = out.result.fields;
+    expect(f.number?.value).toBe("RE-3/2026");
+    expect(f.issueDate?.value).toBe("2026-03-15");
+    expect(f.dueDate?.value).toBe("2026-03-29");
+    expect([f.servicePeriodStart?.value, f.servicePeriodEnd?.value]).toEqual(["2026-03-01", "2026-03-31"]);
+    expect(f.clientName?.value).toBe("Beispiel GmbH");
+    expect(f.clientContactPerson?.value).toBe("Anna Berger");
+    expect(f.clientUid?.value).toBe("ATU13585627");
+    expect(f.taxMode?.value).toBe("AT_DOMESTIC");
+    expect(f.items?.value).toEqual([
+      { title: "Webdesign", description: "", quantity: 10_000, unit: "Std.", unitPriceCents: 9500, taxRateBp: 2000, discountBp: 0 },
+      { title: "Hosting", description: "", quantity: 1000, unit: "Pauschal", unitPriceCents: 12000, taxRateBp: 2000, discountBp: 0 },
+    ]);
+    expect(f.totals?.value).toMatchObject({ netCents: 107_000, taxCents: 21_400, grossCents: 128_400 });
+    expect(out.result.itemsMatchTotals).toBe(true);
+    expect(out.result.fallbackItems).toEqual([
+      { title: "Leistungen lt. Rechnung RE-3/2026", description: "", quantity: 1000, unit: "", unitPriceCents: 107_000, taxRateBp: 2000, discountBp: 0 },
+    ]);
+    expect(out.model).toBe("fake-model");
+  });
+
+  test("drops our own UID and our own name from the client data", () => {
+    const own = mapImportOutput({ ...MODEL, client: { ...MODEL.client, uid: "ATU12345675" } });
+    expect(groundClient(own.fields, TEXT, { ownUid: OWN.uid }).fields.clientUid).toBeUndefined();
+    const seller = mapImportOutput({ ...MODEL, client: { name: "Muster e.U.", street: "Musterstraße 1", zip: "1010", city: "Wien" } });
+    const g = groundClient(seller.fields, TEXT, { ownName: OWN.companyName });
+    expect(g.fields.clientName).toBeUndefined();
+    expect(g.fields.clientStreet).toBeUndefined();
+    expect(g.dropped).toContain("clientName");
+    // a UID that isn't in the text at all
+    const invented = mapImportOutput({ ...MODEL, client: { ...MODEL.client, uid: "DE811907980" } });
+    expect(groundClient(invented.fields, TEXT, {}).fields.clientUid).toBeUndefined();
+  });
+
+  test("lines that don't add up: lower confidence, warning, one line per tax rate as fallback", async () => {
+    const out = await analyze({ ...MODEL, items: [MODEL.items![0]!] });
+    expect(out.result.itemsMatchTotals).toBe(false);
+    expect(out.result.fields.items!.confidence).toBeLessThanOrEqual(0.45);
+    expect(out.result.warnings.join(" ")).toContain("„Eine Zeile je Steuersatz“");
+    const fb = out.result.fallbackItems!;
+    expect(compareTotals(fb, "AT_DOMESTIC", out.result.fields.totals!.value).matches).toBe(true);
+  });
+
+  test("fallback lines for two rates and for reverse charge", () => {
+    const two = fallbackItems(
+      {
+        netCents: 15_000,
+        taxCents: 2_500,
+        grossCents: 17_500,
+        taxLines: [
+          { taxRateBp: 1000, netCents: 5000, taxCents: 500, grossCents: 5500 },
+          { taxRateBp: 2000, netCents: 10_000, taxCents: 2000, grossCents: 12_000 },
+        ],
+      },
+      "AT_DOMESTIC",
+      "RE-1/2026",
+    )!;
+    expect(two.map((i) => [i.unitPriceCents, i.taxRateBp])).toEqual([
+      [10_000, 2000],
+      [5000, 1000],
+    ]);
+    expect(compareTotals(two, "AT_DOMESTIC", { netCents: 15_000, taxCents: 2_500, grossCents: 17_500 }).matches).toBe(true);
+    const rc = fallbackItems({ netCents: 50_000, taxCents: 0, grossCents: 50_000, taxLines: [] }, "EU_REVERSE_CHARGE", "RE-2/2026")!;
+    expect(rc).toEqual([{ title: "Leistungen lt. Rechnung RE-2/2026", description: "", quantity: 1000, unit: "", unitPriceCents: 50_000, taxRateBp: 0, discountBp: 0 }]);
+  });
+
+  test("reverse charge to an EU client: tax mode, 0 % lines", async () => {
+    const text = `Muster e.U.\nUID ATU12345675\nAcme GmbH\nFriedrichstraße 1\n10117 Berlin\nDeutschland\nUSt-IdNr. DE811907980\nRechnung RE-2/2026 vom 10.02.2026\nBeratung 4 Std. 100,00 400,00\nNettobetrag 400,00\nSteuerschuldnerschaft des Leistungsempfängers (Reverse Charge)\nGesamtbetrag 400,00`;
+    const out = await analyze(
+      {
+        ...MODEL,
+        invoiceNumber: "RE-2/2026",
+        issueDate: "2026-02-10",
+        client: { name: "Acme GmbH", street: "Friedrichstraße 1", zip: "10117", city: "Berlin", country: "DE", uid: "DE811907980" },
+        reverseChargeNote: true,
+        items: [{ title: "Beratung", quantity: 4, unit: "Std.", unitPrice: 100, taxRatePercent: 0, lineTotal: 400 }],
+        netTotal: 400,
+        taxTotal: 0,
+        grossTotal: 400,
+        taxLines: [{ ratePercent: 0, net: 400, tax: 0 }],
+      },
+      text,
+    );
+    expect(out.result.fields.taxMode?.value).toBe("EU_REVERSE_CHARGE");
+    expect(out.result.fields.clientCountry?.value).toBe("DE");
+    expect(out.result.itemsMatchTotals).toBe(true);
+  });
+
+  test("rules only (model off): number, dates, totals, paid hint; no lines", async () => {
+    const out = await analyze(null, `${TEXT}\nBetrag dankend erhalten am 20.03.2026`);
+    expect(out.result.llmSkipped).toBe(true);
+    const f = out.result.fields;
+    expect(f.number?.value).toBe("RE-3/2026");
+    expect(f.issueDate?.value).toBe("2026-03-15");
+    expect(f.totals?.value.grossCents).toBe(128_400);
+    expect(f.items).toBeUndefined();
+    expect(f.paid?.value).toEqual({ paid: true, paidAt: "2026-03-20" });
+    expect(out.result.fallbackItems?.[0]?.unitPriceCents).toBe(107_000);
+  });
+
+  test("hint regexes", () => {
+    expect(textHints("Übergang der Steuerschuld auf den Leistungsempfänger").reverseCharge).toBe(true);
+    expect(textHints("Umsatzsteuerbefreit – Kleinunternehmer gem. § 6 Abs. 1 Z 27 UStG").smallBusiness).toBe(true);
+    expect(textHints("Nicht im Inland steuerbare Leistung").thirdCountry).toBe(true);
+    expect(paidHint("Zahlbar innerhalb von 14 Tagen")).toBeNull();
+    expect(paidHint("Bezahlt am 03.04.2026")).toEqual({ paid: true, paidAt: "2026-04-03" });
+  });
+
+  test("a number the model invented (not in the text) gets a low confidence", () => {
+    const m = mapImportOutput({ ...MODEL, invoiceNumber: "2026-0003" });
+    const r = finishExtraction(TEXT, m.fields, m.hints, { ownName: OWN.companyName, ownUid: OWN.uid });
+    expect(r.fields.number!.confidence).toBeLessThanOrEqual(0.4);
+  });
+});
+
+describe("import", () => {
+  test("creates a finalized imported invoice: number, snapshots, totals, original PDF, client", async () => {
+    const db = setupDb();
+    const analysis = await analyze(MODEL);
+    const item = await staged(db, "a", analysis);
+    const original = readFileSync(join(dataDir, item.storedPath!));
+    const res = await commitImport(db, item.id, commitInput(), { dataDir });
+    expect(res.createdClient).toBe(true);
+    const doc = getDocument(db, res.documentId);
+    expect(doc).toMatchObject({
+      type: "invoice",
+      status: "final",
+      number: "RE-3/2026",
+      source: "import",
+      issueDate: "2026-03-15",
+      dueDate: "2026-03-29",
+      taxMode: "AT_DOMESTIC",
+      netCents: 107_000,
+      taxCents: 21_400,
+      grossCents: 128_400,
+      openCents: 128_400,
+      paidAt: null,
+    });
+    expect(doc.finalizedAt).toBeTruthy();
+    expect(doc.clientSnapshot).toMatchObject({ name: "Beispiel GmbH", contactPerson: "Anna Berger", city: "Graz", uid: "ATU13585627" });
+    expect(doc.sellerSnapshot).toMatchObject({ companyName: "Muster e.U.", uid: "ATU12345675" });
+    expect(doc.items.map((i) => i.title)).toEqual(["Webdesign", "Hosting"]);
+    // "/" in the number: no subdirectory
+    expect(doc.pdfPath).toBe("pdfs/import-RE-3_2026.pdf");
+    expect(readFileSync(join(dataDir, doc.pdfPath!))).toEqual(original);
+    expect(existsSync(join(dataDir, item.storedPath!))).toBe(false);
+    const row = getImport(db, item.id);
+    expect(row).toMatchObject({ status: "imported", documentId: res.documentId, storedPath: null, documentNumber: "RE-3/2026" });
+    expect(importNumbering(db)).toEqual([{ year: 2026, count: 1, highest: "RE-3/2026" }]);
+  });
+
+  test("paid on a date: status paid via the hand-marked payment, nothing open", async () => {
+    const db = setupDb();
+    const item = await staged(db, "a", await analyze(MODEL));
+    const res = await commitImport(db, item.id, commitInput({ paidAt: "2026-03-20" }), { dataDir });
+    const doc = getDocument(db, res.documentId);
+    expect(doc.status).toBe("paid");
+    expect(doc.paidAt).toBe("2026-03-20");
+    expect(doc.overdue).toBe(false);
+  });
+
+  test("the number must be unique across all documents (409)", async () => {
+    const db = setupDb();
+    const a = await staged(db, "a", await analyze(MODEL));
+    const b = await staged(db, "b", await analyze(MODEL));
+    await commitImport(db, a.id, commitInput(), { dataDir });
+    await expect(commitImport(db, b.id, commitInput(), { dataDir })).rejects.toMatchObject({ status: 409 });
+    expect(readdirPdfs()).toEqual(["import-RE-3_2026.pdf"]);
+    expect(getImport(db, b.id).status).toBe("analyzed");
+  });
+
+  test("a gross that differs from the PDF needs an explicit confirmation", async () => {
+    const db = setupDb();
+    const item = await staged(db, "a", await analyze(MODEL));
+    const short = commitInput({ items: [{ title: "Webdesign", quantity: 10_000, unitPriceCents: 9500, taxRateBp: 2000 }] });
+    await expect(commitImport(db, item.id, short, { dataDir })).rejects.toMatchObject({ status: 422 });
+    const res = await commitImport(db, item.id, { ...short, confirmDifference: true }, { dataDir });
+    expect(getDocument(db, res.documentId).grossCents).toBe(114_000);
+  });
+
+  test("existing client: matched by UID, the snapshot keeps the address as on the PDF", async () => {
+    const db = setupDb();
+    const client = createClient(db, { type: "company", name: "Beispiel Ges.m.b.H.", uid: "ATU 1358 5627", city: "Wien" } as never);
+    expect(matchClients(db, "Beispiel GmbH", "ATU13585627")[0]).toMatchObject({ id: client.id, by: "uid", score: 1 });
+    expect(matchClients(db, "Beispiel GmbH", undefined)[0]).toMatchObject({ id: client.id, by: "name" });
+    const item = await staged(db, "a", await analyze(MODEL));
+    const res = await commitImport(db, item.id, commitInput({ clientId: client.id }), { dataDir });
+    expect(res).toMatchObject({ clientId: client.id, createdClient: false });
+    expect(getDocument(db, res.documentId).clientSnapshot).toMatchObject({ clientId: client.id, number: client.number, city: "Graz" });
+  });
+
+  test("reverse charge needs the client's UID", async () => {
+    const db = setupDb();
+    const item = await staged(db, "a");
+    const input = commitInput({ taxMode: "EU_REVERSE_CHARGE", client: { ...commitInput().client, uid: "" } });
+    await expect(commitImport(db, item.id, input, { dataDir })).rejects.toMatchObject({ status: 422 });
+  });
+
+  test("pdf names are unique and flat", () => {
+    const taken = new Set(["pdfs/import-RE-1_2026.pdf"]);
+    expect(importPdfPath("RE-1/2026", (p) => taken.has(p))).toBe("pdfs/import-RE-1_2026-2.pdf");
+    expect(importPdfPath("../../etc", () => false)).toBe("pdfs/import-etc.pdf");
+  });
+});
+
+function readdirPdfs() {
+  return require("node:fs").readdirSync(join(dataDir, "pdfs")) as string[];
+}
+
+describe("undo", () => {
+  test("blocked while a credit note, reminder or bank allocation references the invoice", async () => {
+    const db = setupDb();
+    const item = await staged(db, "a", await analyze(MODEL));
+    const { documentId } = await commitImport(db, item.id, commitInput(), { dataDir });
+    createCreditNote(db, documentId);
+    expect(undoBlockers(db, documentId)).toEqual(["Gutschrift (Entwurf)"]);
+    await expect(undoImport(db, documentId, { dataDir })).rejects.toMatchObject({ status: 409 });
+
+    const item2 = await staged(db, "b", await analyze(MODEL));
+    const second = await commitImport(db, item2.id, commitInput({ number: "RE-4/2026" }), { dataDir });
+    const account = db.insert(bankAccounts).values({ name: "Giro" }).returning().get();
+    const tx = db
+      .insert(bankTransactions)
+      .values({ accountId: account.id, bookingDate: "2026-03-20", amountCents: 128_400, importHash: "h1" } as never)
+      .returning()
+      .get();
+    db.insert(bankMatches).values({ transactionId: tx.id, documentId: second.documentId, amountCents: 128_400 }).run();
+    expect(undoBlockers(db, second.documentId)).toEqual(["eine Bankzuordnung"]);
+  });
+
+  test("deletes the document and moves the PDF back so it can be imported again", async () => {
+    const db = setupDb();
+    const item = await staged(db, "a", await analyze(MODEL));
+    const { documentId } = await commitImport(db, item.id, commitInput(), { dataDir });
+    const pdfPath = getDocument(db, documentId).pdfPath!;
+    await undoImport(db, documentId, { dataDir });
+    expect(db.select().from(documents).where(eq(documents.id, documentId)).get()).toBeUndefined();
+    expect(db.select().from(documentItems).where(eq(documentItems.documentId, documentId)).all()).toEqual([]);
+    expect(existsSync(join(dataDir, pdfPath))).toBe(false);
+    const row = getImport(db, item.id);
+    expect(row).toMatchObject({ status: "analyzed", documentId: null });
+    expect(existsSync(join(dataDir, row.storedPath!))).toBe(true);
+    // and again
+    const again = await commitImport(db, item.id, commitInput(), { dataDir });
+    expect(getDocument(db, again.documentId).number).toBe("RE-3/2026");
+  });
+
+  test("only imported documents", async () => {
+    const db = setupDb();
+    const client = createClient(db, { type: "company", name: "X" } as never);
+    const doc = db.insert(documents).values({ type: "invoice", status: "final", number: "RE-2026-0001", clientId: client.id, issueDate: "2026-01-01", taxMode: "AT_DOMESTIC" }).returning().get();
+    await expect(undoImport(db, doc.id, { dataDir })).rejects.toMatchObject({ status: 409 });
+  });
+});
+
+describe("never re-rendered", () => {
+  test("refreeze skips imported invoices and rendering one refuses", async () => {
+    const db = setupDb();
+    const item = await staged(db, "a", await analyze(MODEL));
+    const { documentId } = await commitImport(db, item.id, commitInput(), { dataDir });
+    rmSync(join(dataDir, getDocument(db, documentId).pdfPath!));
+    const r = await refreezeMissingPdfs(db, { dataDir, pdfsDir: join(dataDir, "pdfs") });
+    expect(r).toEqual({ documents: [], reminders: [], failed: [] });
+    await expect(renderDocumentPdfWith(db, documentId)).rejects.toBeInstanceOf(ImportedPdfMissingError);
+  });
+});
+
+describe("queue", () => {
+  test("worker runs queued items one at a time, stores the result; recovery requeues interrupted runs", async () => {
+    const db = setupDb();
+    const a = await staged(db, "a");
+    const b = await staged(db, "b");
+    expect(enqueueImports(db, [a.id, b.id, a.id, 999])).toEqual({ queued: [a.id, b.id], skipped: [{ id: 999, reason: "nicht gefunden" }] });
+    expect(enqueueImports(db, [a.id]).skipped).toEqual([{ id: a.id, reason: "bereits in Warteschlange" }]);
+    const seen: number[] = [];
+    const result: ImportExtraction = { fields: {}, warnings: [], itemsMatchTotals: false, fallbackItems: null };
+    const worker = new ImportWorker(db, async (_db, row) => {
+      seen.push(row.id);
+      return { status: "analyzed", textSource: "pdf_text", text: "t", result, model: "m", error: "" };
+    });
+    worker.kick();
+    await worker.idle();
+    expect(seen).toEqual([a.id, b.id]);
+    expect(listImports(db).map((i) => i.status)).toEqual(["analyzed", "analyzed"]);
+
+    enqueueImports(db, [a.id]);
+    claimNextImport(db);
+    expect(recoverStaleImports(db)).toBe(1);
+    expect(getImport(db, a.id).status).toBe("queued");
+  });
+});

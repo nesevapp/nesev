@@ -28,7 +28,8 @@ export async function refreezeMissingPdfs(
   const docs = db
     .select({ id: documents.id, number: documents.number, pdfPath: documents.pdfPath })
     .from(documents)
-    .where(and(isNotNull(documents.number), ne(documents.status, "draft")))
+    // imported invoices keep the original PDF of the earlier tool: never rendered here (see ImportedPdfMissingError)
+    .where(and(isNotNull(documents.number), ne(documents.status, "draft"), ne(documents.source, "import")))
     .all()
     .filter((d) => missing(dataDir, d.pdfPath));
   for (const d of docs) {
