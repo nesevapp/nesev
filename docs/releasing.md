@@ -9,8 +9,9 @@ nesev ships as a single executable per platform, built with `bun build --compile
 
 Work happens on `development`; `main` only moves with a release.
 
-1. On `development`: update `CHANGELOG.md` and set `"version"` in `package.json` (e.g. `0.2.0`). Commit and push,
-   and wait for CI.
+1. On `development`: update `CHANGELOG.md` and set `"version"` in `package.json` (e.g. `0.2.0`) and in
+   `desktop/src-tauri/Cargo.toml` (plus its entry in `Cargo.lock`; the app bundle takes its version from
+   `package.json`). Commit and push, and wait for CI.
 2. Merge `development` into `main` with a pull request (`gh pr create --base main --head development`), merge it once
    CI is green, then tag the merge commit on `main` and push the tag:
    `git switch main && git pull && git tag -a v0.2.0 -m "nesev 0.2.0" && git push origin v0.2.0`.

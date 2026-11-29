@@ -55,13 +55,17 @@ Contents: [Server, data dir and first start](#server-data-dir-and-first-start) �
   set up: the setup names it (`missingDataDir`) instead of the app silently creating empty books.
 - **One server per data dir** (`lib/instance.ts`), for every mode (dev, `bun start`, `nesev start`, service,
   desktop): right after the data dir is resolved, before a staged restore is applied or the DB opened, the server
-  claims `<data dir>/server.json` (`{pid,url,port,version,shell,startedAt}`, created with O_EXCL; the URL is filled
-  in once it listens) and removes it on exit, SIGINT/SIGTERM/SIGHUP or the export route's restart. An entry is live
-  if its pid is alive **and** its URL answers `/api/setup/status` as nesev for the same folder, so stale files after a
-  crash and reused PIDs/ports are overwritten; the own pid is never a conflict (`bun --hot` re-runs the module). A
+  claims `<data dir>/server.json` (`{pid,url,port,version,shell,ui,startedAt}`, created with O_EXCL; the URL is
+  filled in once it listens; `ui` is false for `bun run dev`, which serves only the API) and removes it on exit, SIGINT/SIGTERM/SIGHUP or the export route's restart. An entry is live
+  if its pid is alive **and** its URL answers `/api/setup/status` as nesev for the same folder. Stale (overwritten)
+  means only: dead pid, connection refused, another program on the port, or a nesev for another folder; a live pid
+  whose probe times out (busy event loop) is retried and then counts as live, never as stale; the own pid is never a conflict (`bun --hot` re-runs the module). A
   second server stops with „nesev läuft bereits mit diesem Datenordner auf <url>“; `nesev open` opens that URL
-  instead, `nesev desktop` attaches to it, and the setup refuses such a folder (409). A starting server (no URL yet)
-  is waited for up to 30 s. Servers of nesev ≤ 0.1.3 write no `server.json` and aren't detected. The stdio MCP
+  instead, `nesev desktop` attaches to it (not to a dev server without UI: error instead), and the setup refuses such a
+  folder (409; the setup claims the folder before it writes the config, the DB marker or a restored backup, rolls
+  back if loading fails, and answers concurrent requests with 409). The background service (`NESEV_SERVICE=1`)
+  doesn't exit on a conflict (launchd/systemd would restart it every 10 s) but waits, checking every 10 s, and starts
+  once the owner is gone. A starting server (no URL yet) is waited for up to 30 s. Servers of nesev ≤ 0.1.3 write no `server.json` and aren't detected. The stdio MCP
   server isn't part of the lock (it shares the DB through WAL as before), but it uses the running server's URL from
   `server.json` for links and `NESEV_API_URL` when neither those variables nor `PORT` are set.
 - **Shipped files vs. data.** `lib/app-files.ts` locates what ships with nesev (migrations, fonts, `dist/web`);
@@ -654,10 +658,11 @@ auto-updater; `bun run desktop:build` writes the `.app` and `.dmg` to `desktop/s
 - **`nesev desktop [--port N]`** (`src/cli/main.ts`, not in the help) sets `NESEV_SHELL=desktop` and starts like
   `nesev start` on 127.0.0.1:**3997**, so the webview's localStorage (theme, filters; kept per origin incl. port)
   survives restarts. If 3997 is taken it takes a free port and remembers it as `desktopPort` in the per-user config
-  file (written only then), tried first next time; `--port 0` = any free port, nothing remembered.
+  file (written only then), tried first next time, then 3997 again (back on 3997 the remembered port is dropped);
+  `--port 0` = any free port, nothing remembered. `NESEV_DESKTOP_PORT` makes the shell pass `--port`.
 - **Protocol on stdout:** exactly one line, `NESEV_READY {"url","pid","attached","setup"}` once it serves (setup =
   first-start setup), `NESEV_READY {…,"attached":true}` + exit 0 when another live nesev owns the data dir (the app
-  loads that URL and never stops that server), or `NESEV_ERROR {"message"}` + exit 1 (German message). Other output
+  loads that URL and never stops that server; it watches it and starts its own sidecar once it is gone), or `NESEV_ERROR {"message"}` + exit 1 (German message). Other output
   is free-form; the shell logs it to `~/Library/Logs/app.nesev.desktop/nesev.log`.
 - **Lifetime:** the shell keeps the sidecar's stdin open; EOF (app quit or killed) shuts the server down like
   SIGTERM (llama-server child stopped, `server.json` removed). Bun's `process.stdin` never reports EOF for a FIFO on
@@ -673,3 +678,7 @@ auto-updater; `bun run desktop:build` writes the `.app` and `.dmg` to `desktop/s
   „Ungespeicherte Änderungen verwerfen?“ sheet if it was prevented; no answer within 1 s → proceed.
 - **Data:** resolved like every server (`NESEV_DATA_DIR` > config file > setup); app and CLI/service share one
   folder and the lock. Started from Finder the app has no env vars, so it uses the per-user config file.
+- **Test version:** `bun run desktop:build -- --test [--install]` builds „nesev Test.app“ (identifier
+  `app.nesev.desktop.test`, TEST icon, port 3996) with its own data and config folder under
+  `~/Library/Application Support/nesev Test` fixed in its Info.plist (`LSEnvironment`), seeded with demo data; a test
+  build refuses to start without them. `--install` replaces only `/Applications/nesev Test.app`.

@@ -7,19 +7,24 @@ they are called out here, and database migrations always run automatically on st
 
 ## [Unreleased]
 
+## [0.1.4] – 2026-11-29
+
 ### Added
 
 - **Desktop app for macOS (experimental):** `bun run desktop:build` builds `nesev.app` and a `.dmg` from a checkout:
   a native window around nesev with its own server (port 3997), menus, PDF windows and downloads to the Downloads
-  folder. Not notarized: on another Mac it has to be allowed once under Datenschutz & Sicherheit. See
-  [desktop/README.md](desktop/README.md).
+  folder. Not notarized: on another Mac it has to be allowed once under Datenschutz & Sicherheit. If the app opens
+  while nesev already runs on the same folder, it connects to that one and takes over when it stops. A separate
+  „nesev Test“ app with demo data can be built for trying things out. See [desktop/README.md](desktop/README.md).
 
 ### Changed
 
 - **Only one nesev per data folder:** a second server on the same folder no longer starts but says where nesev is
-  already running (`nesev open` opens it, the app connects to it, the setup refuses that folder).
+  already running (`nesev open` opens it, the app connects to it, the setup refuses that folder). An installed
+  background service waits until the folder is free instead of failing.
 - The MCP server finds the nesev server running on its data folder when `PORT` and the URLs aren't set.
 - The client form asks about unsaved changes with nesev's own dialog instead of the browser's.
+- The first-start setup can no longer be completed twice by quick double clicks.
 
 ### Security
 
@@ -140,7 +145,8 @@ user interface is German.
   security headers and a Content Security Policy for the web app; uploaded files typed by content. See
   [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/nesevapp/nesev/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/nesevapp/nesev/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/nesevapp/nesev/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/nesevapp/nesev/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/nesevapp/nesev/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/nesevapp/nesev/compare/v0.1.0...v0.1.1
