@@ -221,15 +221,16 @@ fn on_download(shell: &Arc<Shell>, webview: tauri::Webview, event: DownloadEvent
           return true;
         }
       }
-      let path = path.or_else(|| {
+      // always take this download's entry off the queue, so a later download of the same URL never gets it
+      let requested = {
         let mut pending = shell.downloads.pending.lock().unwrap();
-        let queue = pending.get_mut(url.as_str())?;
-        let path = queue.pop_front();
-        if queue.is_empty() {
+        let requested = pending.get_mut(url.as_str()).and_then(|queue| queue.pop_front());
+        if pending.get(url.as_str()).is_some_and(|queue| queue.is_empty()) {
           pending.remove(url.as_str());
         }
-        path
-      });
+        requested
+      };
+      let path = path.or(requested);
       shell.log.shell(&format!(
         "download {} {url}{}",
         if success { "finished" } else { "failed" },

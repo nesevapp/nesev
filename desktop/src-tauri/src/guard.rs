@@ -31,6 +31,16 @@ const DIRTY_PROBE: &str = r#"(() => {
 /// one question at a time (a second ⌘Q while the sheet is open is ignored)
 static ASKING: AtomicBool = AtomicBool::new(false);
 
+/// Clears ASKING when dropped, on every path: answered, skipped, or the answer callback dropped without being called
+/// (no main thread, sheet never shown, panic), so ⌘Q/⌘R/close can't stay blocked.
+struct AskingGuard;
+
+impl Drop for AskingGuard {
+  fn drop(&mut self) {
+    ASKING.store(false, Ordering::SeqCst);
+  }
+}
+
 /// Runs `proceed` (on a background thread) unless the page in `window` has unsaved changes and the user cancels.
 pub fn confirm_discard(
   window: WebviewWindow,
@@ -40,6 +50,7 @@ pub fn confirm_discard(
   if ASKING.swap(true, Ordering::SeqCst) {
     return;
   }
+  let guard = AskingGuard;
   std::thread::spawn(move || {
     let dirty = is_dirty(&window);
     log.shell(&format!(
@@ -48,12 +59,12 @@ pub fn confirm_discard(
       dirty.map_or("no answer", |d| if d { "yes" } else { "no" })
     ));
     if dirty != Some(true) {
-      ASKING.store(false, Ordering::SeqCst);
+      drop(guard);
       proceed();
       return;
     }
     ask(&window, move |discard| {
-      ASKING.store(false, Ordering::SeqCst);
+      drop(guard);
       log.shell(if discard {
         "discard confirmed"
       } else {
@@ -94,8 +105,11 @@ fn ask(window: &WebviewWindow, answer: impl FnOnce(bool) + Send + 'static) {
 
   let answer = Mutex::new(Some(answer));
   let target = window.clone();
-  let result = window.run_on_main_thread(move || {
+  // if the closure can't be scheduled it's dropped, and the AskingGuard inside `answer` with it
+  let _ = window.run_on_main_thread(move || {
+    // returning without calling `answer` drops it (and its AskingGuard): nothing happens, the next ⌘Q asks again
     let Some(mtm) = MainThreadMarker::new() else { return };
+    // no native window left: nothing to protect, proceed
     let Ok(ns_window) = target.ns_window() else {
       if let Some(f) = answer.lock().unwrap().take() {
         f(true);
@@ -121,9 +135,6 @@ fn ask(window: &WebviewWindow, answer: impl FnOnce(bool) + Send + 'static) {
     });
     alert.beginSheetModalForWindow_completionHandler(ns_window, Some(&handler));
   });
-  if result.is_err() {
-    ASKING.store(false, Ordering::SeqCst);
-  }
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -25,6 +25,12 @@ use crate::log::Log;
 const EOF_GRACE: Duration = Duration::from_millis(2000);
 const STOP_GRACE: Duration = Duration::from_secs(5);
 const STDERR_TAIL: usize = 20;
+/// How often an attached instance (another nesev serving the data dir) is checked, and how many failed HTTP checks in
+/// a row count as gone: few without a PID; many while its PID still exists (it may just be busy, e.g. a long restore,
+/// and two servers must not share a data dir; after that long the PID may also belong to another process by now).
+const WATCH_INTERVAL: Duration = Duration::from_secs(3);
+const WATCH_HTTP_FAILURES: u32 = 2;
+const WATCH_HTTP_FAILURES_PID_ALIVE: u32 = 20;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Ready {
@@ -45,7 +51,12 @@ struct Failure {
 /// What the shell shows; `Events` maps it onto the main window.
 pub enum Event {
   Ready(Url),
-  Failed { title: String, message: String },
+  /// the shell starts its own server again (back to the loading page)
+  Starting,
+  Failed {
+    title: String,
+    message: String,
+  },
 }
 
 pub trait Events: Send + Sync + 'static {
@@ -267,7 +278,7 @@ impl Sidecar {
     self.events.sidecar_event(Event::Ready(url));
   }
 
-  fn on_exit(&self, generation: u64, status: ExitStatus) {
+  fn on_exit(self: &Arc<Self>, generation: u64, status: ExitStatus) {
     let (ready, error, tail) = {
       let mut state = self.state.lock().unwrap();
       if state.generation != generation {
@@ -293,6 +304,7 @@ impl Sidecar {
         if !status.success() {
           self.log.shell("attached, but the child exited with an error (ignored)");
         }
+        self.watch_attached(generation, r.clone());
         return;
       }
       (_, Some(message)) => Event::Failed {
@@ -322,6 +334,101 @@ impl Sidecar {
     };
     self.events.sidecar_event(failure);
   }
+}
+
+impl Sidecar {
+  /// The app shows another nesev's server (attached). When that one stops, the data dir is free again: start the
+  /// app's own server (its usual error page if that fails; the new server checks <data dir>/server.json itself and
+  /// attaches again if the other one still answers). Gone = its PID no longer exists (kill 0 → ESRCH), or failed
+  /// `GET /api/setup/status` in a row (WATCH_HTTP_FAILURES, or WATCH_HTTP_FAILURES_PID_ALIVE while the PID exists).
+  /// The other process is only ever probed, never signalled.
+  fn watch_attached(self: &Arc<Self>, generation: u64, ready: Ready) {
+    let Ok(url) = Url::parse(&ready.url) else { return };
+    let this = self.clone();
+    thread::spawn(move || {
+      let mut http_failures = 0;
+      loop {
+        thread::sleep(WATCH_INTERVAL);
+        if this.quitting.load(Ordering::SeqCst) || this.state.lock().unwrap().generation != generation {
+          return;
+        }
+        let pid_alive = ready.pid.map(pid_exists);
+        if pid_alive == Some(false) {
+          break;
+        }
+        if answers_http(&url) {
+          http_failures = 0;
+          continue;
+        }
+        http_failures += 1;
+        if http_failures == 1 {
+          this.log.shell(&format!("attached server {url} does not answer"));
+        }
+        let limit = if pid_alive == Some(true) {
+          WATCH_HTTP_FAILURES_PID_ALIVE
+        } else {
+          WATCH_HTTP_FAILURES
+        };
+        if http_failures >= limit {
+          break;
+        }
+      }
+      if this.quitting.load(Ordering::SeqCst) || this.state.lock().unwrap().generation != generation {
+        return;
+      }
+      this.log.shell(&format!(
+        "attached server {url} (pid {:?}) is gone: starting the app's own server",
+        ready.pid
+      ));
+      this.events.sidecar_event(Event::Starting);
+      this.start();
+    });
+  }
+}
+
+/// kill(pid, 0): signal 0 only checks existence and permission, nothing is sent.
+fn pid_exists(pid: u32) -> bool {
+  let Ok(pid) = libc::pid_t::try_from(pid) else {
+    return false;
+  };
+  if pid <= 0 {
+    return false;
+  }
+  let r = unsafe { libc::kill(pid, 0) };
+  r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// A plain HTTP/1.0 GET of /api/setup/status (served by nesev in every mode) with short timeouts; any 2xx-4xx status
+/// line counts as alive.
+fn answers_http(url: &Url) -> bool {
+  use std::io::Write;
+  use std::net::{TcpStream, ToSocketAddrs};
+  let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
+    return false;
+  };
+  let Some(addr) = (host, port).to_socket_addrs().ok().and_then(|mut a| a.next()) else {
+    return false;
+  };
+  let timeout = Duration::from_secs(2);
+  let Ok(mut stream) = TcpStream::connect_timeout(&addr, timeout) else {
+    return false;
+  };
+  let _ = stream.set_read_timeout(Some(timeout));
+  let _ = stream.set_write_timeout(Some(timeout));
+  let request = format!("GET /api/setup/status HTTP/1.0\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
+  if stream.write_all(request.as_bytes()).is_err() {
+    return false;
+  }
+  let mut status = [0u8; 12];
+  let mut read = 0;
+  while read < status.len() {
+    match stream.read(&mut status[read..]) {
+      Ok(0) | Err(_) => break,
+      Ok(n) => read += n,
+    }
+  }
+  let line = String::from_utf8_lossy(&status[..read]);
+  line.starts_with("HTTP/") && line.get(9..10).is_some_and(|d| matches!(d, "2" | "3" | "4"))
 }
 
 /// stdin EOF, SIGTERM after EOF_GRACE, SIGKILL after STOP_GRACE – always only this child's PID.

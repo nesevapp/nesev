@@ -64,6 +64,7 @@ impl Events for MainWindowEvents {
     };
     let url = match event {
       Event::Ready(url) => url,
+      Event::Starting => app_page(&[]),
       Event::Failed { title, message } => {
         if let Some(log) = self.log.get() {
           log.shell(&format!("showing error: {title}: {message}"));
