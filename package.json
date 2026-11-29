@@ -24,6 +24,8 @@
     "build": "vite build",
     "start": "NODE_ENV=production bun src/server/index.ts",
     "build:binary": "bun scripts/build-binary.ts",
+    "desktop:dev": "bun scripts/build-desktop.ts --dev",
+    "desktop:build": "bun scripts/build-desktop.ts",
     "cli": "bun src/cli/main.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "bun src/server/db/migrate.ts",
@@ -67,6 +69,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "4.3.3",
+    "@tauri-apps/cli": "2.13.0",
     "@types/bun": "1.4.4",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
