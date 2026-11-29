@@ -82,3 +82,15 @@ If you know the answer to one of these, or find a rule nesev gets wrong, please 
       private use as Eigenverbrauch is not modelled;
     - PKW: no Vorsteuer and no Angemessenheitsgrenze check; the share applies to the full cost;
     - there are no default shares (e.g. for telephone/internet); the editor only suggests the supplier's last share.
+
+## Invoice import
+
+14. A storno of an invoice outside nesev (e.g. last year's, from the old tool) asks whether that invoice was paid:
+    paid → the storno reduces EAR and Ist-UVA at its date (refund or offset); not paid → no EAR/Ist effect, the
+    Soll-UVA is corrected in the storno's period (§ 16 UStG). Open: a switch from Soll to Ist between invoice and
+    storno (invoice taxed under Soll last year, storno in an Ist period) – the Soll taxation arguably still has to be
+    corrected in the storno's period, but nesev follows the basis at the storno's date, so an unpaid storno then has
+    no UVA effect at all.
+15. Credit notes are titled „Stornorechnung“ on the PDF (a „Gutschrift“ in § 11 Abs. 8 UStG is self-billing). Check
+    whether the wording and the reference („Storno zu Rechnung …“) meet § 11 Abs. 1 / § 16 requirements for your
+    case.

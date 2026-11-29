@@ -95,7 +95,8 @@ Contents: [Server, data dir and first start](#server-data-dir-and-first-start) �
     different patterns per type. `settings.numberFormats` stores only non-default patterns.
   - Next number per (type, year) = `number_sequences.lastNumber + 1`. Raising it is always allowed (to continue
     another tool's series); lowering only down to one above the highest existing number of that type and year (read
-    with the new, the previous and the default pattern).
+    with the new, the previous and the default pattern; offers, invoices and credit notes share the number column,
+    so an imported storno RE-8/2026 counts for the invoice series).
   - `nextNumber()`/`peekNextNumber()` read the pattern inside the transaction and skip numbers already in use
     (imported invoices, another document type of the same shape: `documents.number` has one unique index across
     offers, invoices and credit notes), so finalizing never fails on the index; nesev's own sequence stays gapless.
@@ -127,7 +128,11 @@ Contents: [Server, data dir and first start](#server-data-dir-and-first-start) �
   - no code without a valid IBAN, a name or an amount > 0, nor when Einstellungen → Unternehmen → Bankverbindung →
     „Zahlen mit Code“ (`settings.paymentQr`) is off; designer previews always show it. Caption „Zahlen mit Code“
     under the code; `epcQr` / `epcQrLabel` are placeable designer variables (group Zahlung).
-- Frozen PDFs are never re-rendered. Documents have no currency field: everything is EUR. Imported invoices (below)
+- Frozen PDFs are never re-rendered. Documents have no currency field: everything is EUR.
+- Credit notes appear to the customer as **Stornorechnung** (heading, „Storno-Nr.“, „Storno zu Rechnung“,
+  „Stornobetrag“, default title „Storno zu Rechnung RE-…“): under § 11 Abs. 8 UStG a „Gutschrift“ is self-billing by
+  the customer. In the app the section stays „Gutschriften“ (action „Storno / Gutschrift erstellen“); e-invoice type
+  codes are unchanged, and PDFs frozen earlier keep their wording. Imported invoices (below)
   are never rendered at all: the refreeze skips them, rendering returns 409, exports leave out one whose PDF is
   missing, and they get no e-invoice.
 
@@ -217,11 +222,28 @@ are complete.
   RE-15/2026 with the pattern `RE-{N}/{JJJJ}` make the next invoice RE-16/2026. Numbers in another shape (e.g.
   „2026-015“) don't block the own series: the import page shows the highest imported number and links to
   Nummernkreise.
+- **Adjustment lines** after the item subtotal (Refundierung, Rabatt, Nachlass, abzüglich Anzahlung …) are items
+  with a negative amount. When the lines don't reproduce the totals, rule repairs run without the model (a quantity
+  read as 1 taken from the line total; a negative line between the subtotal and the net total added as an item,
+  also when label and amount are split over two text lines) and are kept only if the totals then match exactly;
+  they are marked amber in the review.
+- **Stornos** (Stornorechnung, Rechnungskorrektur, Gutschrift headings or negative totals, plus the referenced
+  invoice number) become credit notes with positive amounts and their verbatim number, which may be in the invoice
+  series (e.g. RE-8/2026; `nextNumber()` skips it, and Nummernkreise count it):
+  - referenced invoice in nesev → linked (`parentId`), client snapshot and tax mode from the invoice, the same checks
+    as `checkCreditNote` (tax mode, not more than the invoice's gross, not before the invoice), the invoice is settled
+    like by a finalized credit note; undoing the storno re-settles it;
+  - referenced invoice outside nesev (e.g. last year's from the old tool) → standalone credit note (no `parentId`),
+    client and tax mode from the form, title „Storno zu Rechnung <Nr>“, revenue reduced in its own period. The user
+    must state whether that invoice was paid (`documents.externalInvoicePaid`): paid → the storno reduces EAR and
+    Ist-UVA at its date; not paid → no EAR/Ist effect, only the Soll-UVA is corrected. Change it by undoing and
+    re-importing. If the number is a finalized invoice in nesev, the storno must be linked.
 - Imported invoices carry an „Importiert“ badge and otherwise behave like finalized ones (reports, reminders, credit
   notes, bank matching). „Import rückgängig machen“ deletes the invoice while no credit note, reminder or bank
   allocation references it; the PDF goes back to staging („analyzed“). A client created by the import stays.
 - Limits: cent differences when the old tool rounded VAT per line (import only with the confirmation), embedded
-  ZUGFeRD XML is not read, text is cut at 14k characters, no multi-page or non-EUR tests.
+  ZUGFeRD XML is not read, text is cut at 14k characters, no multi-page or non-EUR tests; one storno refers to one
+  invoice, and a reference written differently from the stored number („7/2026“ vs. „RE-7/2026“) is picked by hand.
 
 ## Reminders (Mahnwesen)
 - Levels are configurable (default: Zahlungserinnerung €0, 1. Mahnung €10, 2./letzte Mahnung €20, each +7 days). The

@@ -17,6 +17,13 @@ they are called out here, and database migrations always run automatically on st
   original number and PDF. They count in UVA, ZM, EAR and the dashboard; an import can be undone while nothing
   references the invoice. Numbers in another format than your Nummernkreis don't block your own series: check the
   next number under Nummernkreise after importing.
+  - Adjustment lines after the item subtotal (Refundierung, Rabatt, …) are taken over as negative lines.
+  - Stornorechnungen are recognised and imported as credit notes with their number (also from the invoice series,
+    e.g. RE-8/2026): linked to their invoice, or standalone when the invoice isn't in nesev (e.g. last year's); then
+    you state whether that invoice was paid, which decides whether the storno reduces the EAR and the Ist-UVA.
+- **Stornorechnung:** credit notes are titled „Stornorechnung“ on the PDF (Storno-Nr., „Storno zu Rechnung“,
+  Stornobetrag), since a „Gutschrift“ in the UStG means self-billing by the customer. PDFs created earlier keep their
+  wording; in the app the section is still called „Gutschriften“.
 - **Privatanteil** for expenses and fixed assets: e.g. internet 50 % private, laptop 70 % business. Only the business
   share is a Betriebsausgabe (for assets: of the AfA) and only it gets Vorsteuer; the private part is listed
   separately in the EAR and booked to a Privatkonto in the BMD export (configurable, default 9600). New expense lines
