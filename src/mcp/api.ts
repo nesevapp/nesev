@@ -16,6 +16,7 @@ import type remindersApp from "../server/routes/reminders";
 import type searchApp from "../server/routes/search";
 import type settingsApp from "../server/routes/settings";
 import type taxApp from "../server/routes/tax";
+import type taxStatusApp from "../server/routes/tax-status";
 import type templatesApp from "../server/routes/templates";
 import type unitsApp from "../server/routes/units";
 
@@ -64,6 +65,8 @@ export function createApi(opts: { inServer?: boolean } = {}) {
     search: hc<typeof searchApp>(`${BASE}/search`, { fetch }),
     settings: hc<typeof settingsApp>(`${BASE}/settings`, { fetch }),
     tax: hc<typeof taxApp>(`${BASE}/tax`, { fetch }),
+    /** Steuerstatus history (Kleinunternehmer per date, e.g. for an expense's Vorsteuer) */
+    taxStatus: hc<typeof taxStatusApp>(`${BASE}/tax-status`, { fetch }),
     templates: hc<typeof templatesApp>(`${BASE}/templates`, { fetch }),
     units: hc<typeof unitsApp>(`${BASE}/units`, { fetch }),
   };

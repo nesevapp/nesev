@@ -10,8 +10,8 @@ import {
 } from "../../shared/accounting-export";
 import { formatDate } from "../../shared/dates";
 import { DOCUMENT_TYPE_LABELS } from "../../shared/documents";
-import { categoryLabel, deductibleTaxCents, type ExpenseCategoryKey, getExpenseCategory, VAT_TREATMENT_SHORT_LABELS, type VatTreatment } from "../../shared/expenses";
-import { roundHalfAwayFromZero } from "../../shared/money";
+import { categoryLabel, deductibleTaxCents, type ExpenseCategoryKey, expensePrivateCents, getExpenseCategory, VAT_TREATMENT_SHORT_LABELS, type VatTreatment } from "../../shared/expenses";
+import { BP_SCALE, roundHalfAwayFromZero } from "../../shared/money";
 import { formatClientNumber } from "../../shared/schemas/client";
 import { isEuCountry, TAX_MODE_LABELS, type TaxMode } from "../../shared/tax";
 import { calcTotals } from "../../shared/totals";
@@ -19,7 +19,7 @@ import type { DbOrTx } from "../db/client";
 import { bankMatches, bankTransactions, clients, documentItems, documents, expenseLines, expenses, settings } from "../db/schema";
 import { DATA_DIR } from "../lib/paths";
 import { csvAmount, csvRate, type ExportRange, listExportDocuments, neutralizeFormula, rangeLabel, toCsv } from "./export";
-import { documentPdfFileName, renderDocumentPdfWith } from "./pdf";
+import { documentPdfFileName, ImportedPdfMissingError, renderDocumentPdfWith } from "./pdf";
 import { getSettings } from "./settings";
 import { loadTaxStatus } from "./tax-status";
 import type { TaxStatusTimeline } from "../../shared/tax-status";
@@ -86,7 +86,18 @@ interface ExpenseRow {
   supplierInvoiceNumber: string;
   description: string;
   treatment: VatTreatment;
-  lines: { category: string; description: string; rateBp: number; netCents: number; taxCents: number; deductibleCents: number }[];
+  lines: {
+    category: string;
+    description: string;
+    rateBp: number;
+    netCents: number;
+    taxCents: number;
+    /** Vorsteuer (× deductibleBp × businessShareBp; 0 for Kleinunternehmer / "none") */
+    deductibleCents: number;
+    businessShareBp: number;
+    /** Privatanteil (gross, Privatentnahme): expensePrivateCents */
+    privateCents: number;
+  }[];
   /** file name inside belege/, null without receipt */
   fileName: string | null;
   attachmentPath: string | null;
@@ -171,7 +182,9 @@ function loadExpenses(db: DbOrTx, range: ExportRange, status: TaxStatusTimeline)
           netCents: l.netCents,
           taxCents,
           // Kleinunternehmer (at the Belegdatum): no Vorsteuer at all
-          deductibleCents: treatment === "none" || smallBusiness ? 0 : deductibleTaxCents({ taxCents, deductibleBp: l.deductibleBp }),
+          deductibleCents: treatment === "none" || smallBusiness ? 0 : deductibleTaxCents({ ...l, taxCents }),
+          businessShareBp: l.businessShareBp,
+          privateCents: expensePrivateCents({ ...l, taxCents }, treatment),
         };
       }),
       fileName: e.attachmentPath ? `${safeFileName(number)}${extname(e.attachmentPath).toLowerCase() || ".pdf"}` : null,
@@ -362,38 +375,49 @@ export function expenseBookings(e: ExpenseRow, s: AccountingExportSettings): Bmd
   for (const l of e.lines) {
     const konto = s.expenseAccounts[l.category as ExpenseCategoryKey] ?? s.expenseAccounts.sonstiges;
     const text = bmdText(e.supplierName, l.description || e.description || categoryLabel(l.category));
-    const line = (betragCents: number, steuerCents: number, steuercode: string, prozent: number | null) =>
-      out.push({ ...base, konto, text, betragCents, steuerCents, steuercode, prozent });
+    const line = (betragCents: number, steuerCents: number, steuercode: string, prozent: number | null, account = konto, lineText = text) =>
+      out.push({ ...base, konto: account, text: lineText, betragCents, steuerCents, steuercode, prozent });
+    // Privatanteil (Privatentnahme): booked to the Privatkonto, never with Vorsteuer
+    const privateText = bmdText("Privatanteil", e.supplierName, l.description || e.description || categoryLabel(l.category));
 
     switch (e.treatment) {
       case "domestic":
       case "import": {
         const code = e.treatment === "import" ? "34" : "2";
-        if (l.taxCents === 0) line(l.netCents, 0, code, pct(l.rateBp));
-        else if (l.deductibleCents === l.taxCents) line(l.netCents, l.taxCents, code, pct(l.rateBp));
+        if (l.taxCents === 0) {
+          if (l.netCents - l.privateCents || !l.privateCents) line(l.netCents - l.privateCents, 0, code, pct(l.rateBp));
+        } else if (l.deductibleCents === l.taxCents && !l.privateCents) line(l.netCents, l.taxCents, code, pct(l.rateBp));
         else {
-          // Partly deductible: the deductible share with Vorsteuer, the rest (net + non-deductible tax) as expense.
+          // Partly deductible / Privatanteil: the deductible share with Vorsteuer, the rest of the business share
+          // (net + non-deductible tax) as expense without tax, the Privatanteil gross on the Privatkonto.
           const net = share(l.netCents, l.deductibleCents, l.taxCents);
           if (l.deductibleCents) line(net, l.deductibleCents, code, pct(l.rateBp));
-          line(l.netCents - net + l.taxCents - l.deductibleCents, 0, "", null);
+          const rest = l.netCents - net + l.taxCents - l.deductibleCents - l.privateCents;
+          if (rest) line(rest, 0, "", null);
         }
+        if (l.privateCents) line(l.privateCents, 0, "", null, s.privateAccount, privateText);
         break;
       }
       case "reverse_charge":
       case "ig_acquisition": {
-        // Tax owed and (as far as deductible) Vorsteuer at once; steuer with the opposite sign of betrag.
+        // Tax owed and (as far as deductible) Vorsteuer at once; steuer with the opposite sign of betrag. The
+        // Privatanteil carries its share of the owed tax without Vorsteuer (code "ohne VSt") on the Privatkonto.
         const [withVst, withoutVst] = selfAssessedCodes(e);
-        if (l.deductibleCents === l.taxCents) line(l.netCents, -l.taxCents, withVst, pct(l.rateBp));
-        else if (l.deductibleCents === 0) line(l.netCents, -l.taxCents, withoutVst, pct(l.rateBp));
+        const taxB = l.privateCents ? roundHalfAwayFromZero((l.taxCents * l.businessShareBp) / BP_SCALE) : l.taxCents;
+        const netB = l.netCents - (l.privateCents - (l.taxCents - taxB));
+        if (l.deductibleCents === taxB) line(netB, -taxB, withVst, pct(l.rateBp));
+        else if (l.deductibleCents === 0) line(netB, -taxB, withoutVst, pct(l.rateBp));
         else {
-          const net = share(l.netCents, l.deductibleCents, l.taxCents);
+          const net = share(netB, l.deductibleCents, taxB);
           line(net, -l.deductibleCents, withVst, pct(l.rateBp));
-          line(l.netCents - net, -(l.taxCents - l.deductibleCents), withoutVst, pct(l.rateBp));
+          line(netB - net, -(taxB - l.deductibleCents), withoutVst, pct(l.rateBp));
         }
+        if (l.privateCents) line(l.netCents - netB, -(l.taxCents - taxB), withoutVst, pct(l.rateBp), s.privateAccount, privateText);
         break;
       }
       case "none":
-        line(l.netCents, 0, "", null);
+        if (l.netCents - l.privateCents || !l.privateCents) line(l.netCents - l.privateCents, 0, "", null);
+        if (l.privateCents) line(l.privateCents, 0, "", null, s.privateAccount, privateText);
         break;
     }
   }
@@ -527,6 +551,7 @@ export const GENERIC_COLUMNS = [
   "Steuer",
   "Brutto",
   "Vorsteuer abziehbar",
+  "Privatanteil",
   "Bezugsbeleg",
   "Lieferanten-Rechnungsnr",
   "Datei",
@@ -557,6 +582,7 @@ function genericRows(l: Loaded): string[][] {
         csvAmount(sign * g.taxCents),
         csvAmount(sign * (g.netCents + g.taxCents)),
         "",
+        "",
         d.parentNumber,
         "",
         `belege/${d.fileName}`,
@@ -582,6 +608,7 @@ function genericRows(l: Loaded): string[][] {
         // payable to the supplier: self-assessed tax isn't part of it
         csvAmount(line.netCents + (selfAssessed ? 0 : line.taxCents)),
         csvAmount(line.deductibleCents),
+        line.privateCents ? csvAmount(line.privateCents) : "",
         "",
         e.supplierInvoiceNumber,
         e.fileName ? `belege/${e.fileName}` : "",
@@ -603,6 +630,7 @@ function genericRows(l: Loaded): string[][] {
       "",
       "",
       csvAmount(p.amountCents),
+      "",
       "",
       "",
       "",
@@ -676,6 +704,8 @@ Hinweise:
   - Kontonummern und Buchungssymbole sind in nesev unter „Export → Steuerberatung“ einstellbar.
   - Gutschriften stehen als Erlösminderung im Soll (positiver Betrag), Erlöse im Haben (negativ).
   - Anlagegüter werden auf das Anlagenkonto gebucht; die AfA ist nicht enthalten.
+  - Privatanteile von Ausgaben (z.B. Internet 50 % privat) stehen brutto ohne Vorsteuer auf dem
+    Privatkonto (Privatentnahme), bei Reverse Charge / ig. Erwerb mit der geschuldeten Steuer ohne VSt-Abzug.
   - Keine Steuerberatung: alle Werte vor der Übernahme prüfen.
 `;
 
@@ -724,8 +754,14 @@ export function accountingZipStream(
         add("buchungen-bmd.csv", bmdBytes(bmdCsvText(bookingsOf(l)), l.settings.encoding), true);
         add("belege.csv", new TextEncoder().encode(toCsv(GENERIC_COLUMNS, genericRows(l))), true);
         for (const d of l.docs) {
-          const bytes = (await readFile(d.pdfPath)) ?? (await render(d.id));
-          add(`belege/${d.fileName}`, bytes, false);
+          // an imported invoice whose original PDF is missing is never rendered: left out
+          const bytes =
+            (await readFile(d.pdfPath)) ??
+            (await render(d.id).catch((err) => {
+              if (err instanceof ImportedPdfMissingError) return null;
+              throw err;
+            }));
+          if (bytes) add(`belege/${d.fileName}`, bytes, false);
         }
         for (const e of l.expenses) {
           if (!e.fileName) continue;

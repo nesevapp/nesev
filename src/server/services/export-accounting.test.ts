@@ -41,7 +41,7 @@ function setup() {
   };
   const expense = (
     vatTreatment: string,
-    lines: { net: number; rate?: number; tax?: number; deductibleBp?: number; category?: string; description?: string }[],
+    lines: { net: number; rate?: number; tax?: number; deductibleBp?: number; businessShareBp?: number; category?: string; description?: string }[],
     over: Partial<typeof expenses.$inferInsert> = {},
   ) => {
     const row = db
@@ -62,6 +62,7 @@ function setup() {
             taxRateBp: rate,
             taxCents: l.tax ?? Math.round((l.net * rate) / 10000),
             deductibleBp: l.deductibleBp ?? 10000,
+            businessShareBp: l.businessShareBp ?? 10000,
           };
         }),
       )
@@ -203,6 +204,53 @@ describe("BMD bookings", () => {
     ]);
   });
 
+  test("Privatanteil: business part with Vorsteuer, private part gross without tax on the Privatkonto", () => {
+    const { db, expense } = setup();
+    // Internet 60 € (50 + 10), 50 % betrieblich → Vorsteuer 5, Betriebsausgabe 25, privat 30
+    expense("domestic", [{ net: 5000, category: "telefon_internet", businessShareBp: 5000 }]);
+    // KFZ-like: no Vorsteuer, 70 % betrieblich of 120 → 84 expense, 36 privat
+    expense("domestic", [{ net: 10000, category: "kfz", deductibleBp: 0, businessShareBp: 7000 }]);
+    expense("none", [{ net: 3000, rate: 0, category: "versicherung", businessShareBp: 5000 }]);
+    const rows = bmdRows(db);
+    expect(rows.map((r) => [r.konto, r.steuercode, r.prozent, r.betrag, r.steuer])).toEqual([
+      ["7380", "2", "20", "25,00", "5,00"],
+      ["9600", "", "", "30,00", ""],
+      ["7335", "", "", "84,00", ""],
+      ["9600", "", "", "36,00", ""],
+      ["7700", "", "", "15,00", ""],
+      ["9600", "", "", "15,00", ""],
+    ]);
+    expect(rows[1]!.text).toBe("Privatanteil Lieferant Telefon & Internet");
+    // Kreditor: the supplier's gross in total
+    const sum = (r: (typeof rows)[number]) => Number(r.betrag!.replace(",", ".")) + Number((r.steuer || "0").replace(",", "."));
+    expect(Math.round((sum(rows[0]!) + sum(rows[1]!)) * 100)).toBe(6000);
+    // configurable account
+    updateAccountingExportSettings(db, { ...getAccountingExportSettings(db), privateAccount: "9610" });
+    expect(bmdRows(db)[1]!.konto).toBe("9610");
+  });
+
+  test("Privatanteil with reverse charge: owed tax in full, Vorsteuer only on the business part", () => {
+    const { db, expense } = setup();
+    expense("reverse_charge", [{ net: 10000, category: "software_abos", businessShareBp: 5000 }], { supplierCountry: "IE" });
+    expense("reverse_charge", [{ net: 10000, category: "software_abos", deductibleBp: 5000, businessShareBp: 5000 }], { supplierCountry: "IE" });
+    const rows = bmdRows(db);
+    expect(rows.map((r) => [r.konto, r.steuercode, r.betrag, r.steuer])).toEqual([
+      ["7840", "79", "50,00", "-10,00"],
+      ["9600", "78", "50,00", "-10,00"],
+      ["7840", "79", "25,00", "-5,00"],
+      ["7840", "78", "25,00", "-5,00"],
+      ["9600", "78", "50,00", "-10,00"],
+    ]);
+  });
+
+  test("generic CSV lists the Privatanteil", () => {
+    const { db, expense } = setup();
+    expense("domestic", [{ net: 5000, category: "telefon_internet", businessShareBp: 5000 }]);
+    const lines = genericCsv(db, RANGE, NO_PAYMENTS).replace(/^﻿/, "").trimEnd().split("\r\n");
+    expect(lines[0]).toContain("Vorsteuer abziehbar;Privatanteil;Bezugsbeleg");
+    expect(lines[1]).toContain(";50,00;10,00;60,00;5,00;30,00;;");
+  });
+
   test("Kleinunternehmer: no Vorsteuer on expenses", () => {
     const { db, expense } = setup();
     setTaxStatus(db, { smallBusiness: true });
@@ -265,9 +313,9 @@ describe("generic CSV", () => {
     const lines = genericCsv(db, RANGE, NO_PAYMENTS).replace(/^﻿/, "").trimEnd().split("\r\n");
     expect(lines[0]).toStartWith("Art;Belegnr;Belegdatum;Partner;Kundennr;Land;UID;Steuerfall;Kategorie;Steuersatz;Netto;Steuer;Brutto");
     // same date: ordered by number
-    expect(lines[1]).toBe('Gutschrift;GS-2026-0001;10.09.2026;"Wien; GmbH";K-0007;AT;;Inland (AT);Inland 20 %;20;-25,00;-5,00;-30,00;;RE-2026-0001;;belege/GS-2026-0001.pdf');
-    expect(lines[2]).toBe('Rechnung;RE-2026-0001;10.09.2026;"Wien; GmbH";K-0007;AT;;Inland (AT);Inland 20 %;20;100,00;20,00;120,00;;;;belege/RE-2026-0001.pdf');
-    expect(lines[3]).toBe("Ausgabe;ER-2026-0003;15.09.2026;Lieferant;;IE;;Reverse Charge;Software & Abos;20;10,00;2,00;10,00;2,00;;INV-9;belege/ER-2026-0003.pdf");
+    expect(lines[1]).toBe('Gutschrift;GS-2026-0001;10.09.2026;"Wien; GmbH";K-0007;AT;;Inland (AT);Inland 20 %;20;-25,00;-5,00;-30,00;;;RE-2026-0001;;belege/GS-2026-0001.pdf');
+    expect(lines[2]).toBe('Rechnung;RE-2026-0001;10.09.2026;"Wien; GmbH";K-0007;AT;;Inland (AT);Inland 20 %;20;100,00;20,00;120,00;;;;;belege/RE-2026-0001.pdf');
+    expect(lines[3]).toBe("Ausgabe;ER-2026-0003;15.09.2026;Lieferant;;IE;;Reverse Charge;Software & Abos;20;10,00;2,00;10,00;2,00;;;INV-9;belege/ER-2026-0003.pdf");
   });
 });
 

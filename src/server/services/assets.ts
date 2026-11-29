@@ -14,7 +14,7 @@ import {
   monthlyAfaOf,
 } from "../../shared/assets";
 import { formatDate, todayIso } from "../../shared/dates";
-import { deductibleTaxCents } from "../../shared/expenses";
+import { splitExpenseLine, type VatTreatment } from "../../shared/expenses";
 import type { AssetCreate, AssetDisposal, AssetUpdate } from "../../shared/schemas/asset";
 import type { DbOrTx } from "../db/client";
 import { expenseLines, expenses, type FixedAsset, fixedAssets } from "../db/schema";
@@ -333,11 +333,8 @@ export function assetPrefillFromExpense(db: DbOrTx, expenseId: number): AssetPre
   if (lines.length === 0) throw new HTTPException(400, { message: "Die Ausgabe hat keine Position der Kategorie „Anlagegüter“" });
   // Kleinunternehmer at the Belegdatum: no Vorsteuer, the asset costs gross
   const smallBusiness = taxStatusAt(db, e.issueDate).smallBusiness;
-  const noTax = e.vatTreatment === "none";
-  const totalCostCents = lines.reduce((s, l) => {
-    if (noTax) return s + l.netCents;
-    return s + l.netCents + l.taxCents - (smallBusiness ? 0 : deductibleTaxCents(l));
-  }, 0);
+  // net + non-deductible VAT (anlagen lines are always 100 % betrieblich, see privateShareProblem)
+  const totalCostCents = lines.reduce((s, l) => s + splitExpenseLine(l, e.vatTreatment as VatTreatment, smallBusiness).costCents, 0);
   const linkedCostCents = db
     .select({ cents: sql<number>`coalesce(sum(${fixedAssets.costCents}), 0)` })
     .from(fixedAssets)

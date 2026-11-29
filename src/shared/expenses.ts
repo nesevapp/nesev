@@ -5,6 +5,16 @@
 // - Each line stores netCents, taxRateBp and taxCents. taxCents is stored (not derived) so the receipt's
 //   rounding can be matched exactly; the default is expenseTaxCents(net, rate).
 // - line.deductibleBp: share of the line's tax that is deductible as Vorsteuer (10000 = fully, 0 = none).
+// - line.businessShareBp: betrieblicher Anteil of a mixed-use cost (10000 = fully betrieblich; Privatanteil =
+//   10000 − it), e.g. Internet 50 % privat. Only the business share is a Betriebsausgabe; the private part is a
+//   Privatentnahme, and its VAT is not deductible (§ 12 Abs 2 UStG; under 10 % business use no Vorsteuer at all –
+//   nesev only hints at that). Lines of category `anlagen` must stay at 10000 (the server rejects less).
+//   Every figure goes through the helpers below. With s = businessShareBp, d = deductibleBp (both / 10000) and
+//   full = net + tax (net for treatment "none"; for self-assessed treatments tax = the self-assessed tax):
+//     Vorsteuer  = round(tax × d × s)                        deductibleTaxCents (0 for Kleinunternehmer / "none")
+//     privat     = round(full × (1 − s))                     expensePrivateCents
+//     Ausgabe    = full − Vorsteuer − privat ≈ s × (full − tax × d)   expenseCostCents
+//   so Ausgabe + Vorsteuer + privat = full exactly. Self-assessed tax is still owed in full (UVA KZ 057/066/072).
 // - Cached expense totals are always calcExpenseTotals(lines, vatTreatment) (written by the server on every change):
 //     netCents   = Σ line.netCents
 //     taxCents   = Σ line.taxCents  (for reverse_charge / ig_acquisition: the self-assessed tax)
@@ -151,23 +161,101 @@ export function expenseTaxCents(netCents: number, rateBp: number): number {
   return roundHalfAwayFromZero((netCents * rateBp) / BP_SCALE);
 }
 
-/** Deductible input VAT (Vorsteuer) of a line: taxCents × deductibleBp, rounded. */
-export function deductibleTaxCents(line: { taxCents: number; deductibleBp: number }): number {
-  return roundHalfAwayFromZero((line.taxCents * line.deductibleBp) / BP_SCALE);
+/** 100 % betrieblich (no Privatanteil). */
+export const FULL_BUSINESS_SHARE_BP = BP_SCALE;
+
+/** Category whose lines can't have a Privatanteil (capitalized via the asset register). */
+export const NO_PRIVATE_SHARE_CATEGORY = "anlagen";
+
+/** Hint threshold: under 10 % business use there is no Vorsteuerabzug at all (§ 12 Abs 2 Z 1 UStG). */
+export const MIN_BUSINESS_SHARE_FOR_VAT_BP = 1000;
+
+export interface ExpenseLineShares {
+  taxCents: number;
+  deductibleBp: number;
+  businessShareBp: number;
 }
 
 /**
- * Expense cost of a line (or a pro-rata slice of one) on the EAR basis, shared by the EAR (services/tax.ts) and the
- * dashboard: net plus the VAT that is not deductible (e.g. KFZ); for a Kleinunternehmer (no Vorsteuer) all VAT is
- * cost. Treatment "none" has no VAT.
+ * Deductible input VAT (Vorsteuer) of a line: taxCents × deductibleBp × businessShareBp, rounded once. Before
+ * Kleinunternehmer / treatment "none" checks (callers apply those).
+ */
+export function deductibleTaxCents(line: ExpenseLineShares): number {
+  return roundHalfAwayFromZero((line.taxCents * line.deductibleBp * line.businessShareBp) / (BP_SCALE * BP_SCALE));
+}
+
+/** Amount the line costs in total: net + (charged or self-assessed) tax; treatment "none" has no VAT. */
+export function expenseFullCents(line: { netCents: number; taxCents: number }, treatment: VatTreatment): number {
+  return treatment === "none" ? line.netCents : line.netCents + line.taxCents;
+}
+
+/** Privatanteil of a line (no Betriebsausgabe, no Vorsteuer): full × (1 − businessShareBp), rounded. */
+export function expensePrivateCents(
+  line: { netCents: number; taxCents: number; businessShareBp: number },
+  treatment: VatTreatment,
+): number {
+  if (line.businessShareBp >= BP_SCALE) return 0;
+  return roundHalfAwayFromZero((expenseFullCents(line, treatment) * (BP_SCALE - line.businessShareBp)) / BP_SCALE);
+}
+
+/**
+ * Expense cost (Betriebsausgabe) of a line, or of a pro-rata slice of one, on the EAR basis, shared by the EAR
+ * (services/tax.ts), the dashboard and the editor: full − Vorsteuer − Privatanteil, i.e. the business share of net
+ * plus non-deductible VAT (e.g. KFZ). For a Kleinunternehmer (no Vorsteuer) all VAT of the business share is cost.
  */
 export function expenseCostCents(
-  line: { netCents: number; taxCents: number; deductibleCents: number },
+  line: { netCents: number; taxCents: number; deductibleCents: number; privateCents: number },
   treatment: VatTreatment,
   smallBusiness: boolean,
 ): number {
-  if (treatment === "none") return line.netCents;
-  return line.netCents + line.taxCents - (smallBusiness ? 0 : line.deductibleCents);
+  const vst = treatment === "none" || smallBusiness ? 0 : line.deductibleCents;
+  return expenseFullCents(line, treatment) - vst - line.privateCents;
+}
+
+export interface ExpenseLineSplit {
+  /** Betriebsausgabe */
+  costCents: number;
+  /** abziehbare Vorsteuer (0 for Kleinunternehmer / "none") */
+  deductibleCents: number;
+  /** Privatanteil (Privatentnahme) */
+  privateCents: number;
+}
+
+/** A line split into Betriebsausgabe + Vorsteuer + Privatanteil (sums to expenseFullCents exactly). */
+export function splitExpenseLine(
+  line: { netCents: number; taxCents: number; deductibleBp: number; businessShareBp: number },
+  treatment: VatTreatment,
+  smallBusiness: boolean,
+): ExpenseLineSplit {
+  const taxCents = treatment === "none" ? 0 : line.taxCents;
+  const l = { ...line, taxCents };
+  const deductibleCents = treatment === "none" || smallBusiness ? 0 : deductibleTaxCents(l);
+  const privateCents = expensePrivateCents(l, treatment);
+  return { costCents: expenseCostCents({ ...l, deductibleCents, privateCents }, treatment, smallBusiness), deductibleCents, privateCents };
+}
+
+/** Sum of splitExpenseLine over lines. */
+export function splitExpenseLines(
+  lines: readonly { netCents: number; taxCents: number; deductibleBp: number; businessShareBp: number }[],
+  treatment: VatTreatment,
+  smallBusiness: boolean,
+): ExpenseLineSplit {
+  const out: ExpenseLineSplit = { costCents: 0, deductibleCents: 0, privateCents: 0 };
+  for (const l of lines) {
+    const s = splitExpenseLine(l, treatment, smallBusiness);
+    out.costCents += s.costCents;
+    out.deductibleCents += s.deductibleCents;
+    out.privateCents += s.privateCents;
+  }
+  return out;
+}
+
+/** German 422 message when a line can't carry its Privatanteil, else null. */
+export function privateShareProblem(line: { category: string; businessShareBp: number }): string | null {
+  if (line.category === NO_PRIVATE_SHARE_CATEGORY && line.businessShareBp < BP_SCALE) {
+    return "Anlagegüter können keinen Privatanteil haben – bitte 100 % betrieblich erfassen (Privatanteile bei Anlagen mit der Steuerberatung klären).";
+  }
+  return null;
 }
 
 /** Back-calculate net and tax from a gross amount ("Brutto-Eingabe"): gross 1200 @ 20 % → { net 1000, tax 200 }. */

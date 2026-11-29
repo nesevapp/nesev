@@ -333,6 +333,8 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
         { label: "Einnahmen", amount: money(r.incomeCents) },
         { label: "Ausgaben", amount: money(r.expensesCents) },
         { label: r.profitCents >= 0 ? "Gewinn" : "Verlust", amount: money(r.profitCents) },
+        // info only: excluded from Ausgaben (Privatentnahme)
+        ...(r.privateShares.amountCents ? [{ label: "Privatanteile (keine Betriebsausgabe)", amount: money(r.privateShares.amountCents) }] : []),
       ];
       const unpaid = r.unpaid.reduce((s, u) => s + u.openCents, 0);
       const warnings = [...r.warnings, ...(r.unpaid.length ? [`${r.unpaid.length} Posten des Jahres zum Jahresende offen (${eur(unpaid)}), nicht in dieser EAR.`] : [])];
@@ -342,6 +344,9 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
         "E1a:",
         bullets(lines.map((l) => `KZ ${l.code} ${l.label}: ${l.amount.formatted}`)),
         breakdown.length ? `Kategorien:\n${bullets(breakdown.map((b) => `${b.group} / ${b.label} (KZ ${b.code}): ${b.amount.formatted}`))}` : null,
+        r.privateShares.categories.length
+          ? `Privatanteile (nicht in den Ausgaben enthalten):\n${bullets(r.privateShares.categories.map((c) => `${c.label}: ${eur(c.amountCents)}`))}`
+          : null,
         warnings.length ? `Hinweise:\n${bullets(warnings)}` : null,
         TAX_DISCLAIMER,
       ]

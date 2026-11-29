@@ -944,3 +944,32 @@ describe("Belege-Eingang", () => {
     expect(bad.text).toContain("nicht gefunden");
   });
 });
+
+describe("Privatanteil", () => {
+  test("create_expense with businessPercent: Vorsteuer, Betriebsausgabe and Privatanteil; update keeps the share; anlagen refused", async () => {
+    // Internet 60 € gross (50 net + 10 USt), 50 % betrieblich
+    const e = await callTool("create_expense", {
+      supplierName: "Magenta Telekom",
+      issueDate: "2026-02-03",
+      lines: [{ category: "telefon_internet", gross: "60,00", taxRate: 20, businessPercent: 50 }],
+    });
+    expect(e.isError).toBeFalsy();
+    expect(e.data.gross).toMatchObject({ cents: 6000 });
+    expect(e.data.lines[0]).toMatchObject({ businessPercent: 50, deductibleVat: { cents: 500 }, privateShare: { cents: 3000 }, businessExpense: { cents: 2500 } });
+    expect(e.text).toContain("50 % betrieblich");
+    expect(e.text).toContain("Privatanteil");
+
+    // new lines without businessPercent keep the line's share
+    const u = await callTool("update_expense", { id: e.data.id, lines: [{ category: "telefon_internet", gross: "72,00", taxRate: 20 }] });
+    expect(u.isError).toBeFalsy();
+    expect(u.data.lines[0]).toMatchObject({ businessPercent: 50, privateShare: { cents: 3600 } });
+
+    const asset = await callTool("create_expense", {
+      supplierName: "Computer Huber",
+      issueDate: "2026-02-03",
+      lines: [{ category: "anlagen", net: 2000, taxRate: 20, businessPercent: 60 }],
+    });
+    expect(asset.isError).toBe(true);
+    expect(asset.text).toContain("Anlagegüter können keinen Privatanteil haben");
+  });
+});

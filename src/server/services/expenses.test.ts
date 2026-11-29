@@ -8,8 +8,11 @@ import {
   calcExpenseTotals,
   deductibleTaxCents,
   defaultVatTreatment,
+  expenseFullCents,
   expenseTaxCents,
   netFromGross,
+  splitExpenseLine,
+  type VatTreatment,
 } from "../../shared/expenses";
 import type { ExpenseLineInput } from "../../shared/schemas/expense";
 import { createTestDb } from "../db/client";
@@ -23,6 +26,7 @@ import {
   removeExpenseAttachment,
   setExpenseAttachment,
   setExpensePaid,
+  supplierBusinessShares,
   supplierSuggestions,
   updateExpense,
 } from "./expenses";
@@ -38,6 +42,7 @@ const line = (over: Partial<ExpenseLineInput> = {}): ExpenseLineInput => ({
   taxRateBp: 2000,
   taxCents: 200,
   deductibleBp: 10000,
+  businessShareBp: 10000,
   ...over,
 });
 
@@ -76,8 +81,10 @@ describe("shared helpers", () => {
   });
 
   test("deductibleTaxCents applies the share", () => {
-    expect(deductibleTaxCents({ taxCents: 333, deductibleBp: 5000 })).toBe(167);
-    expect(deductibleTaxCents({ taxCents: 200, deductibleBp: 0 })).toBe(0);
+    expect(deductibleTaxCents({ taxCents: 333, deductibleBp: 5000, businessShareBp: 10000 })).toBe(167);
+    expect(deductibleTaxCents({ taxCents: 200, deductibleBp: 0, businessShareBp: 10000 })).toBe(0);
+    // one rounding for both shares: 333 × 50 % × 50 % = 83.25
+    expect(deductibleTaxCents({ taxCents: 333, deductibleBp: 5000, businessShareBp: 5000 })).toBe(83);
   });
 
   test("totals: self-assessed tax is not payable to the supplier", () => {
@@ -328,5 +335,92 @@ describe("expenses service", () => {
     // prefix matches rank before more frequently used substring matches
     expect(supplierSuggestions(db, "a1").map((s) => s.name)).toEqual(["A1 Telekom"]);
     expect(supplierSuggestions(db, "a", 1)).toHaveLength(1);
+  });
+});
+
+describe("Privatanteil (businessShareBp)", () => {
+  const internet = { netCents: 5000, taxCents: 1000, deductibleBp: 10000, businessShareBp: 5000 };
+
+  test("Internet 60 € at 50 % betrieblich: Vorsteuer 5 €, Betriebsausgabe 25 €, privat 30 €", () => {
+    expect(splitExpenseLine(internet, "domestic", false)).toEqual({ deductibleCents: 500, costCents: 2500, privateCents: 3000 });
+    expect(splitExpenseLine({ ...internet, businessShareBp: 10000 }, "domestic", false)).toEqual({ deductibleCents: 1000, costCents: 5000, privateCents: 0 });
+    expect(splitExpenseLine({ ...internet, businessShareBp: 0 }, "domestic", false)).toEqual({ deductibleCents: 0, costCents: 0, privateCents: 6000 });
+  });
+
+  test("reverse charge: self-assessed tax deductible × share, Privatanteil includes its share of the owed tax", () => {
+    // 100 € net + 20 € self-assessed, 50 %: Vorsteuer 10, cost 50, privat 60 (= 50 % of 120)
+    expect(splitExpenseLine({ netCents: 10000, taxCents: 2000, deductibleBp: 10000, businessShareBp: 5000 }, "reverse_charge", false)).toEqual({
+      deductibleCents: 1000,
+      costCents: 5000,
+      privateCents: 6000,
+    });
+  });
+
+  test("Kleinunternehmer: no Vorsteuer, business share of gross is cost", () => {
+    expect(splitExpenseLine(internet, "domestic", true)).toEqual({ deductibleCents: 0, costCents: 3000, privateCents: 3000 });
+  });
+
+  test('treatment "none": no VAT at all', () => {
+    expect(splitExpenseLine({ ...internet, taxCents: 999 }, "none", false)).toEqual({ deductibleCents: 0, costCents: 2500, privateCents: 2500 });
+  });
+
+  test("deductible share and business share combine (KFZ-like 0 % VSt.)", () => {
+    expect(splitExpenseLine({ ...internet, deductibleBp: 0 }, "domestic", false)).toEqual({ deductibleCents: 0, costCents: 3000, privateCents: 3000 });
+    expect(splitExpenseLine({ ...internet, deductibleBp: 5000 }, "domestic", false)).toEqual({ deductibleCents: 250, costCents: 2750, privateCents: 3000 });
+  });
+
+  test("rounding identity: Betriebsausgabe + Vorsteuer + Privatanteil = full amount, cost within 1 cent of s × (full − tax × d)", () => {
+    const treatments: VatTreatment[] = ["domestic", "reverse_charge", "ig_acquisition", "import", "none"];
+    let seed = 7;
+    const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648) % n);
+    for (let i = 0; i < 3000; i++) {
+      const netCents = rnd(200000) - (i % 10 === 0 ? 100000 : 0);
+      const rate = [2000, 1300, 1000, 0][rnd(4)]!;
+      const line = { netCents, taxCents: expenseTaxCents(netCents, rate) + rnd(3) - 1, deductibleBp: [10000, 5000, 0, 3333][rnd(4)]!, businessShareBp: rnd(10001) };
+      for (const t of treatments) {
+        for (const ku of [false, true]) {
+          const sp = splitExpenseLine(line, t, ku);
+          const tax = t === "none" ? 0 : line.taxCents;
+          expect(sp.costCents + sp.deductibleCents + sp.privateCents).toBe(expenseFullCents({ ...line, taxCents: tax }, t));
+          const d = t === "none" || ku ? 0 : line.deductibleBp / 10000;
+          const exact = (line.businessShareBp / 10000) * (line.netCents + tax - tax * d);
+          expect(Math.abs(sp.costCents - exact)).toBeLessThanOrEqual(1.5);
+        }
+      }
+    }
+  });
+
+  test("the share is stored, kept on updates and defaults to 100 %", () => {
+    const db = createTestDb();
+    const e = createExpense(db, { supplierName: "Magenta", issueDate: "2026-03-01", lines: [line({ category: "telefon_internet", businessShareBp: 5000 })] });
+    expect(e.lines[0]!.businessShareBp).toBe(5000);
+    // treatment switch rewrites the lines from the stored ones
+    expect(updateExpense(db, e.id, { vatTreatment: "none" }).lines[0]!.businessShareBp).toBe(5000);
+    expect(updateExpense(db, e.id, { description: "Internet" }).lines[0]!.businessShareBp).toBe(5000);
+    const { businessShareBp: _, ...withoutShare } = line();
+    expect(createExpense(db, { supplierName: "X", lines: [withoutShare] }).lines[0]!.businessShareBp).toBe(10000);
+  });
+
+  test("anlagen lines can't have a Privatanteil (422)", () => {
+    const db = createTestDb();
+    expect(statusOf(() => createExpense(db, { supplierName: "Huber", lines: [line({ category: "anlagen", businessShareBp: 6000 })] }))).toBe(422);
+    const e = createExpense(db, { supplierName: "Huber", lines: [line({ category: "anlagen" })] });
+    expect(statusOf(() => updateExpense(db, e.id, { lines: [line(), line({ category: "anlagen", businessShareBp: 9999 })] }))).toBe(422);
+    expect(() => createExpense(db, { supplierName: "Huber", lines: [line({ category: "anlagen", businessShareBp: 6000 })] })).toThrow(/Anlagegüter/);
+  });
+
+  test("supplier suggestions and shares per category: latest line of each category", () => {
+    const db = createTestDb();
+    createExpense(db, { supplierName: "Magenta", issueDate: "2026-01-01", lines: [line({ category: "telefon_internet", businessShareBp: 6000 })] });
+    createExpense(db, {
+      supplierName: "magenta ",
+      issueDate: "2026-02-01",
+      lines: [line({ category: "telefon_internet", businessShareBp: 5000 }), line({ category: "hardware_gwg", businessShareBp: 8000 })],
+    });
+    createExpense(db, { supplierName: "Other", issueDate: "2026-03-01", lines: [line({ category: "telefon_internet", businessShareBp: 1000 })] });
+    expect(supplierBusinessShares(db, " MAGENTA")).toEqual({ telefon_internet: 5000, hardware_gwg: 8000 });
+    expect(supplierBusinessShares(db, "")).toEqual({});
+    expect(supplierBusinessShares(db, "Unbekannt")).toEqual({});
+    expect(supplierSuggestions(db, "magenta")[0]).toMatchObject({ category: "telefon_internet", businessShareBp: 5000 });
   });
 });

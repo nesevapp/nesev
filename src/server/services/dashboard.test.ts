@@ -185,6 +185,19 @@ describe("getDashboard", () => {
     setTaxStatus(db, { smallBusiness: false });
     expect(computeEar(db, 2026).monthly[3]!.expensesCents).toBe(getDashboard(db, 2026, TODAY).monthly[3]!.expenseCents);
   });
+  test("expenses: only the business share counts (Privatanteil excluded), like the EAR", () => {
+    const { db } = setup();
+    const e = db
+      .insert(expenses)
+      .values({ supplierName: "Magenta", issueDate: "2026-05-10", netCents: 5000, taxCents: 1000, grossCents: 6000, paidAt: "2026-05-12" })
+      .returning()
+      .get();
+    db.insert(expenseLines).values({ expenseId: e.id, position: 0, category: "telefon_internet", netCents: 5000, taxRateBp: 2000, taxCents: 1000, businessShareBp: 5000 }).run();
+    expect(getDashboard(db, 2026, TODAY).monthly[4]!.expenseCents).toBe(2500);
+    expect(computeEar(db, 2026).monthly[4]!.expensesCents).toBe(2500);
+    setTaxStatus(db, { smallBusiness: true });
+    expect(getDashboard(db, 2026, TODAY).monthly[4]!.expenseCents).toBe(3000);
+  });
   test("expenses: anlagen lines replaced by the AfA; an asset put into service in H2 starts in July", () => {
     const { db } = setup();
     const e = db.insert(expenses).values({ supplierName: "Apple", issueDate: "2026-09-10", netCents: 250000, taxCents: 50000, grossCents: 300000 }).returning().get();

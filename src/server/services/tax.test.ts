@@ -66,7 +66,7 @@ function setup(status: Parameters<typeof setTaxStatus>[1] = {}) {
 
   const expense = (
     vatTreatment: string,
-    lines: { net: number; rate?: number; tax?: number; deductibleBp?: number; category?: string }[],
+    lines: { net: number; rate?: number; tax?: number; deductibleBp?: number; businessShareBp?: number; category?: string }[],
     over: Partial<typeof expenses.$inferInsert> = {},
   ) => {
     const row = db
@@ -86,6 +86,7 @@ function setup(status: Parameters<typeof setTaxStatus>[1] = {}) {
             taxRateBp: rate,
             taxCents: l.tax ?? Math.round((l.net * rate) / 10000),
             deductibleBp: l.deductibleBp ?? 10000,
+            businessShareBp: l.businessShareBp ?? 10000,
           };
         }),
       )
@@ -443,5 +444,77 @@ describe("EAR", () => {
     const r = computeEar(db, 2026);
     expect(r.gross).toBe(true);
     expect(r.expensesCents).toBe(12000);
+  });
+});
+
+describe("Privatanteil (businessShareBp)", () => {
+  test("Internet 60 € at 50 % betrieblich: KZ 060 5 €, EAR cost 25 €, Privatanteil 30 € listed separately", () => {
+    const { db, expense } = setup();
+    expense("domestic", [{ net: 5000, category: "telefon_internet", businessShareBp: 5000 }], { paidAt: "2026-02-20" });
+    expense("domestic", [{ net: 10000, category: "buero" }], { paidAt: "2026-02-20" });
+    const r = v(db);
+    expect(r["060"]!.amount).toBe(500 + 2000);
+    const ear = computeEar(db, 2026);
+    expect(ear.expensesCents).toBe(2500 + 10000);
+    expect(ear.groups.flatMap((g) => g.categories).find((c) => c.key === "telefon_internet")!.amountCents).toBe(2500);
+    expect(ear.e1a.find((e) => e.kz === "9230")!.amountCents).toBe(2500 + 10000);
+    expect(ear.privateShares.amountCents).toBe(3000);
+    expect(ear.privateShares.categories).toEqual([
+      { key: "telefon_internet", label: "Telefon & Internet", amountCents: 3000, sources: [{ id: 1, number: "ER-1", date: "2026-02-20", party: "Lieferant", amountCents: 3000 }] },
+    ]);
+    expect(ear.monthly[1]!.expensesCents).toBe(12500);
+    expect(earCsv(ear)).toContain("Privatanteile (keine Betriebsausgabe);;Telefon & Internet;;30,00");
+  });
+
+  test("partial payments split the Privatanteil pro rata; cost + Vorsteuer + privat = paid", () => {
+    const { db, expense, pay } = setup();
+    const e = expense("domestic", [{ net: 5000, category: "telefon_internet", businessShareBp: 5000 }]);
+    pay({ expenseId: e.id }, "2026-03-01", 2000);
+    pay({ expenseId: e.id }, "2027-01-10", 4000);
+    const [a, b] = [computeEar(db, 2026), computeEar(db, 2027)];
+    expect(a.privateShares.amountCents + b.privateShares.amountCents).toBe(3000);
+    expect(a.expensesCents + b.expensesCents).toBe(2500);
+    expect(a.privateShares.amountCents).toBe(1000);
+    expect(a.expensesCents).toBe(833); // 2000 × 2500 / 6000
+  });
+
+  test("reverse charge at 50 %: tax owed in full (KZ 057), deductible × share (KZ 066)", () => {
+    const { db, expense } = setup();
+    expense("reverse_charge", [{ net: 10000, businessShareBp: 5000 }], { supplierCountry: "IE", paidAt: "2026-02-20" });
+    expense("ig_acquisition", [{ net: 10000, businessShareBp: 5000 }], { supplierCountry: "DE", paidAt: "2026-02-20" });
+    const r = v(db);
+    expect(r["057"]!.amount).toBe(2000);
+    expect(r["066"]!.amount).toBe(1000);
+    expect(r["072"]).toEqual({ amount: 10000, tax: 2000 });
+    expect(r["065"]!.amount).toBe(1000);
+    expect(r["095"]!.amount).toBe(2000 + 2000 - 1000 - 1000);
+    const ear = computeEar(db, 2026);
+    expect(ear.expensesCents).toBe(5000 + 5000);
+    expect(ear.privateShares.amountCents).toBe(6000 + 6000);
+  });
+
+  test("Kleinunternehmer: no Vorsteuer, half of the gross is cost, half private", () => {
+    const { db, expense } = setup({ smallBusiness: true });
+    expense("domestic", [{ net: 5000, category: "telefon_internet", businessShareBp: 5000 }], { paidAt: "2026-02-20" });
+    expect(v(db)["060"]).toBeUndefined();
+    const ear = computeEar(db, 2026);
+    expect(ear.expensesCents).toBe(3000);
+    expect(ear.privateShares.amountCents).toBe(3000);
+  });
+
+  test('treatment "none": half of the net', () => {
+    const { db, expense } = setup();
+    expense("none", [{ net: 5000, rate: 0, category: "versicherung", businessShareBp: 5000 }], { paidAt: "2026-02-20" });
+    const ear = computeEar(db, 2026);
+    expect(ear.expensesCents).toBe(2500);
+    expect(ear.privateShares).toMatchObject({ amountCents: 2500, categories: [{ key: "versicherung", amountCents: 2500 }] });
+  });
+
+  test("no Privatanteil: no rows, CSV unchanged", () => {
+    const { db, expense } = setup();
+    expense("domestic", [{ net: 5000 }], { paidAt: "2026-02-20" });
+    const ear = computeEar(db, 2026);
+    expect(ear.privateShares).toEqual({ amountCents: 0, categories: [] });
+    expect(earCsv(ear)).not.toContain("Privatanteile");
   });
 });
