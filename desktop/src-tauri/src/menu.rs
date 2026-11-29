@@ -13,6 +13,7 @@ const ZOOM_IN: &str = "zoom-in";
 const ZOOM_OUT: &str = "zoom-out";
 const ZOOM_RESET: &str = "zoom-reset";
 const SHOW_LOG: &str = "show-log";
+pub const QUIT: &str = "quit";
 
 const ZOOM_STEPS: [f64; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
 
@@ -40,7 +41,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
       &PredefinedMenuItem::hide_others(app, Some("Andere ausblenden"))?,
       &PredefinedMenuItem::show_all(app, Some("Alle einblenden"))?,
       &PredefinedMenuItem::separator(app)?,
-      &PredefinedMenuItem::quit(app, Some("nesev beenden"))?,
+      // own item instead of the predefined one: quitting asks first when the page has unsaved changes
+      &MenuItem::with_id(app, QUIT, "nesev beenden", true, Some("CmdOrCtrl+Q"))?,
     ],
   )?;
   let file_menu = Submenu::with_items(
@@ -123,6 +125,9 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 }
 
 pub fn handle(app: &AppHandle, shell: &Shell, id: &str) {
+  if id == QUIT {
+    return crate::quit(app);
+  }
   let Some(window) = focused_window(app) else { return };
   match id {
     OPEN_IN_BROWSER => {
@@ -138,7 +143,10 @@ pub fn handle(app: &AppHandle, shell: &Shell, id: &str) {
       }
     }
     RELOAD => {
-      let _ = window.reload();
+      let target = window.clone();
+      crate::guard::confirm_discard(window, shell.log.clone(), move || {
+        let _ = target.reload();
+      });
     }
     ZOOM_IN | ZOOM_OUT | ZOOM_RESET => {
       let mut zoom = shell.zoom.lock().unwrap();

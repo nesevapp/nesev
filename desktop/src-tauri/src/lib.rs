@@ -1,6 +1,7 @@
 //! nesev desktop shell: runs the nesev server (`nesev desktop`, bundled as a sidecar binary next to this executable)
 //! and shows its web UI in the system webview. See desktop/README.md.
 
+mod guard;
 mod log;
 mod menu;
 mod sidecar;
@@ -93,6 +94,17 @@ fn open_log(app: AppHandle) {
   app.state::<Arc<Shell>>().reveal_log(&app);
 }
 
+/// Menu "nesev beenden" (⌘Q): asks first when the main window's page has unsaved changes.
+pub fn quit(app: &AppHandle) {
+  let Some(main) = app.get_webview_window(MAIN) else {
+    app.exit(0);
+    return;
+  };
+  let log = app.state::<Arc<Shell>>().log.clone();
+  let handle = app.clone();
+  guard::confirm_discard(main, log, move || handle.exit(0));
+}
+
 fn show_main(app: &AppHandle) {
   if let Some(window) = app.get_webview_window(MAIN) {
     let _ = window.unminimize();
@@ -139,9 +151,24 @@ pub fn run() {
       menu::handle(app, &shell, event.id().as_ref());
     })
     .on_window_event(|window, event| {
-      // closing the main window quits (and stops the server); document windows just close
-      if window.label() == MAIN && matches!(event, WindowEvent::Destroyed) {
-        window.app_handle().exit(0);
+      if window.label() != MAIN {
+        return;
+      }
+      match event {
+        // closing the main window asks first when its page has unsaved changes, then destroys it (no new event)
+        WindowEvent::CloseRequested { api, .. } => {
+          api.prevent_close();
+          if let Some(main) = window.app_handle().get_webview_window(MAIN) {
+            let log = window.app_handle().state::<Arc<Shell>>().log.clone();
+            let target = main.clone();
+            guard::confirm_discard(main, log, move || {
+              let _ = target.destroy();
+            });
+          }
+        }
+        // closing the main window quits (and stops the server); document windows just close
+        WindowEvent::Destroyed => window.app_handle().exit(0),
+        _ => {}
       }
     })
     .setup(|app| {

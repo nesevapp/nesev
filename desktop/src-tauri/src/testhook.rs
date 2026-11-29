@@ -7,6 +7,8 @@
 //! - `probe.<n>.<label>`: content is a JS expression evaluated in that window; the result goes to the log.
 //! - `menu.<n>.<id>`: runs a menu item (open-in-browser, reload, zoom-in, zoom-out, zoom-reset, show-log) in the
 //!   window labelled by the file's content (default: main).
+//! - `dialog.<n>`: content is a button title; clicks it in the main window's sheet (unsaved-changes question).
+//!   `state.json` lists the sheet's buttons as `sheet`.
 //! - `resize.<n>`: content `<width> <height>`; resizes the main window (logical px).
 //! - `quit.<n>`: app.exit(0); `terminate.<n>`: NSApp terminate (like Cmd+Q); `close.<n>`: closes the window
 //!   labelled by the content (default: main).
@@ -101,6 +103,22 @@ pub fn start(app: &AppHandle) {
               let _ = w.set_size(tauri::LogicalSize::new(*width, *height));
             }
           }
+          // the main window's sheet (the unsaved-changes question): click the button with that title
+          #[cfg(target_os = "macos")]
+          ["dialog", ..] => {
+            let title = content.trim().to_string();
+            if let Some(w) = app.get_webview_window("main") {
+              let log = shell.log.clone();
+              let w2 = w.clone();
+              let _ = w.run_on_main_thread(move || {
+                let clicked = sheet_buttons(&w2, Some(&title));
+                log.shell(&format!(
+                  "testhook: dialog button {title:?} clicked: {}",
+                  !clicked.is_empty()
+                ));
+              });
+            }
+          }
           ["probe", _, label] => {
             if let Some(w) = app.get_webview_window(label) {
               let log = shell.log.clone();
@@ -163,8 +181,12 @@ pub fn start(app: &AppHandle) {
           })
         })
         .collect();
-      let state =
-        serde_json::json!({ "server": shell.sidecar.server_url().map(|u| u.to_string()), "windows": windows });
+      let sheet = sheet_state(&app);
+      let state = serde_json::json!({
+        "server": shell.sidecar.server_url().map(|u| u.to_string()),
+        "windows": windows,
+        "sheet": sheet,
+      });
       let _ = std::fs::write(dir.join("state.json"), serde_json::to_string_pretty(&state).unwrap());
     }
   });
@@ -235,4 +257,76 @@ pub fn redirect_download(destination: &mut PathBuf) {
     n += 1;
   }
   *destination = target;
+}
+
+/// Button titles of the main window's attached sheet (blocking on the main thread for a moment).
+fn sheet_state(app: &AppHandle) -> Vec<String> {
+  #[cfg(target_os = "macos")]
+  {
+    let Some(w) = app.get_webview_window("main") else {
+      return vec![];
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let w2 = w.clone();
+    let _ = w.run_on_main_thread(move || {
+      let _ = tx.send(sheet_buttons(&w2, None));
+    });
+    rx.recv_timeout(Duration::from_millis(500)).unwrap_or_default()
+  }
+  #[cfg(not(target_os = "macos"))]
+  {
+    let _ = app;
+    vec![]
+  }
+}
+
+/// Main thread only. Titles of the buttons in the window's attached sheet; with `click`, clicks the one titled so.
+#[cfg(target_os = "macos")]
+fn sheet_buttons(window: &tauri::WebviewWindow, click: Option<&str>) -> Vec<String> {
+  use objc2::msg_send;
+  use objc2::runtime::{AnyClass, AnyObject};
+  use objc2_foundation::NSString;
+
+  fn collect(view: &AnyObject, out: &mut Vec<*mut AnyObject>) {
+    unsafe {
+      let button_class = AnyClass::get(c"NSButton").unwrap();
+      let is_button: bool = msg_send![view, isKindOfClass: button_class];
+      if is_button {
+        out.push(view as *const AnyObject as *mut AnyObject);
+      }
+      let subviews: *mut AnyObject = msg_send![view, subviews];
+      let count: usize = msg_send![&*subviews, count];
+      for i in 0..count {
+        let child: *mut AnyObject = msg_send![&*subviews, objectAtIndex: i];
+        collect(&*child, out);
+      }
+    }
+  }
+
+  let Ok(ns_window) = window.ns_window() else {
+    return vec![];
+  };
+  unsafe {
+    let ns_window = &*(ns_window as *mut AnyObject);
+    let sheet: *mut AnyObject = msg_send![ns_window, attachedSheet];
+    if sheet.is_null() {
+      return vec![];
+    }
+    let content: *mut AnyObject = msg_send![&*sheet, contentView];
+    let mut buttons = Vec::new();
+    collect(&*content, &mut buttons);
+    let mut titles = Vec::new();
+    for b in buttons {
+      let title: *mut NSString = msg_send![&*b, title];
+      let title = (*title).to_string();
+      if title.is_empty() {
+        continue;
+      }
+      if click == Some(title.as_str()) {
+        let _: () = msg_send![&*b, performClick: std::ptr::null_mut::<AnyObject>()];
+      }
+      titles.push(title);
+    }
+    titles
+  }
 }

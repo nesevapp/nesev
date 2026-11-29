@@ -44,7 +44,7 @@ NESEV_DATA_DIR=/tmp/nesev-x/data NESEV_CONFIG_DIR=/tmp/nesev-x/cfg NESEV_API_URL
   `NESEV_ERROR {"message"}` + exit 1 → error page with "Erneut versuchen". `attached: true` (another nesev serves the
   data dir) → load that URL; the child's exit 0 is expected and that server is never stopped by the app. An exit after
   ready is shown as "nesev wurde unerwartet beendet" with restart.
-- **Quit** (Cmd+Q, closing the main window, logout): stdin EOF, SIGTERM after 2 s, SIGKILL after 5 s, always only
+- **Quit** (⌘Q, closing the main window, logout; the first two ask about unsaved changes, see below): stdin EOF, SIGTERM after 2 s, SIGKILL after 5 s, always only
   the child's PID. If the app itself is killed, the server sees stdin EOF and stops.
 - **Log**: `~/Library/Logs/app.nesev.desktop/nesev.log` (server stdout/stderr + shell events, rotated at 5 MB);
   Hilfe → "Protokoll im Finder zeigen".
@@ -54,6 +54,13 @@ NESEV_DATA_DIR=/tmp/nesev-x/data NESEV_CONFIG_DIR=/tmp/nesev-x/cfg NESEV_API_URL
   WebKit configuration; closing it leaves the app running. Downloads (Content-Disposition: attachment, `<a download>`)
   go to ~/Downloads (numbered on collision) with a small notice in the page ("Im Finder zeigen"). The webview's native
   file-drop handler is off so HTML drag & drop (receipts) works.
+- **Unsaved changes** (`src/guard.rs`): WKWebView shows no beforeunload prompt, so before Neu laden (⌘R), closing
+  the main window (⌘W, close button) and nesev beenden (⌘Q, app menu) the shell asks the page: it dispatches a
+  cancelable synthetic `beforeunload` (twice, TanStack ignores the first one after an external link click) and reads
+  `defaultPrevented`, which the router's blockers (`enableBeforeUnload`, UnsavedChangesGuard) set while a form is
+  dirty. Dirty → native sheet "Ungespeicherte Änderungen verwerfen?" (Verwerfen / Abbrechen); no answer within 1 s
+  (hung page) or the shell's own page → proceed. Not covered: Beenden from the Dock menu, logout/shutdown and the
+  webview context menu's reload (they bypass the shell's menu).
 - **IPC**: only the shell's own page can call its two commands (`restart`, `open_log`); the nesev web UI on 127.0.0.1
   is a remote origin without any capability (tested: every invoke is rejected). The opener plugin's click
   interceptor is disabled for the same reason (it would route `target=_blank` through IPC).
@@ -66,7 +73,8 @@ NESEV_DATA_DIR=/tmp/nesev-x/data NESEV_CONFIG_DIR=/tmp/nesev-x/cfg NESEV_API_URL
 
 Debug builds have a test hook (`src/testhook.rs`, not in release builds): with `NESEV_DESKTOP_TEST_DIR=<dir>` the
 shell evaluates `<label>.<n>.js` files in that window, performs real (trusted) clicks from `click.<n>` files
-(`main <css selector>`), runs menu items (`menu.<n>.<id>`), `probe`s JS values into the log, quits
+(`main <css selector>`), runs menu items (`menu.<n>.<id>`), answers the unsaved-changes sheet (`dialog.<n>` with the
+button title; `state.json` lists the open sheet's buttons), `probe`s JS values into the log, quits
 (`quit`/`terminate`/`close`), saves downloads to `<dir>/downloads/` and writes `state.json` (windows, URLs, zoom).
 With `desktop/test/fake-sidecar.sh` as sidecar (`FAKE_SIDECAR_MODE`=ok|error|silent-exit|attach|crash|stubborn|slow)
 this covers links, popups, downloads, errors, crash, attach and the kill fallback.
