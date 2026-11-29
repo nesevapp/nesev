@@ -127,7 +127,9 @@ Contents: [Server, data dir and first start](#server-data-dir-and-first-start) �
   - no code without a valid IBAN, a name or an amount > 0, nor when Einstellungen → Unternehmen → Bankverbindung →
     „Zahlen mit Code“ (`settings.paymentQr`) is off; designer previews always show it. Caption „Zahlen mit Code“
     under the code; `epcQr` / `epcQrLabel` are placeable designer variables (group Zahlung).
-- Frozen PDFs are never re-rendered. Documents have no currency field: everything is EUR.
+- Frozen PDFs are never re-rendered. Documents have no currency field: everything is EUR. Imported invoices (below)
+  are never rendered at all: the refreeze skips them, rendering returns 409, exports leave out one whose PDF is
+  missing, and they get no e-invoice.
 
 ## E-invoices
 `lib/einvoice/`, `services/einvoice.ts`, `/api/einvoice`.
@@ -191,6 +193,35 @@ Contents: [Server, data dir and first start](#server-data-dir-and-first-start) �
   - A line „davon bereits eingegangen“ shows the paid part (invoices marked paid: gross − credit notes; otherwise bank
     allocations via `invoicePaymentStates`, capped at what is due). The hint text says that not every turnover
     counts (Hilfsgeschäfte …) and that this is a planning aid, not tax advice.
+
+## Invoice import (earlier invoices from PDF)
+`services/document-import*.ts`, `/api/document-imports`, `/invoices/import` („Importieren“ on the invoice list). For
+users switching from another tool mid-year, so the year's figures (UVA, ZM, EAR, dashboard, Kleinunternehmergrenze)
+are complete.
+- **Upload** stages PDFs (≤ 20 MB) to `<data dir>/imports/<sha12>-<name>.pdf` (`document_imports`, deduped by
+  sha256; a dismissed file comes back on re-upload) and never analyses.
+- **Analysis** only on explicit action („Analysieren“, „Hochladen + analysieren“): one worker at a time, interrupted
+  runs recovered at start (`main.ts`), 2 attempts. Pipeline: PDF text layer → Apple Vision OCR (scans) → rules +
+  the local model through the llama lease (owner „ocr“, text mode, ≥ 16k context) with its own prompt and schema for
+  an **outgoing** invoice (the user is the seller). Own name, UID and IBAN are dropped from the client, as are UIDs or
+  e-mails not in the text and an invented subject or service period; the tax mode comes from the notes, the printed
+  VAT and the client. The lines must reproduce the printed totals through `calcTotals`; otherwise the fallback is one
+  line per tax rate („Leistungen lt. Rechnung <Nr>“).
+- **Review** (`/invoices/import/$id`): the PDF next to a prefilled form with confidence dots; existing client (UID,
+  then name) or „Neuen Kunden anlegen“; tax mode, line items, „berechnet / laut PDF / Differenz“ (a gross difference
+  blocks the import unless confirmed, checked on the server too), „Bereits bezahlt am“; then the next PDF.
+- **Import** = one transaction: a finalized invoice with `source = "import"`, the number verbatim (unique across all
+  documents, else 409), the client snapshot as printed, the seller snapshot from the settings, cached totals, paid
+  through the same path as „Als bezahlt markieren“, and the original PDF as frozen PDF (`pdfs/import-<number>.pdf`,
+  `/` replaced). It never calls `nextNumber()`; `nextNumber()` skips numbers already in use, so imported RE-1/2026 …
+  RE-15/2026 with the pattern `RE-{N}/{JJJJ}` make the next invoice RE-16/2026. Numbers in another shape (e.g.
+  „2026-015“) don't block the own series: the import page shows the highest imported number and links to
+  Nummernkreise.
+- Imported invoices carry an „Importiert“ badge and otherwise behave like finalized ones (reports, reminders, credit
+  notes, bank matching). „Import rückgängig machen“ deletes the invoice while no credit note, reminder or bank
+  allocation references it; the PDF goes back to staging („analyzed“). A client created by the import stays.
+- Limits: cent differences when the old tool rounded VAT per line (import only with the confirmation), embedded
+  ZUGFeRD XML is not read, text is cut at 14k characters, no multi-page or non-EUR tests.
 
 ## Reminders (Mahnwesen)
 - Levels are configurable (default: Zahlungserinnerung €0, 1. Mahnung €10, 2./letzte Mahnung €20, each +7 days). The
@@ -500,7 +531,7 @@ the link on the empty dashboard.
 
 ## Data, export & backups
 - The data dir (see [above](#server-data-dir-and-first-start)) holds `nesev.db` (SQLite, WAL), `pdfs/` (frozen PDFs),
-  `receipts/` (by year, plus `inbox/`), `assets/` (logo, letterhead), `backups/` and `bin/` (helpers compiled on first
+  `receipts/` (by year, plus `inbox/`), `imports/` (staged PDFs of the invoice import; in backups and restore), `assets/` (logo, letterhead), `backups/` and `bin/` (helpers compiled on first
   use, e.g. the Apple Vision OCR helper).
 - Every DB transaction is `BEGIN IMMEDIATE` (default in `db/client.ts`) with WAL + `busy_timeout`, so the MCP process
   can write concurrently. Migrations run when the server (or MCP server) opens the DB.

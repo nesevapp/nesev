@@ -37,16 +37,17 @@ Bun · Hono (typed RPC via `hc`, `AppType`) · SQLite (`bun:sqlite`) + Drizzle �
 - `src/web/features/<x>/` – `routes.tsx`, pages, components. Routes are registered in `src/web/app/router.tsx`, nav in `app-shell.tsx`.
 - `src/mcp/` – stdio MCP server: calls the Hono app in-process via typed `hc` clients (`api.ts`), tools in `tools/<area>.ts` via `defineTool()` (README has the convention).
 - `src/server/index.ts` – entry: resolves the data dir (or serves the first-start setup, `server/setup.ts`), then dynamically imports `src/server/main.ts` (opens the DB, starts the background work).
-- Data dir: `nesev.db`, `assets/`, `pdfs/` (frozen PDFs), `receipts/`, `backups/`, `bin/` (compiled helpers). A checkout's `data/` is gitignored.
+- Data dir: `nesev.db`, `assets/`, `pdfs/` (frozen PDFs), `receipts/`, `imports/` (staged invoice-import PDFs), `backups/`, `bin/` (compiled helpers). A checkout's `data/` is gitignored.
 
 ## Invariants – don't break these
 - Money is integer **cents**, quantity is **milli-units** (1000 = 1), rates are **basis points** (2000 = 20 %). Dates are `YYYY-MM-DD` strings. Format and parse only via `src/shared/money.ts`.
 - Totals come only from `calcTotals(items, taxMode)` (shared by UI, API and PDF). Documents cache net/tax/gross whenever items change.
-- Finalized documents are immutable: gapless number from `nextNumber()` inside the finalize transaction, client/seller snapshots, frozen PDF in `<data dir>/pdfs`. Corrections go through credit notes only.
+- Finalized documents are immutable: gapless number from `nextNumber()` inside the finalize transaction (format per Nummernkreis, `src/shared/numbering.ts`; never parse numbers assuming `RE-YYYY-NNNN`), client/seller snapshots, frozen PDF in `<data dir>/pdfs`. Corrections go through credit notes only. Imported invoices (`documents.source = "import"`) keep their verbatim number and original PDF and are never rendered.
 - Credit notes store **positive** amounts. Every revenue figure has to subtract them.
 - An invoice's open amount = gross − finalized credit notes − bank allocations (`services/bank.ts` helpers). Use those helpers; don't recompute it ad hoc.
 - Kleinunternehmer and Soll/Ist are dated (`tax_status_periods`, `src/shared/tax-status.ts`): figures take them from `loadTaxStatus(db)` per document/expense date, never from `settings.smallBusiness`/`vatBasis` (that is only today's status). Past periods must not change when a new status is added.
 - Expenses: `grossCents` = amount payable to the supplier (equals net for reverse charge / ig. Erwerb). Self-assessed tax is owed and deductible (see `src/shared/expenses.ts` header).
+- Privatanteil: expense lines and fixed assets carry `businessShareBp`; Vorsteuer, Betriebsausgabe and the private part come only from `splitExpenseLine(s)` (`src/shared/expenses.ts`) and `businessShareOf` (`src/shared/assets.ts`). `grossCents` stays the full amount payable.
 - Expense lines with category `anlagen` are capitalized, never expensed (EAR, dashboard): the AfA comes from `fixed_assets` via `src/shared/assets.ts` / `services/assets.ts`. Their input VAT stays deductible in the UVA at once.
 - Cropping a photo receipt keeps the original in `expenses.attachmentOriginalPath` (`attachmentPath` = crop); re-crops start from the original, and every replace/remove/delete cleans up both files.
 - Receipt OCR never runs on upload (nor on Belege-Eingang pickup). Analysis is queued only on explicit user action. It's fully local (PDF text, Apple Vision, a llama-server that nesev starts itself), and results never overwrite saved data automatically.

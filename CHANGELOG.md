@@ -12,6 +12,11 @@ they are called out here, and database migrations always run automatically on st
 - **Nummernkreise:** the number format and the next number can be set per document type (Einstellungen → Belege →
   Nummernkreise), e.g. `RE-{N}/{JJJJ}` starting at 16 to continue the numbers from another program. Numbers already
   in use (also imported ones) are skipped. Search, bank matching and the assistant recognise numbers in every format.
+- **Import earlier invoices from PDF** (Rechnungen → Importieren): upload the PDFs of another tool, let nesev
+  analyse them locally (on request), check the suggestions and import them as finalized invoices with their
+  original number and PDF. They count in UVA, ZM, EAR and the dashboard; an import can be undone while nothing
+  references the invoice. Numbers in another format than your Nummernkreis don't block your own series: check the
+  next number under Nummernkreise after importing.
 - **Privatanteil** for expenses and fixed assets: e.g. internet 50 % private, laptop 70 % business. Only the business
   share is a Betriebsausgabe (for assets: of the AfA) and only it gets Vorsteuer; the private part is listed
   separately in the EAR and booked to a Privatkonto in the BMD export (configurable, default 9600). New expense lines
