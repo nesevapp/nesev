@@ -591,6 +591,8 @@ export const fixedAssets = sqliteTable(
     /** Anschaffungskosten (net, plus non-deductible VAT) */
     costCents: integer("cost_cents").notNull(),
     usefulLifeYears: integer("useful_life_years").notNull(),
+    /** business share (10000 = 100 % betrieblich); only this share of the AfA / remaining book value is a Betriebsausgabe */
+    businessShareBp: integer("business_share_bp").notNull().default(10000),
     /** sold / scrapped; remaining book value is written off in that year */
     disposalDate: text("disposal_date"),
     disposalProceedsCents: integer("disposal_proceeds_cents"),
