@@ -1,6 +1,6 @@
 [package]
 name = "nesev-desktop"
-version = "0.1.4"
+version = "0.1.5"
 description = "nesev desktop shell"
 license = "AGPL-3.0-only"
 repository = "https://github.com/nesevapp/nesev"
