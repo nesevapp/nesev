@@ -15,7 +15,11 @@ export const expenseLineSchema = z.object({
   taxCents: z.number().int(),
   /** deductible share of the tax (Vorsteuer), 10000 = fully */
   deductibleBp: z.number().int().min(0).max(10000).default(10000),
-  /** betrieblicher Anteil (10000 = 100 % betrieblich, Privatanteil = 10000 − it); `anlagen` lines must keep 10000 */
+  /**
+   * betrieblicher Anteil (10000 = 100 % betrieblich, Privatanteil = 10000 − it); scales the Vorsteuer and the
+   * Betriebsausgabe. On `anlagen` lines it scales the Vorsteuer and goes to the asset (AfA × share), see
+   * src/shared/expenses.ts.
+   */
   businessShareBp: z.number().int().min(0).max(10000).default(10000),
 });
 

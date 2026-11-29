@@ -181,7 +181,7 @@ describe("cards", () => {
     ).toMatchObject({ rows: [{ cells: { name: "Miete", next: "01.11.2026", gross: 15000, monthly: 15000 }, path: "/fixed-costs" }], total: { label: "Aktiv pro Monat", cents: 15000, column: "monthly" } });
     expect(
       buildCard("list_assets", { year: 2026, totals: { afa: m(41667) }, assets: [{ number: "AV-0001", name: "MacBook", cost: m(250000), afa: m(41667), bookValueEnd: m(208333), link: "/assets/1" }], link: "/assets?year=2026" }),
-    ).toMatchObject({ title: "Anlagenverzeichnis 2026", total: { label: "AfA 2026", cents: 41667, column: "end" }, link: { path: "/assets?year=2026" } });
+    ).toMatchObject({ title: "Anlagenverzeichnis 2026", total: { label: "AfA 2026", cents: 41667, column: "afa" }, link: { path: "/assets?year=2026" } });
     expect(buildCard("search", { query: "alp", results: [{ typeLabel: "Kunden", label: "Alpen", sublabel: "K-0001", meta: "Wien", link: "/clients/1" }] })).toMatchObject({
       title: "Suche „alp“",
       rows: [{ cells: { type: "Kunden", label: "Alpen", details: "K-0001 · Wien" }, path: "/clients/1" }],

@@ -359,6 +359,7 @@ const assets: Builder = (d) => {
       number: x.number ?? "",
       name: x.name ?? "",
       cost: cents(x.cost),
+      // AfA of the year incl. a disposal write-off (like the register page)
       afa: cents(x.afa) + cents(x.disposalWriteOff),
       ...(shared ? { business: cents(x.businessAfa ?? x.afa) } : {}),
       end: cents(x.bookValueEnd),
@@ -366,8 +367,15 @@ const assets: Builder = (d) => {
     rowPath: (x) => path(x.link),
     link: link("Anlagen", d.link),
   });
-  const total = d.totals ? (shared ? cents(d.totals.businessAfa) : cents(d.totals.afa)) : null;
-  return withTotal(card, total != null ? { label: shared ? `AfA ${d.year} betrieblich` : `AfA ${d.year}`, cents: total } : null);
+  // rows show AfA + disposal write-off (businessAfa includes the write-off too), so the totals do as well; the total
+  // sits under its own column, not under the last money column (Buchwert)
+  if (!d.totals) return card;
+  return withTotal(
+    card,
+    shared
+      ? { label: `AfA ${d.year} betrieblich`, cents: cents(d.totals.businessAfa), column: "business" }
+      : { label: `AfA ${d.year}`, cents: cents(d.totals.afa) + cents(d.totals.disposalWriteOff), column: "afa" },
+  );
 };
 
 const search: Builder = (d) => {
