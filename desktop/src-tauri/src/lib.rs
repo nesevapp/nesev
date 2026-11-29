@@ -113,6 +113,43 @@ fn show_main(app: &AppHandle) {
   }
 }
 
+/// The test build ("nesev Test", see desktop/README.md) is recognised by its identifier.
+fn is_test_build(app: &AppHandle) -> bool {
+  app.config().identifier.ends_with(".test")
+}
+
+/// Before each server start. The test build refuses to run without its own data and config dir (set through
+/// LSEnvironment in its Info.plist): otherwise the server would use the per-user config and could open real books.
+/// NESEV_DESKTOP_PORT (the test build: 3996) is passed on as `--port`.
+fn preflight(test_build: bool) -> Result<Vec<String>, (String, String)> {
+  if test_build {
+    let missing: Vec<&str> = ["NESEV_DATA_DIR", "NESEV_CONFIG_DIR"]
+      .into_iter()
+      .filter(|k| std::env::var_os(k).is_none_or(|v| v.is_empty()))
+      .collect();
+    if !missing.is_empty() {
+      return Err((
+        "Testversion ohne eigenen Datenordner".into(),
+        format!(
+          "Diese Testversion startet nur mit eigenem Daten- und Konfigurationsordner, es fehlt: {}. \
+           Bitte neu bauen und installieren: bun run desktop:build -- --test --install",
+          missing.join(", ")
+        ),
+      ));
+    }
+  }
+  match std::env::var("NESEV_DESKTOP_PORT") {
+    Ok(port) if !port.is_empty() => match port.parse::<u16>() {
+      Ok(p) if p > 0 => Ok(vec!["--port".into(), p.to_string()]),
+      _ => Err((
+        "nesev konnte nicht gestartet werden".into(),
+        format!("Ungültiger Port in NESEV_DESKTOP_PORT: {port}"),
+      )),
+    },
+    _ => Ok(vec![]),
+  }
+}
+
 /// The server binary: NESEV_DESKTOP_SIDECAR (tests), else `nesev` next to this executable (Tauri's externalBin).
 fn sidecar_program() -> PathBuf {
   if let Some(path) = std::env::var_os("NESEV_DESKTOP_SIDECAR").filter(|p| !p.is_empty()) {
@@ -187,7 +224,14 @@ pub fn run() {
         log: OnceLock::new(),
       });
       let _ = events.log.set(log.clone());
-      let sidecar = Sidecar::new(sidecar_program(), data_dir.clone(), log.clone(), events);
+      let test_build = is_test_build(&handle);
+      let sidecar = Sidecar::new(
+        sidecar_program(),
+        data_dir.clone(),
+        Box::new(move || preflight(test_build)),
+        log.clone(),
+        events,
+      );
       let shell = Arc::new(Shell {
         log,
         sidecar: sidecar.clone(),

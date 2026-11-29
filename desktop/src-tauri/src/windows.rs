@@ -51,9 +51,14 @@ pub fn app_page(params: &[(&str, &str)]) -> Url {
   }
 }
 
+/// "nesev", or "nesev Test" for the test build (productName)
+pub fn app_name(app: &AppHandle) -> String {
+  app.config().product_name.clone().unwrap_or_else(|| "nesev".into())
+}
+
 pub fn create_main(app: &AppHandle, shell: &Arc<Shell>) -> tauri::Result<WebviewWindow> {
   let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
-    .title("nesev")
+    .title(app_name(app))
     .inner_size(1360.0, 900.0)
     .min_inner_size(760.0, 520.0)
     .center();
@@ -67,7 +72,7 @@ fn create_child(app: &AppHandle, shell: &Arc<Shell>, features: NewWindowFeatures
     format!("doc-{n}"),
     WebviewUrl::External("about:blank".parse().unwrap()),
   )
-  .title("nesev")
+  .title(app_name(app))
   .inner_size(900.0, 1000.0)
   .min_inner_size(400.0, 300.0);
   // cascade from the main window instead of WebKit's default (top-left corner)
@@ -95,7 +100,8 @@ fn with_handlers<'a>(
     .on_download(move |webview, event| on_download(&dl_shell, webview, event))
     .on_document_title_changed(|window, title| {
       if window.label() != MAIN {
-        let _ = window.set_title(if title.trim().is_empty() { "nesev" } else { title.trim() });
+        let name = app_name(window.app_handle());
+        let _ = window.set_title(if title.trim().is_empty() { &name } else { title.trim() });
       }
     })
 }

@@ -48,6 +48,28 @@ NESEV_DATA_DIR=/tmp/nesev-x/data NESEV_CONFIG_DIR=/tmp/nesev-x/cfg NESEV_API_URL
 `NESEV_DESKTOP_SIDECAR=<file>` runs another executable as the sidecar (e.g. `desktop/test/fake-sidecar.sh`, or
 `build/bin/darwin-arm64/nesev` with a debug build).
 
+## Test version
+
+`bun run desktop:build -- --test --install` builds **nesev Test.app** and copies it to `/Applications/nesev Test.app`
+(only that path is replaced; the regular app is never installed by this script). It can be opened from Finder
+without any risk to real books:
+
+- own identity: productName "nesev Test", identifier `app.nesev.desktop.test` (own single-instance lock, window
+  state, log `~/Library/Logs/app.nesev.desktop.test/nesev.log`, app data), icon with an orange "TEST" badge, window
+  and menu titles "nesev Test"
+- fixed environment through `LSEnvironment` in its Info.plist (paths expanded at build time):
+  `NESEV_DATA_DIR=~/Library/Application Support/nesev Test/data`, `NESEV_CONFIG_DIR=…/nesev Test/cfg`,
+  `NESEV_API_URL=http://127.0.0.1:9`, `NESEV_UPDATE_CHECK=0`, `NESEV_DESKTOP_PORT=3996` (the shell passes it as
+  `nesev desktop --port 3996`, so 3997 stays free for the regular app; if 3996 is taken the error page says so)
+- demo data (`scripts/demo-seed.ts`) is seeded into that data folder when it's empty; existing data is left alone
+  (to start over, delete `~/Library/Application Support/nesev Test`)
+- safety net: a build with a `.test` identifier refuses to start the server without `NESEV_DATA_DIR` and
+  `NESEV_CONFIG_DIR` (e.g. if LaunchServices ignored LSEnvironment, or the executable is started directly) and shows
+  an error page instead of running the setup against the per-user config
+- the build is a config overlay (`tauri build --config target/test-build/tauri.test.conf.json`, generated with the
+  plist); the regular build is unchanged. After `--install` the script runs `lsregister -f` on the installed copy,
+  since LaunchServices caches Info.plist (and with it LSEnvironment). No DMG for the test build.
+
 ## How it works
 
 - **Sidecar** (`src/sidecar.rs`): spawns `nesev desktop` with stdin/stdout/stderr piped, cwd = the app's data dir

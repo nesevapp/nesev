@@ -68,9 +68,13 @@ struct State {
   stderr_tail: VecDeque<String>,
 }
 
+/// Checked before every start: Ok(extra arguments for `nesev desktop`) or Err(title, message) for the error page.
+pub type Preflight = Box<dyn Fn() -> Result<Vec<String>, (String, String)> + Send + Sync>;
+
 pub struct Sidecar {
   program: PathBuf,
   cwd: PathBuf,
+  preflight: Preflight,
   log: Arc<Log>,
   events: Arc<dyn Events>,
   state: Mutex<State>,
@@ -80,10 +84,17 @@ pub struct Sidecar {
 }
 
 impl Sidecar {
-  pub fn new(program: PathBuf, cwd: PathBuf, log: Arc<Log>, events: Arc<dyn Events>) -> Arc<Sidecar> {
+  pub fn new(
+    program: PathBuf,
+    cwd: PathBuf,
+    preflight: Preflight,
+    log: Arc<Log>,
+    events: Arc<dyn Events>,
+  ) -> Arc<Sidecar> {
     Arc::new(Sidecar {
       program,
       cwd,
+      preflight,
       log,
       events,
       state: Mutex::new(State::default()),
@@ -108,9 +119,19 @@ impl Sidecar {
     state.stderr_tail.clear();
     *self.server.write().unwrap() = None;
 
+    let args = match (self.preflight)() {
+      Ok(args) => args,
+      Err((title, message)) => {
+        self.log.shell(&format!("not starting the server: {message}"));
+        drop(state);
+        self.events.sidecar_event(Event::Failed { title, message });
+        return;
+      }
+    };
     let mut cmd = Command::new(&self.program);
     cmd
       .arg("desktop")
+      .args(&args)
       .current_dir(&self.cwd)
       .env("PATH", gui_path())
       .stdin(Stdio::piped())

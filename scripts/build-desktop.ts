@@ -5,6 +5,10 @@
 //   bun run desktop:build -- --skip-binary   reuse build/bin/<target>/nesev
 //   bun run desktop:build -- --sidecar <file>  bundle that executable instead (e.g. desktop/test/fake-sidecar.sh)
 //   bun run desktop:build -- --no-dmg     only the .app
+//   bun run desktop:build -- --test [--install]   "nesev Test.app" (macOS): own identifier, icon and port 3996, its
+//                                         data in ~/Library/Application Support/nesev Test (fixed via LSEnvironment,
+//                                         demo data seeded if that folder is empty); --install copies it to
+//                                         /Applications/nesev Test.app (only that path is replaced)
 //   bun run desktop:dev                   the shell in dev mode (tauri dev, debug build) with this checkout's server
 //                                         from source (bun src/cli/main.ts desktop, production mode, dist/web built
 //                                         if missing) as the sidecar
@@ -13,7 +17,7 @@
 // isn't on PATH, Homebrew's keg-only rustup and ~/.cargo/bin are tried.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join, relative, resolve } from "node:path";
 
@@ -106,11 +110,84 @@ if (sidecar) {
 const installed = installSidecar(sidecar, triple);
 console.log(`sidecar: ${relative(ROOT, sidecar)} → ${relative(ROOT, installed)}`);
 
-const bundles = process.platform === "darwin" ? (flag("--no-dmg") ? "app" : "app,dmg") : "deb,appimage";
-// CI=true: the dmg script skips its Finder/AppleScript window layout (needs Automation permission otherwise)
-sh([TAURI_CLI, "build", "--bundles", bundles], DESKTOP, { CI: "true" });
+// ---- test build: "nesev Test.app", never the user's books ----
+const TEST_NAME = "nesev Test";
+const TEST_APP_INSTALLED = "/Applications/nesev Test.app";
+const TEST_HOME = join(homedir(), "Library/Application Support", TEST_NAME);
+const TEST_ENV: Record<string, string> = {
+  NESEV_DATA_DIR: join(TEST_HOME, "data"),
+  NESEV_CONFIG_DIR: join(TEST_HOME, "cfg"),
+  NESEV_API_URL: "http://127.0.0.1:9",
+  NESEV_UPDATE_CHECK: "0",
+  NESEV_DESKTOP_PORT: "3996",
+};
+
+const xml = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** Config overlay (tauri build --config) + Info.plist with LSEnvironment, generated into target/ (absolute paths). */
+function writeTestOverlay(): string {
+  const dir = join(TAURI_DIR, "target/test-build");
+  mkdirSync(dir, { recursive: true });
+  const env = Object.entries(TEST_ENV)
+    .map(([k, v]) => `    <key>${k}</key>\n    <string>${xml(v)}</string>`)
+    .join("\n");
+  const plist = readFileSync(join(TAURI_DIR, "Info.plist"), "utf8").replace(
+    /<\/dict>\s*<\/plist>\s*$/,
+    `  <key>LSEnvironment</key>\n  <dict>\n${env}\n  </dict>\n</dict>\n</plist>\n`,
+  );
+  if (!plist.includes("LSEnvironment")) fail("could not add LSEnvironment to Info.plist");
+  writeFileSync(join(dir, "Info.plist"), plist);
+  const icons = ["32x32.png", "128x128.png", "128x128@2x.png", "icon.icns", "icon.png"].map((f) => join(TAURI_DIR, "icons/test", f));
+  const overlay = {
+    productName: TEST_NAME,
+    identifier: "app.nesev.desktop.test",
+    bundle: { icon: icons, macOS: { infoPlist: join(dir, "Info.plist") } },
+  };
+  const file = join(dir, "tauri.test.conf.json");
+  writeFileSync(file, `${JSON.stringify(overlay, null, 2)}\n`);
+  return file;
+}
+
+/** Demo data into the test data dir, only if it holds nothing yet. */
+function seedTestData() {
+  const data = TEST_ENV.NESEV_DATA_DIR!;
+  if (existsSync(data) && readdirSync(data).length > 0) {
+    console.log(`test data: ${data} already has data, left as it is`);
+    return;
+  }
+  mkdirSync(data, { recursive: true });
+  mkdirSync(TEST_ENV.NESEV_CONFIG_DIR!, { recursive: true });
+  console.log(`test data: seeding demo data into ${data}`);
+  sh([process.execPath, "scripts/demo-seed.ts"], ROOT, TEST_ENV);
+}
+
+const LSREGISTER =
+  "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+
+const test = flag("--test");
+if (flag("--install") && !test) fail("--install only works with --test (the regular app is installed from a release)");
+if (test && process.platform !== "darwin") fail("--test is macOS only");
 
 const bundleDir = join(TAURI_DIR, "target/release/bundle");
+if (test) {
+  sh([TAURI_CLI, "build", "--bundles", "app", "--config", writeTestOverlay()], DESKTOP, { CI: "true" });
+  const app = join(bundleDir, "macos", `${TEST_NAME}.app`);
+  if (!existsSync(app)) fail(`${relative(ROOT, app)} missing after the build`);
+  seedTestData();
+  if (flag("--install")) {
+    // replace exactly this path, nothing else in /Applications
+    rmSync(TEST_APP_INSTALLED, { recursive: true, force: true });
+    sh(["ditto", app, TEST_APP_INSTALLED]);
+    // LaunchServices caches Info.plist (LSEnvironment): register the new copy
+    sh([LSREGISTER, "-f", TEST_APP_INSTALLED]);
+    console.log(`installed: ${TEST_APP_INSTALLED}`);
+  }
+} else {
+  const bundles = process.platform === "darwin" ? (flag("--no-dmg") ? "app" : "app,dmg") : "deb,appimage";
+  // CI=true: the dmg script skips its Finder/AppleScript window layout (needs Automation permission otherwise)
+  sh([TAURI_CLI, "build", "--bundles", bundles], DESKTOP, { CI: "true" });
+}
+
 const du = (p: string) => spawnSync("du", ["-sh", p], { encoding: "utf8" }).stdout.split("\t")[0];
 console.log("\nBuilt:");
 for (const sub of existsSync(bundleDir) ? readdirSync(bundleDir) : []) {

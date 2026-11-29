@@ -18,9 +18,10 @@ pub const QUIT: &str = "quit";
 const ZOOM_STEPS: [f64; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
 
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+  let name = crate::windows::app_name(app);
   let pkg = app.package_info();
   let about = AboutMetadata {
-    name: Some("nesev".into()),
+    name: Some(name.clone()),
     version: Some(pkg.version.to_string()),
     comments: Some("Rechnungen und Buchhaltung für österreichische Einzelunternehmen".into()),
     license: Some("AGPL-3.0-only".into()),
@@ -30,19 +31,19 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
   };
   let app_menu = Submenu::with_items(
     app,
-    "nesev",
+    &name,
     true,
     &[
-      &PredefinedMenuItem::about(app, Some("Über nesev"), Some(about))?,
+      &PredefinedMenuItem::about(app, Some(&format!("Über {name}")), Some(about))?,
       &PredefinedMenuItem::separator(app)?,
       &PredefinedMenuItem::services(app, Some("Dienste"))?,
       &PredefinedMenuItem::separator(app)?,
-      &PredefinedMenuItem::hide(app, Some("nesev ausblenden"))?,
+      &PredefinedMenuItem::hide(app, Some(&format!("{name} ausblenden")))?,
       &PredefinedMenuItem::hide_others(app, Some("Andere ausblenden"))?,
       &PredefinedMenuItem::show_all(app, Some("Alle einblenden"))?,
       &PredefinedMenuItem::separator(app)?,
       // own item instead of the predefined one: quitting asks first when the page has unsaved changes
-      &MenuItem::with_id(app, QUIT, "nesev beenden", true, Some("CmdOrCtrl+Q"))?,
+      &MenuItem::with_id(app, QUIT, format!("{name} beenden"), true, Some("CmdOrCtrl+Q"))?,
     ],
   )?;
   let file_menu = Submenu::with_items(
