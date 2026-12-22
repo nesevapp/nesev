@@ -22,6 +22,9 @@ they are called out here, and database migrations always run automatically on st
   why a figure differs), plus the XML file for FinanzOnline. VAT of credit notes for earlier years goes to KZ 090.
 - **E1a:** the form in its official order with a copy button per Kennzahl, as CSV and with the records behind each
   figure. FinanzOnline takes it only as part of the E1, so there is no E1a file.
+- **E1 (income tax return) for the simple case:** one business, optionally plus an Austrian job. Questions decide whether
+  the case is covered; if so, nesev writes the XML file for FinanzOnline with the E1a inside. Family, other income and
+  deductions are not covered, and nesev doesn't calculate the tax. Run a Testübermittlung first.
 - **Year-end checklist:** missing UVAs and ZMs, receipts, unmatched bank transactions, drafts, payments around New Year.
 - Switching from Ist to Soll with open invoices now warns: nesev doesn't move their VAT to the first period after the
   change (§ 17 Abs. 4 UStG).

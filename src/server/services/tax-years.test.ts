@@ -206,9 +206,10 @@ describe("answers and the lock", () => {
     expect(() => t.answer(2025, { worksAtHome: false })).toThrow(FilingLockError);
     expect(() => t.answer(2025, { worksAtHome: false })).toThrow("KZ 9217");
     expect(() => guardFilings(t.db, (tx) => updateAsset(tx, a.id, { allowance: "none" }))).toThrow("KZ 9276");
-    t.answer(2025, { employers: 1 });
+    expect(() => t.answer(2025, { employers: 1 })).toThrow("Arbeitgeber (E 1): nicht beantwortet → 1");
+    t.answer(2025, { hasRentalIncome: false });
     t.answer(2026, BASE); // another year
-    expect(getAnswers(t.db, 2025)).toMatchObject({ worksAtHome: true, employers: 1 });
+    expect(getAnswers(t.db, 2025)).toMatchObject({ worksAtHome: true, hasRentalIncome: false });
     expect(taxFilingStatus(t.db, "year", "2025", "2026-12-22")).toMatchObject({ state: "filed", changedCount: 0 });
   });
 
@@ -232,7 +233,11 @@ describe("answers and the lock", () => {
     reopenTaxFiling(t.db, f.id, "falsche Einordnung");
     t.answer(2025, { incomeType: "gewerbe" });
     const s = taxFilingStatus(t.db, "year", "2025", "2026-12-22");
-    expect(s.comparison.filter((r) => r.changed)).toMatchObject([{ section: "answers", label: "Art der Tätigkeit", text: { reported: "Freiberuflich (§ 22)", current: "Gewerblich (§ 23)" } }]);
+    expect(s.comparison.filter((r) => r.changed)).toMatchObject([
+      { section: "e1", key: "320", reportedCents: 3_385_000, currentCents: 0 },
+      { section: "e1", key: "330", reportedCents: 0, currentCents: 3_385_000 },
+      { section: "answers", label: "Art der Tätigkeit", text: { reported: "Freiberuflich (§ 22)", current: "Gewerblich (§ 23)" } },
+    ]);
   });
 
   test("a year filed before these sections existed: not shown as changed, not locked by the answers", () => {
@@ -240,7 +245,7 @@ describe("answers and the lock", () => {
     t.income(4_000_000, "2025-05-05");
     const { figures } = taxYearView(t.db, 2025);
     const f = createTaxFiling(t.db, { kind: "year", periodKey: "2025", filedOn: "2026-04-01", note: "", euServicesIn021: false, expected: figures as never }, "2026-12-22");
-    const old = Object.fromEntries(Object.entries(figures.sections).filter(([k]) => !k.startsWith("year")));
+    const old = Object.fromEntries(Object.entries(figures.sections).filter(([k]) => !k.startsWith("year") && k !== "e1"));
     t.db.$client.run("update tax_filings set figures = ? where id = ?", [JSON.stringify({ version: 1, sections: old }), f.id]);
     t.answer(2025, BASE);
     expect(taxFilingStatus(t.db, "year", "2025", "2026-12-22").changedCount).toBe(0);

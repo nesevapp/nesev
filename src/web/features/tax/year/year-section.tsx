@@ -11,6 +11,7 @@ import { AnswersCard } from "./answers-card";
 import { cardOf } from "./cards";
 import { ChecklistCard } from "./checklist-card";
 import { ComparisonCard } from "./comparison-card";
+import { E1Card } from "./e1-card";
 import { E1aCard } from "./e1a-card";
 import { SavingContext } from "./fields";
 import { ResultCard } from "./result-card";
@@ -18,7 +19,7 @@ import { U1Card } from "./u1-card";
 
 /**
  * Jahresabschluss: questions, allowances, comparison, result. Each part is its own component and gets the same
- * response (`answers`, `report`), so a further part (U1, E1a form, E1) only needs a line here.
+ * response (`answers`, `report`), so a further part only needs a line here.
  */
 export function YearSection({ year, setYear }: { year: number; setYear: (y: number) => void }) {
   const { data, isPlaceholderData, error } = useQuery(taxYearQuery(year));
@@ -27,6 +28,8 @@ export function YearSection({ year, setYear }: { year: number; setYear: (y: numb
   if (!data) return error ? <p className="text-sm text-danger">{apiErrorMessage(error)}</p> : null;
   const { report, answers } = data;
   const open = report.supported ? report.questions.filter((q) => q.scope === "e1a") : [];
+  // the filing freezes it, so ask before (only where the E 1 card can be answered)
+  const employers = report.supported && report.result.form === "E1a" ? report.questions.filter((q) => q.field === "employers") : [];
   const blockers = report.supported ? report.blockers : [];
   const warnings = [...data.ear.warnings, ...(report.supported ? report.warnings : [])];
 
@@ -80,7 +83,7 @@ export function YearSection({ year, setYear }: { year: number; setYear: (y: numb
             <FilingPanel
               kind="year"
               period={String(year)}
-              warnings={[...blockers, ...open.map((q) => `Offen: ${q.text}`), ...warnings]}
+              warnings={[...blockers, ...[...open, ...employers].map((q) => `Offen: ${q.text}`), ...warnings]}
               figures={data.figures}
             />
           )}
@@ -94,6 +97,7 @@ export function YearSection({ year, setYear }: { year: number; setYear: (y: numb
             <AllowancesCard answers={answers} report={report} save={save} />
             <ComparisonCard answers={answers} report={report} save={save} inputVat={data.inputVat} />
             {report.result.form === "E1a" ? <E1aCard year={data.year} answers={answers} save={save} /> : <ResultCard report={report} />}
+            <E1Card year={data.year} answers={answers} save={save} />
           </SavingContext>
         )}
         <U1Card key={`u1-${data.year}`} year={data.year} trade={answers.incomeType === "gewerbe"} />

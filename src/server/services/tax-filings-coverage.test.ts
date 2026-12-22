@@ -197,7 +197,8 @@ await step("asset:notes", "PUT", "/assets/" + a.id, { notes: "ok" });
 await step("asset:dispose", "POST", "/assets/" + a.id + "/disposal", { disposalKind: "scrapped", disposalDate: year + "-12-30" });
 await step("asset:delete", "DELETE", "/assets/" + a.id);
 await step("answers:change", "PUT", "/tax-years/" + year, { transitPassCents: 40000 });
-await step("answers:noEffect", "PUT", "/tax-years/" + year, { employers: 0 });
+await step("answers:noEffect", "PUT", "/tax-years/" + year, { hasRentalIncome: false });
+await step("answers:employers", "PUT", "/tax-years/" + year, { employers: 0 });
 await step("answers:form", "PUT", "/tax-years/" + year, { incomeType: "gewerbe" });
 await step("answers:oldBranch", "PUT", "/tax-years/" + year, { branchCode: "620" });
 await step("answers:bad", "PUT", "/tax-years/" + year, { unknownField: 1 });
@@ -232,7 +233,7 @@ describe("over HTTP", () => {
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   test("asset and status routes are guarded, answers are 409 with the German reason", () => {
-    for (const name of ["status:unpaid", "asset:create", "asset:update", "asset:dispose", "asset:delete", "asset:undoDisposal", "answers:change", "answers:form"]) {
+    for (const name of ["status:unpaid", "asset:create", "asset:update", "asset:dispose", "asset:delete", "asset:undoDisposal", "answers:change", "answers:form", "answers:employers"]) {
       expect({ name, status: out[name]!.status }).toEqual({ name, status: 409 });
       expect(out[name]!.error).toContain("Jahreserklärung");
       expect(out[name]!.error).toContain("Korrigieren");

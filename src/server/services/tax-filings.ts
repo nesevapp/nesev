@@ -96,7 +96,8 @@ const activeFilings = (db: DbOrTx) => db.select().from(taxFilings).where(isNull(
 
 function lockMessage(hits: { filing: TaxFiling; moved: FilingComparisonRow[] }[]): string {
   const list = hits.map(({ filing: f, moved }) => {
-    const m = moved.find((r) => r.key !== "095" && r.section !== "summary" && r.section !== "yearResult") ?? moved[0]!;
+    // name the cause rather than a total that follows from it
+    const m = moved.find((r) => r.key !== "095" && !["summary", "yearResult", "e1"].includes(r.section)) ?? moved[0]!;
     const when = isEmptyZm(f.kind, f.figures) ? "abgeschlossen" : "abgegeben";
     if (m.text) return `${filingName(f.kind, f.periodKey)} (${when} am ${formatDate(f.filedOn)}; ${m.label}: ${m.text.reported} → ${m.text.current})`;
     const name = f.kind === "uva" || (f.kind === "year" && m.label.startsWith("KZ ")) ? m.label.split(" ").slice(0, 2).join(" ") : m.label;

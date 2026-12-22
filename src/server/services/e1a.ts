@@ -1,7 +1,7 @@
 import { countryName } from "../../shared/countries";
 import { formatDate, todayIso } from "../../shared/dates";
 import { buildE1a, E1A_SECTION_LABELS, type E1aReport, type E1aResult, type E1aSection, type E1aSource } from "../../shared/e1a-report";
-import type { YearEndReport } from "../../shared/year-end";
+import type { YearEndReport, YearEndResult } from "../../shared/year-end";
 import type { DbOrTx } from "../db/client";
 import { csvAmount, toCsv } from "./export";
 import { getSettings } from "./settings";
@@ -41,10 +41,11 @@ function sourcesByKz(ear: EarReport, r: YearEndReport): Map<string, E1aSource[]>
   return out;
 }
 
-export function computeE1a(db: DbOrTx, year: number, today = todayIso()): E1aResult {
+/** `known`: EAR (with sources) and year-end result, if the caller already has them. */
+export function computeE1a(db: DbOrTx, year: number, today = todayIso(), known?: { ear: EarReport; report: YearEndResult }): E1aResult {
   return db.transaction((tx) => {
-    const ear = computeEar(tx, year, { sources: true });
-    const report = computeYearEnd(tx, year, { ear });
+    const ear = known?.ear ?? computeEar(tx, year, { sources: true });
+    const report = known?.report ?? computeYearEnd(tx, year, { ear });
     if (!report.supported) return report;
     const s = getSettings(tx);
     const status = loadTaxStatus(tx);
@@ -55,6 +56,7 @@ export function computeE1a(db: DbOrTx, year: number, today = todayIso()): E1aRes
       address: { street: s.street, zip: s.zip, city: s.city, country: s.country },
       smallBusiness: status.smallBusinessThroughout(from, to) ? "all" : status.smallBusinessSometime(from, to) ? "part" : "none",
       sources: sourcesByKz(ear, report),
+      incompleteSales: ear.incompleteSales,
       today,
     });
   });

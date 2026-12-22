@@ -3,6 +3,7 @@ import { formatDate, todayIso } from "../../shared/dates";
 import { DOCUMENT_TYPE_LABELS } from "../../shared/documents";
 import { categoryLabel, isExpenseIncomplete } from "../../shared/expenses";
 import { formatCents } from "../../shared/money";
+import { openE1Gates } from "../../shared/e1";
 import type { E1aResult } from "../../shared/e1a-report";
 import { parsePeriod, periodKeyFor, periodKind, type TaxPeriod } from "../../shared/tax-report";
 import { DEFAULT_TAX_STATUS, TAX_STATUS_BEGINNING } from "../../shared/tax-status";
@@ -15,7 +16,7 @@ import { getSettings } from "./settings";
 import { computeEar, computeZm, type EarReport } from "./tax";
 import { taxFilingStatus } from "./tax-filings";
 import { loadTaxStatus } from "./tax-status";
-import { computeYearEnd } from "./tax-years";
+import { computeYearEnd, getAnswers } from "./tax-years";
 import { uvaPeriods } from "./u1";
 
 // „Bereit für den Jahresabschluss?“: what is still missing in the records of a year. Read-only, nothing is corrected
@@ -137,7 +138,12 @@ function build(db: DbOrTx, year: number, today: string, lastBackup: string | nul
     if (open.length) add("questions", "todo", open.length === 1 ? "Eine Frage ist noch offen" : `${open.length} Fragen sind noch offen`, "", open.map((q) => ({ label: q.text, target: { kind: "question", field: q.field } })));
     else add("questions", "ok", "Alle Fragen zum Gewinn sind beantwortet");
     if (report.blockers.length) add("blockers", "todo", "Von Hand zu ergänzen", report.blockers.join(" "));
-    const e1 = report.questions.filter((q) => q.scope === "e1");
+    // with the E 1a-K there is no E 1 view, so nothing to answer there
+    const e1View = report.result.form === "E1a";
+    const e1 = [
+      ...report.questions.filter((q) => q.scope === "e1" && (e1View || q.field !== "employers")).map((q) => ({ field: q.field, text: q.text })),
+      ...(e1View ? openE1Gates(getAnswers(db, year)) : []).map((g) => ({ field: g.field, text: g.label })),
+    ];
     if (e1.length) add("questions-e1", "info", "Für die Einkommensteuererklärung noch offen", "", e1.map((q) => ({ label: q.text, target: { kind: "question", field: q.field } })));
     formErrors(computeE1a(db, year, today), add);
   }

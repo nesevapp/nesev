@@ -181,6 +181,9 @@ export const keys = {
     /** Umsatzsteuererklärung */
     u1: (year: number) => ["tax", "u1", year] as const,
     u1FinanzOnline: (year: number) => ["tax", "u1", year, "finanzonline"] as const,
+    /** Einkommensteuererklärung */
+    e1: (year: number) => ["tax", "e1", year] as const,
+    e1FinanzOnline: (year: number) => ["tax", "e1", year, "finanzonline"] as const,
     filings: (year: number | undefined) => ["tax", "filings", year ?? "current"] as const,
     filingStatus: (kind: string, period: string) => ["tax", "filing-status", kind, period] as const,
   },

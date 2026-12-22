@@ -12,6 +12,7 @@
 // `effect` says how a line counts: profit = Σ amountCents × effect.
 
 import { BRANCHES, branchCodeProblem } from "./branches";
+import { formatDate } from "./dates";
 import { E1A_LABELS } from "./e1a";
 import { formatCents } from "./money";
 import type { TaxYearAnswers } from "./schemas/tax-year";
@@ -109,8 +110,21 @@ export interface E1aInput {
   /** Kleinunternehmer all year / for a part of it */
   smallBusiness: "all" | "part" | "none";
   sources: ReadonlyMap<string, E1aSource[]>;
+  /** asset sales of the year whose proceeds are missing in the EAR (isDisposalIncomplete) */
+  incompleteSales: readonly { number: string; name: string }[];
   today: string;
 }
+
+/**
+ * The business ended during the year (null = it didn't): sale or closure of a business has Kennzahlen of its own, which
+ * nesev neither computes nor fills (E 2 2025 Anm. 10, 78, 88, 89). A start during the year doesn't matter.
+ */
+export function businessClosedText(h: Pick<E1aHeader, "businessTo">, year: number): string | null {
+  if (h.businessTo >= `${year}-12-31`) return null;
+  return `Dein Betrieb hat am ${formatDate(h.businessTo)} geendet. ${CLOSURE_KZ}`;
+}
+const CLOSURE_KZ =
+  "In die Beilage E 1a gehören dann auch ein Übergangsgewinn oder -verlust (KZ 9010) und der Gewinn oder Verlust aus der Aufgabe oder dem Verkauf des Betriebs (KZ 9020, Freibetrag KZ 9021). nesev berechnet diese Kennzahlen nicht.";
 
 /** Order on the form (numeric except for section 5). */
 const SECTION_5_ORDER = ["9276", "9277", "9344", "9345", "9337", "9280", "9290"];
@@ -119,12 +133,12 @@ const SECTION_5_ORDER = ["9276", "9277", "9344", "9345", "9337", "9280", "9290"]
 const NOT_WITH_FLAT_RATE = ["9130", "9150", "9170", "9180", "9190", "9200", "9210", "9220", "9227", "9276", "9277", "9344", "9345"];
 
 /** BMF schema 2026, types alphanumerisch37 (ADR_BETR) and ORT_BETR. */
-const STREET_RE = /^[0-9a-zA-ZÄÖÜäöüß/. \-,()='*´`]{1,37}$/;
-const CITY_MAX = 40;
+export const STREET_RE = /^[0-9a-zA-ZÄÖÜäöüß/. \-,()='*´`]{1,37}$/;
+export const CITY_MAX = 40;
 
 const total = (lines: readonly E1aLine[]) => lines.reduce((t, l) => t + l.amountCents * l.effect, 0);
 
-export function buildE1a({ report: r, answers: a, address, smallBusiness, sources, today }: E1aInput): E1aResult {
+export function buildE1a({ report: r, answers: a, address, smallBusiness, sources, incompleteSales, today }: E1aInput): E1aResult {
   const x = r.result;
   if (x.form !== "E1a") return { supported: false, year: r.year, reason: "Die Kleinunternehmerpauschalierung braucht das Formular E 1a-K. nesev erstellt es nicht." };
 
@@ -190,12 +204,21 @@ export function buildE1a({ report: r, answers: a, address, smallBusiness, source
     errors: [
       ...r.blockers.map((text) => ({ kind: "open" as const, text })),
       ...r.questions.filter((q) => q.scope === "e1a").map((q) => ({ kind: "open" as const, text: q.text, field: q.field })),
+      // the book value is deducted (KZ 9210), the proceeds are missing
+      ...incompleteSales.map((s) => ({
+        kind: "open" as const,
+        text: `Anlagenverkauf ${s.number} ${s.name} ist unvollständig: Ohne USt-Satz und Zahlungsdatum fehlt der Erlös (KZ 9060). In der Anlage unter „Ausscheiden bearbeiten“ ergänzen.`,
+      })),
     ],
     warnings: [],
   };
   if ((a.noticeIncomeCents ?? 0) > noticeCents)
     out.errors.push({ kind: "form", text: `Einnahmen laut Mitteilung § 109a: Eingetragen sind ${formatCents(a.noticeIncomeCents!)}, die Erlöse betragen aber nur ${formatCents(revenue.amountCents)}.` });
   if (x.eligible === false) out.errors.push({ kind: "form", text: `${x.label} ist nicht zulässig: ${x.reasons.join(" ")}` });
+  const closed = businessClosedText(header, r.year);
+  if (closed) out.warnings.push(`${closed} Trag sie in FinanzOnline von Hand ein.`);
+  else if (a.wholeYear === false && a.businessTo === `${r.year}-12-31`)
+    out.warnings.push(`Als Ende des Betriebs ist der ${formatDate(a.businessTo)} eingetragen. Läuft er weiter, lass das Feld leer. Hast du ihn an diesem Tag beendet: ${CLOSURE_KZ}`);
   if (smallBusiness === "part")
     out.warnings.push(
       "Du warst nur einen Teil des Jahres Kleinunternehmer. Die Beträge aus dieser Zeit sind brutto, die übrigen netto. Vorgeschlagen ist das USt-Nettosystem, weil nicht alle Umsätze befreit sind. Bitte mit einer Steuerberatung klären.",

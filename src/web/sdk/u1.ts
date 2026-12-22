@@ -14,8 +14,9 @@ export type U1View = Awaited<ReturnType<typeof u1Api.get>>;
 /** Refetched on mount: the UVA rhythm comes from the settings, which don't invalidate the tax views. */
 export const u1Query = (year: number) => queryOptions({ queryKey: keys.tax.u1(year), queryFn: () => u1Api.get(year), refetchOnMount: "always" });
 
+/** Never from the cache: tax number and address come from the settings, which don't invalidate the tax views. */
 export const u1FinanzOnlineQuery = (year: number) =>
-  queryOptions({ queryKey: keys.tax.u1FinanzOnline(year), queryFn: () => u1Api.finanzOnlineCheck(year) });
+  queryOptions({ queryKey: keys.tax.u1FinanzOnline(year), queryFn: () => u1Api.finanzOnlineCheck(year), staleTime: 0 });
 
 /** Download URLs (plain links, the browser handles the attachment). */
 export const u1Urls = {

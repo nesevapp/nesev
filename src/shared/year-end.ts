@@ -281,7 +281,10 @@ export function workplaceAllowance(p: TaxYearParams, a: TaxYearAnswers, business
   };
 }
 
-/** Grundfreibetrag and the room for the investitionsbedingter Gewinnfreibetrag at a profit (both 0 on a loss). */
+/**
+ * Grundfreibetrag and the room for the investitionsbedingter Gewinnfreibetrag at a profit (both 0 on a loss). Rounded
+ * down to the cent: the BMF refuses more than the unrounded percentage ("Prüfungen Jahreserklärung" p. 38 and 41).
+ */
 export function profitAllowance(p: TaxYearParams, profitCents: number): { basicCents: number; investmentRoomCents: number } {
   const [basic, ...rest] = p.profitTiers;
   let left = Math.max(0, profitCents);
@@ -290,8 +293,9 @@ export function profitAllowance(p: TaxYearParams, profitCents: number): { basicC
     left -= part;
     return part;
   };
-  const basicCents = rate(take(basic.widthCents), basic.rateBp);
-  const investmentRoomCents = rest.reduce((t, tier) => t + rate(take(tier.widthCents), tier.rateBp), 0);
+  // the sum over the tiers is rounded, not each tier; cents × basis points are whole numbers, so nothing is lost before
+  const basicCents = Math.floor((take(basic.widthCents) * basic.rateBp) / BP_SCALE);
+  const investmentRoomCents = Math.floor(rest.reduce((t, tier) => t + take(tier.widthCents) * tier.rateBp, 0) / BP_SCALE);
   return { basicCents, investmentRoomCents };
 }
 

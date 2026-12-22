@@ -27,6 +27,7 @@ import tax from "./routes/tax";
 import taxFilings from "./routes/tax-filings";
 import taxStatus from "./routes/tax-status";
 import taxYears from "./routes/tax-years";
+import e1 from "./routes/e1";
 import u1 from "./routes/u1";
 import templates from "./routes/templates";
 import units from "./routes/units";
@@ -71,6 +72,7 @@ export const app = base
   .route("/api/tax-filings", taxFilings)
   .route("/api/tax-years", taxYears)
   .route("/api/tax-years", u1)
+  .route("/api/tax-years", e1)
   .route("/api/tax-status", taxStatus)
   .route("/api/units", units)
   .route("/api/receipts", receipts)

@@ -48,7 +48,7 @@ export interface AnnualReturn {
   body: readonly (XmlElement | null)[];
 }
 
-/** One return per file. The result is ASCII except for escaped text of callers: write it as ISO-8859-1. */
+/** One return per file. Text of callers may hold umlauts: send it as the declared ISO-8859-1 (Buffer.from(xml, "latin1")). */
 export function annualXml({ form, year, meta, general = [], body }: AnnualReturn): string {
   const generalData = blockElement("ALLGEMEINE_DATEN", [
     textElement("ANBRINGEN", form),

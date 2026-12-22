@@ -8,16 +8,27 @@ you start so we can agree on the approach. What already exists is listed in the 
 
 1. **Data safety:** an offsite backup folder and long-term rotation (weekly/monthly snapshots; Austrian records are
    kept for 7 years, § 132 BAO).
-2. **Audit trail:** an append-only log of changes (before/after) to expenses, bank allocations and status changes,
-   and a period lock for filed UVA periods (§ 131 BAO).
+2. **Audit trail:** an append-only log of changes (before/after) to expenses, bank allocations and status changes
+   (§ 131 BAO). The lock for filed periods (UVA, ZM, year) exists.
 3. **Email sending (SMTP):** PDF attachment, text templates per document type, mark as sent automatically, send log.
    The MCP server gets an email tool once this exists.
 4. **Down payment and final invoices** (Anzahlungs- & Schlussrechnung) from accepted offers.
 5. **Packaging:** the desktop app for Windows and Linux; notarized macOS builds only if there is demand (needs a paid
    Apple Developer ID); Windows support; a Docker image.
 
+## Year-end work (Jahresabschluss)
+
+Done: checklist, Beilage E 1a, U 1 and E 1 with files for FinanzOnline. Left:
+
+- Compare the forms and rules for 2026 with nesev once the BMF has published the final versions, then the schema for 2027.
+- E 1 beyond the simple case: Familienbonus Plus and other Absetzbeträge, Sonderausgaben (KZ 460 for Steuerberatung next to
+  a flat rate), Werbungskosten, loss carryforward.
+- Beilage E 1a-K for the Kleinunternehmerpauschalierung.
+
 ## Needs real-world testing
 
+- **U 1 and E 1 files** are valid against the BMF schemas, but no upload to FinanzOnline has been tried yet. Run a
+  Testübermittlung first and tell us what the protocol says.
 - **Receipt recognition with real receipts.** It works on test receipts; feedback from real-world use is welcome.
 - **Bank presets** (George, ELBA, BAWAG, Revolut Business) are not yet verified against real exports. camt and the
   N26, Revolut and Wise CSV formats are tested.

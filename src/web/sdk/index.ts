@@ -28,6 +28,7 @@ export * from "./bank";
 export * from "./tax";
 export * from "./tax-filings";
 export * from "./tax-years";
+export * from "./e1";
 export * from "./u1";
 export * from "./e1a";
 export * from "./year-checklist";

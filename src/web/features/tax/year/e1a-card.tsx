@@ -36,7 +36,11 @@ export function E1aCard({ year, answers, save }: { year: number; answers: TaxYea
     >
       <div className="space-y-4">
         <p className="max-w-prose text-xs leading-relaxed text-muted-foreground">
-          Die Beilage E 1a lässt sich nicht einzeln hochladen, sie ist Teil der Einkommensteuererklärung (E 1). Tipp die Werte in FinanzOnline bei der E 1 ab.
+          Die Beilage E 1a lässt sich nicht einzeln hochladen, sie ist Teil der{" "}
+          <a href="#e1" className="underline underline-offset-2">
+            Einkommensteuererklärung (E 1)
+          </a>
+          . In der Datei für die E 1 ist sie enthalten, sonst tipp die Werte in FinanzOnline bei der E 1 ab.
         </p>
         {open > 0 && (
           <p className="text-sm text-warning">
@@ -113,7 +117,7 @@ function Field({ label, copy, children }: { label: string; copy?: string; childr
   );
 }
 
-function CopyText({ value, label }: { value: string; label: string }) {
+export function CopyText({ value, label }: { value: string; label: string }) {
   const [done, setDone] = useState(false);
   const copy = () =>
     navigator.clipboard.writeText(value).then(

@@ -10,7 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { cn } from "@/lib/utils";
 import { apiErrorMessage, u1FinanzOnlineQuery, u1Query, u1Urls, type U1View } from "@/sdk";
 import { CopyButton, SectionHeader, th, Warnings } from "../components";
-import { FinanzOnlinePopover } from "../finanzonline-button";
+import { AnnualUploadSteps, FinanzOnlinePopover } from "../finanzonline-button";
 import { InfoRows, KzTable } from "../uva-section";
 import { YearCard } from "./fields";
 
@@ -209,21 +209,7 @@ function U1FileButton({ year }: { year: number }) {
   const check = useQuery({ ...u1FinanzOnlineQuery(year), enabled: open });
   return (
     <FinanzOnlinePopover label="U 1" href={u1Urls.xml(year)} check={check} open={open} setOpen={setOpen}>
-      {/* test transmission and protocol: bmf.gv.at → Informationen für Softwarehersteller → Informationen für die Datenstromübermittlung */}
-      {(fastnr) => (
-        <ol className="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-muted-foreground">
-          <li>
-            Datei herunterladen und in FinanzOnline unter <span className="text-foreground">Eingaben → Übermittlungen → Datei-Upload</span> bei den
-            Jahreserklärungen hochladen (Steuernummer {fastnr}).
-          </li>
-          <li>
-            Am besten zuerst als <span className="text-foreground">Testübermittlung</span>: Sie wird geprüft, gilt aber nicht als eingebracht. Das
-            Ergebnis steht im Protokoll in deinen Nachrichten.
-          </li>
-          <li>Ohne Fehler: dieselbe Datei als echte Übermittlung senden.</li>
-          <li>Eingebracht ist die Erklärung erst, wenn das Protokoll in den Nachrichten es bestätigt. Die Werte dort mit dieser Seite vergleichen.</li>
-        </ol>
-      )}
+      {(fastnr) => <AnnualUploadSteps fastnr={fastnr} />}
     </FinanzOnlinePopover>
   );
 }

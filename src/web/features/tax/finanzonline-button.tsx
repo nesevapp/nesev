@@ -103,3 +103,24 @@ export function FinanzOnlinePopover({
     </Popover>
   );
 }
+
+/**
+ * Upload of an annual return (U 1, E 1). Test transmission and protocol: bmf.gv.at → Informationen für Softwarehersteller →
+ * Informationen für die Datenstromübermittlung.
+ */
+export function AnnualUploadSteps({ fastnr }: { fastnr: string | null }) {
+  return (
+    <ol className="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-muted-foreground">
+      <li>
+        Datei herunterladen und in FinanzOnline unter <span className="text-foreground">Eingaben → Übermittlungen → Datei-Upload</span> bei den
+        Jahreserklärungen hochladen (Steuernummer {fastnr}).
+      </li>
+      <li>
+        Am besten zuerst als <span className="text-foreground">Testübermittlung</span>: Sie wird geprüft, gilt aber nicht als eingebracht. Das
+        Ergebnis steht im Protokoll in deinen Nachrichten.
+      </li>
+      <li>Ohne Fehler: dieselbe Datei als echte Übermittlung senden.</li>
+      <li>Eingebracht ist die Erklärung erst, wenn das Protokoll in den Nachrichten es bestätigt. Die Werte dort mit dieser Seite vergleichen.</li>
+    </ol>
+  );
+}

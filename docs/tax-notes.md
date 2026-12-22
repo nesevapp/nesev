@@ -234,8 +234,7 @@ Sources: form E 1a 2025 with its Ausfüllhilfe E 2, BMF schema and „Prüfungen
 33. **Kleinunternehmer for a part of the year:** the form has one box for the USt system (Netto or Brutto) and E 2 says
     nothing about a change during the year. nesev shows a warning.
 34. **Form version:** field order and checks are those of 2025. The 2026 form has to be compared once it is out.
-35. **File inside an E 1:** the BMF rules want a country code for the business address even for Austria („A“) and allow
-    37 characters for the street. To be observed when the E 1 file is built.
+35. **File inside an E 1.** Resolved: the E 1 file has the country code „A“ and refuses a street over 37 characters.
 
 ## UVA: open questions
 
@@ -248,3 +247,28 @@ Sources: form E 1a 2025 with its Ausfüllhilfe E 2, BMF schema and „Prüfungen
     without any figures) hasn't been read, so nesev names no limit: the checklist shows such a period as a hint. For a
     Kleinunternehmer nesev takes a UVA as needed once anything but exempt turnover is in the period, also if the result
     is 0; not verified either.
+
+## Einkommensteuererklärung (E 1)
+
+Sources: form E 1 2025, BMF "Prüfungen Jahreserklärung" (24.04.2026, 04.12.2026), "Prüfungen Einkünfte" (23.12.2025,
+04.11.2026), XSD 2025 and 2026.
+
+38. **Adding to an uploaded E 1.** No BMF source was found on whether an uploaded E 1 can be completed or edited in
+    FinanzOnline afterwards. The page therefore advises typing in the whole return when anything nesev doesn't fill applies.
+39. **Never uploaded for real.** The files are valid against both schemas and pass the BMF rules nesev checks itself; a
+    Testübermittlung in FinanzOnline is still to be done.
+40. **Absetzbeträge the employer already considered** (Familienbonus Plus, Alleinverdiener-, Alleinerzieher- and erhöhter
+    Pensionistenabsetzbetrag) have to be claimed again in the E 1, or they are claimed back (form E 1 2025, p. 9). With
+    any of them the answer is „Ja“ and there is no file. „Nein“ is right when there is only what the tax office considers
+    by itself: domestic Kirchenbeitrag and Spenden, the Öko-Sonderausgabenpauschale (point 24), the Telearbeitspauschale
+    of the Lohnzettel (point 15.1), and a Pendlerpauschale the employer already got right (point 14).
+41. **Steuerberatung next to a flat rate** (Beilage L 1d, KZ 460) is only pointed out, not filled in.
+42. **Business address outside Austria:** no file, the BMF country codes are not ISO codes and aren't mapped.
+43. **Forms for 2026:** the schema and rules for 2026 are used, the wording is that of the 2025 form.
+44. **Business closed or sold during the year.** The E 1a then also needs the Übergangsgewinn/-verlust (KZ 9010) and the
+    gain or loss of the closure (KZ 9020, Freibetrag KZ 9021; E 2 2025 Anm. 10, 78, 88, 89). nesev computes neither, nor
+    the Hälftesteuersatz or a spread over three years, so an end before 31 December gives no file. The other values are
+    those of the running business; whether remaining assets and open invoices belong to the closure isn't checked. An end
+    entered as 31 December is only a warning, because it may just mean the end of the business year.
+45. **Rounding of the Gewinnfreibetrag.** The BMF rules (p. 38, 41) refuse more than the unrounded percentage, so nesev
+    rounds KZ 9221 and the limit for KZ 9227 down to the cent. No rule on rounding was found.

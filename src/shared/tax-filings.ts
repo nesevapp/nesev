@@ -3,6 +3,7 @@ import { formatDate } from "./dates";
 import type { TaxYearAnswers } from "./schemas/tax-year";
 import { z } from "./schemas/zod";
 import { ALLOWANCE_LABELS } from "./allowances";
+import { e1Rows } from "./e1";
 import { formatCents } from "./money";
 import { parsePeriod, UVA_KZ } from "./tax-report";
 import { u1Rows } from "./u1";
@@ -51,7 +52,7 @@ export const zmFiguresSchema = z.object({
 });
 export type ZmFigures = z.infer<typeof zmFiguresSchema>;
 
-/** Sections of kind "year"; add new ones (E1) here and in yearFigures(). */
+/** Sections of kind "year"; add new ones here and in yearFigures(). */
 export const YEAR_SECTION_LABELS: Record<string, string> = {
   summary: "Ergebnis",
   e1a: "E1a",
@@ -64,6 +65,7 @@ export const YEAR_SECTION_LABELS: Record<string, string> = {
   yearAllowances: "Gewinnfreibetrag",
   yearAssets: "Freibetrag je Anlage",
   u1: "U1",
+  e1: "E1",
   answers: "Angaben",
 };
 
@@ -102,7 +104,7 @@ export function zmFigures(r: { rows: { uid: string; clientNames: string[]; amoun
   };
 }
 
-/** A new section (E1) is added here: older filings don't have it and are compared without it. */
+/** A new section is added here: older filings don't have it and are compared without it. */
 export function yearFigures(
   r: {
     incomeCents: number;
@@ -134,14 +136,18 @@ export function yearFigures(
       categories: r.groups.flatMap((g) => g.categories.map((c) => ({ key: c.key, label: c.label, amountCents: c.amountCents }))),
       ...(yearEnd.supported ? yearEndSections(yearEnd, rowEntry) : {}),
       u1: u1Rows(u1).map(kzEntry),
+      // the form E 1a-K leads to the same Kennzahl of the E 1
+      ...(yearEnd.supported ? { e1: e1Rows(answers.incomeType, yearEnd.result.taxProfitCents).map(kzEntry) } : {}),
     },
     ...(yearEnd.supported ? { answers: yearAnswers(yearEnd, answers) } : {}),
   };
 }
 
 /**
- * What the E 1a says apart from amounts. Unanswered questions with a default (method, waiver, Mischbetrieb, whole year)
- * have the default's value, so confirming it later isn't a change. The others are frozen as „nicht beantwortet“.
+ * What E 1a and E 1 say apart from amounts. Unanswered questions with a default (method, waiver, Mischbetrieb, whole
+ * year) have the default's value, so confirming it later isn't a change. The others are frozen as „nicht beantwortet“.
+ * Left out: the questions that only decide whether nesev can make the E 1 file (E1_GATES in shared/e1.ts). They are on
+ * no form nesev fills, so they can still be answered after filing.
  */
 function yearAnswers(r: YearEndReport, a: TaxYearAnswers): FilingAnswer[] {
   const open = { value: "", text: "nicht beantwortet" };
@@ -161,6 +167,7 @@ function yearAnswers(r: YearEndReport, a: TaxYearAnswers): FilingAnswer[] {
     { key: "waiveBasicAllowance", label: "Verzicht auf den Grundfreibetrag", ...yesNo(a.waiveBasicAllowance) },
     { key: "noticeIncome", label: "Einnahmen laut Mitteilung § 109a (KZ 9050)", value: String(a.noticeIncomeCents ?? 0), text: formatCents(a.noticeIncomeCents ?? 0) },
     { key: "claimsStudy", label: "Arbeitszimmer", ...yesNo(a.claimsStudy && a.worksAtHome !== false) },
+    { key: "employers", label: "Arbeitgeber (E 1)", ...(a.employers === undefined ? open : { value: String(a.employers), text: String(a.employers) }) },
   ];
 }
 

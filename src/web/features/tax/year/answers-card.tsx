@@ -155,31 +155,10 @@ export function AnswersCard({ answers: a, report: r, save }: AnswerProps) {
             {(id) => <MoneyInput labelledBy={id} value={a.transitPassCents} onChange={(v) => save({ transitPassCents: v })} />}
           </Question>
         </Group>
-
-        <Group title="Für die Einkommensteuererklärung (E 1)">
-          <Question label="Von wie vielen österreichischen Arbeitgebern hast du Lohn bekommen?" help="0, wenn du nicht angestellt warst." open={open.has("employers")}>
-            {(id) => <IntegerInput labelledBy={id} value={a.employers} min={0} max={20} onChange={(v) => save({ employers: v })} />}
-          </Question>
-          {E1_QUESTIONS.map((q) => (
-            <Question key={q.field} label={q.label} help={q.help}>
-              {(id) => <YesNo labelledBy={id} value={a[q.field]} onChange={(v) => save({ [q.field]: v })} />}
-            </Question>
-          ))}
-        </Group>
       </div>
     </YearCard>
   );
 }
-
-const E1_QUESTIONS = [
-  { field: "hasSeveralBusinesses", label: "Mehrere Betriebe?", help: "nesev rechnet mit einem einzigen Betrieb." },
-  { field: "hasRentalIncome", label: "Einkünfte aus Vermietung?", help: undefined },
-  { field: "hasForeignIncome", label: "Einkünfte aus dem Ausland?", help: "Zum Beispiel ausländischer Arbeitslohn oder Kapitalerträge. Kunden im Ausland zählen nicht dazu." },
-  { field: "hasCapitalIncome", label: "Kapitalerträge oder Kryptowährungen zu erklären?", help: "Nein, wenn deine Bank oder dein Broker die Steuer schon abgezogen hat und du nichts zurückholen willst." },
-  { field: "hasOtherIncome", label: "Andere Einkünfte?", help: "Zum Beispiel Privatverkäufe von Grundstücken oder Funktionsgebühren." },
-  { field: "hasLossCarryforward", label: "Offene Verluste aus Vorjahren?", help: undefined },
-  { field: "hasDeductionsOrCredits", label: "Sonderausgaben, außergewöhnliche Belastungen oder Absetzbeträge?", help: "Zum Beispiel Steuerberatung, Krankheitskosten, Familienbonus oder Pendlerpauschale." },
-] as const satisfies readonly { field: keyof TaxYearAnswers; label: string; help: string | undefined }[];
 
 export function workplaceName(r: YearEndReport): string {
   const { kind, amountCents } = r.workplace;
@@ -187,7 +166,7 @@ export function workplaceName(r: YearEndReport): string {
   return `${kind === "big" ? "Großes" : "Kleines"} Arbeitsplatzpauschale: ${formatCents(amountCents)}`;
 }
 
-function Group({ title, note, result, children }: { title: string; note?: string; result?: string; children: ReactNode }) {
+export function Group({ title, note, result, children }: { title: string; note?: string; result?: string; children: ReactNode }) {
   return (
     <div className="rounded-lg border">
       <h3 className="border-b bg-muted/30 px-4 py-2 text-xs font-medium text-muted-foreground">{title}</h3>

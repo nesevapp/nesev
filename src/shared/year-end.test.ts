@@ -126,6 +126,20 @@ describe("Gewinnfreibetrag", () => {
     expect(at(583_000)).toEqual([4950, 41_450]); // 46,400 in all
     expect(at(1_000_000)).toEqual([4950, 41_450]);
   });
+  test("rounded down to the cent, the investment part over all tiers together", () => {
+    expect(at(31_133.33)).toEqual([4669.99, 0]); // 4,669.9995
+    expect(at(7282.5)).toEqual([1092.37, 0]); // 1,092.375
+    expect(at(33_000.05)).toEqual([4950, 0]); // 0.0065
+    expect(at(33_000.12)).toEqual([4950, 0.01]); // 0.0156
+    expect(at(178_000.1)).toEqual([4950, 18_850]); // 0.007
+    // 145,000 × 13 % + 175,000 × 7 % + 0.23 × 4.5 % (0.01035)
+    expect(at(353_000.23)).toEqual([4950, 31_100.01]);
+    // never above the unrounded percentage, never a whole cent below it
+    for (let cents = 1; cents < 3_300_000; cents += 997) {
+      const over = profitAllowance(P26, cents).basicCents * 100 - cents * 15;
+      if (over > 0 || over <= -100) throw new Error(`${cents}: ${over}`);
+    }
+  });
   test("EStR Rz 3705 example 3: 50,000 → 4,950 (then 4,500) + 13 % of the rest", () => {
     // tiers of 2025/26: 33,000 × 15 % + 17,000 × 13 % = 4,950 + 2,210
     expect(at(50_000)).toEqual([4950, 2210]);

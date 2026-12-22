@@ -126,8 +126,8 @@ describe("Beilage E 1a", () => {
     t.link();
     t.answer({ ...BASE, profitMethod: "basis" });
     const r = t.e1a();
-    // 13.5 % × 10,500 = 1,417.50; 10,700 − 2,000 − 1,417.50 = 7,282.50; 15 % = 1,092.38
-    expect(amounts(r)).toEqual({ "9040": 10500, "9050": 0, "9060": 200, "9225": 2000, "9259": 1417.5, "9221": 1092.38 });
+    // 13.5 % × 10,500 = 1,417.50; 10,700 − 2,000 − 1,417.50 = 7,282.50; 15 % = 1,092.375, rounded down
+    expect(amounts(r)).toEqual({ "9040": 10500, "9050": 0, "9060": 200, "9225": 2000, "9259": 1417.5, "9221": 1092.37 });
     expect(r.header.method).toBe("GWA171");
     expect(r.errors).toEqual([]);
     // § 109a doesn't shrink the base of the flat rate
@@ -148,6 +148,21 @@ describe("Beilage E 1a", () => {
     setTaxStatus(t.db, { smallBusiness: false }, "2025-07-01");
     expect(t.e1a().header.vatSystem).toBe("net");
     expect(t.e1a().warnings).toMatchObject([expect.stringContaining("nur einen Teil des Jahres Kleinunternehmer")]);
+  });
+
+  test("incomplete asset sale: open point, because KZ 9060 is missing; end of the business: only a warning here", () => {
+    const t = referenceYear();
+    t.link();
+    t.answer({ ...BASE, wholeYear: false, businessTo: "2025-12-30" });
+    expect(t.e1a()).toMatchObject({ errors: [], warnings: [expect.stringContaining("KZ 9020")] });
+    t.answer({ businessTo: "2025-12-31" });
+    expect(t.e1a().warnings).toEqual([expect.stringContaining("lass das Feld leer")]);
+    t.answer({ businessFrom: "2025-02-01", businessTo: null });
+    expect(t.e1a().warnings).toEqual([]);
+    t.db.update(fixedAssets).set({ disposalTaxRateBp: null, disposalPaidAt: null }).run();
+    expect(t.e1a().errors).toEqual([{ kind: "open", text: expect.stringMatching(/Kamera ist unvollständig.*KZ 9060/) }]);
+    expect(amounts(t.e1a())).toMatchObject({ "9210": 450 });
+    expect(amounts(t.e1a())).not.toHaveProperty("9060");
   });
 
   test("open questions and a missing address are errors; empty year still has both mandatory lines", () => {
