@@ -4,6 +4,7 @@ import type { TaxMode } from "../../shared/tax";
 import { type SmallBusinessLimit, SMALL_BUSINESS_TOLERANCE_CENTS, smallBusinessLimit } from "../../shared/small-business";
 import type { DbOrTx } from "../db/client";
 import { documents, recurringInvoices } from "../db/schema";
+import { loadAssetSales } from "./asset-sales";
 import { invoicePaymentStates } from "./bank";
 
 // Kleinunternehmer limit check (rules in src/shared/small-business.ts).
@@ -15,6 +16,10 @@ import { invoicePaymentStates } from "./bank";
 // reverse-charge and third-country invoices (place of supply abroad, see the UVA in services/tax.ts) and their
 // credit notes (which carry the invoice's tax mode) are left out, in the projection too. Caveat: a third-country
 // export of goods (Ausfuhrlieferung, § 6 Abs. 1 Z 1) would count, but this app treats THIRD_COUNTRY as services.
+// Hilfsgeschäfte don't count (§ 6 Abs. 1 Z 27 UStG: "Bei dieser Umsatzgrenze bleiben Umsätze aus Hilfsgeschäften
+// einschließlich der Geschäftsveräußerungen … außer Ansatz"), and selling a fixed asset is one: sales without an
+// invoice never enter, and an invoice linked to an asset sale (and its credit notes) only counts for its other items
+// (pro rata of the net, services/asset-sales.ts).
 // "Received" = the part of those invoices already paid: gross − credit notes for invoices marked paid, else
 // the bank allocations (services/bank.ts invoicePaymentStates), capped at what is due.
 // Projection (current year only) adds draft invoices whose service date is in the year and every future run
@@ -32,11 +37,13 @@ const domestic = notInArray(documents.taxMode, FOREIGN_MODES);
 
 /** Signed gross turnover rows of a year, oldest first. */
 function turnoverRows(db: DbOrTx, year: number) {
+  const share = countedShare(db);
   return db
     .select({
       id: documents.id,
       type: documents.type,
       status: documents.status,
+      parentId: documents.parentId,
       grossCents: documents.grossCents,
       date: supplyDate,
       cents: sql<number>`case when ${documents.type} = 'credit_note' then -${documents.grossCents} else ${documents.grossCents} end`,
@@ -44,7 +51,22 @@ function turnoverRows(db: DbOrTx, year: number) {
     .from(documents)
     .where(and(inArray(documents.type, ["invoice", "credit_note"]), ne(documents.status, "draft"), domestic, inYear(year)))
     .orderBy(asc(supplyDate), asc(documents.id))
-    .all();
+    .all()
+    .map((r) => {
+      const counted = share.get(r.type === "credit_note" ? (r.parentId ?? r.id) : r.id) ?? 1;
+      return { ...r, counted, cents: Math.round(r.cents * counted) };
+    });
+}
+
+/** Invoices linked to asset sales → the part of them that is no Hilfsgeschäft (0..1). */
+function countedShare(db: DbOrTx): Map<number, number> {
+  const sold = new Map<number, number>();
+  for (const s of loadAssetSales(db)) if (s.documentId != null) sold.set(s.documentId, (sold.get(s.documentId) ?? 0) + s.proceedsCents);
+  const out = new Map<number, number>();
+  if (sold.size === 0) return out;
+  for (const d of db.select({ id: documents.id, netCents: documents.netCents }).from(documents).where(inArray(documents.id, [...sold.keys()])).all())
+    if (d.netCents > 0) out.set(d.id, Math.max(0, 1 - sold.get(d.id)! / d.netCents));
+  return out;
 }
 
 export function getSmallBusinessLimit(db: DbOrTx, year: number, today: string): SmallBusinessLimit {
@@ -62,7 +84,7 @@ export function getSmallBusinessLimit(db: DbOrTx, year: number, today: string): 
   const receivedCents = invoices.reduce((s, r) => {
     const st = states.get(r.id)!;
     const received = r.status === "paid" ? st.dueCents : Math.min(st.paidCents, st.dueCents);
-    return s + Math.max(0, received);
+    return s + Math.round(Math.max(0, received) * r.counted);
   }, 0);
 
   let projectedCents = turnoverCents;

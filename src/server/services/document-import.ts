@@ -35,6 +35,7 @@ import { normalizeSupplierName, normalizeUid } from "./receipt-parse";
 import { getReceiptWorker } from "./receipt-queue";
 import { getOcrSettings } from "./receipt-settings";
 import { getSettings, sellerSnapshot } from "./settings";
+import { guardFilings } from "./tax-filings";
 import { taxStatusAt } from "./tax-status";
 
 // Import of earlier invoices from PDF (see src/shared/document-import.ts):
@@ -680,7 +681,7 @@ export async function commitImport(db: DbOrTx, id: number, input: ImportCommit, 
   const pdfPath = await reserveImportPdf(staged, number, dataDir);
   let result: ImportCommitResult;
   try {
-    result = db.transaction((tx) => {
+    result = guardFilings(db, (tx) => {
       const current = requireRow(tx, id);
       if (current.status !== row.status || current.storedPath !== row.storedPath) throw conflict("Der Import wurde zwischenzeitlich geändert – bitte neu laden");
       const again = numberTaken(tx, number);
@@ -846,7 +847,7 @@ export async function undoImport(db: DbOrTx, documentId: number, opts: { dataDir
     moved = true;
   }
   try {
-    db.transaction((tx) => {
+    guardFilings(db, (tx) => {
       if (undoBlockers(tx, documentId).length) throw conflict("Die Rechnung wird inzwischen verwendet");
       // references without ON DELETE in older databases: none point at documents except the ones checked above
       tx.update(documentImports).set({ documentId: null }).where(eq(documentImports.documentId, documentId)).run();

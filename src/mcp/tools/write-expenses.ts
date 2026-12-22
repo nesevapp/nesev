@@ -16,7 +16,7 @@ import {
 } from "../../shared/expenses";
 import { ApiError, call, idParam } from "../api";
 import { euroAmount, isoDate } from "../format";
-import { taxRateBp, taxRateInput } from "../inputs";
+import { BEWIRTUNG_HINT, taxRateBp, taxRateInput } from "../inputs";
 import { CREATES, defineTool, type ToolContext, ToolError } from "../tool";
 import { expenseDetail, ExpenseDetail } from "./expenses";
 
@@ -89,7 +89,7 @@ export function registerExpenseWriteTools(server: McpServer, ctx: ToolContext) {
     lines: z
       .array(
         z.object({
-          category: z.enum(EXPENSE_CATEGORY_KEYS).describe("EAR category key"),
+          category: z.enum(EXPENSE_CATEGORY_KEYS).describe(`EAR category key. ${BEWIRTUNG_HINT}`),
           description: z.string().trim().max(500).optional(),
           net: euroAmount.optional().describe("net amount in euros (give net or gross)"),
           gross: euroAmount.optional().describe("gross amount in euros incl. VAT (give net or gross)"),

@@ -5,6 +5,7 @@ import type { DbOrTx } from "../db/client";
 import { bankMatches, bankTransactions, type BankTransaction, clients, documents, expenses, reminders } from "../db/schema";
 import { getTransaction, invoicePaymentStates, lastPaymentDate, paidCentsByExpense, type TransactionRow } from "./bank";
 import { settleInvoice } from "./documents";
+import { FilingLockError, guardFilings } from "./tax-filings";
 
 // Payment matching: suggestions for open bank transactions, auto-apply, applying/reverting allocations.
 //
@@ -653,7 +654,7 @@ function bookingDatesOf(db: DbOrTx, target: { documentId?: number; expenseId?: n
  * transaction's unallocated amount; a target may be overpaid.
  */
 export function applyMatch(db: DbOrTx, transactionId: number, input: MatchInput, source: "auto" | "manual" = "manual"): TransactionRow {
-  db.transaction((t) => {
+  guardFilings(db, (t) => {
     const tx = t.select().from(bankTransactions).where(eq(bankTransactions.id, transactionId)).get();
     if (!tx) throw new HTTPException(404, { message: "Buchung nicht gefunden" });
     if (tx.status === "ignored") throw conflict("Die Buchung ist ignoriert");
@@ -699,7 +700,7 @@ export function applyMatch(db: DbOrTx, transactionId: number, input: MatchInput,
 
 /** Remove allocations (one match or all of a transaction) and revert payment states set by the bank. */
 export function unmatch(db: DbOrTx, by: { transactionId: number } | { matchId: number }): TransactionRow {
-  const transactionId = db.transaction((t) => {
+  const transactionId = guardFilings(db, (t) => {
     const rows = t
       .select()
       .from(bankMatches)
@@ -727,7 +728,7 @@ export function unmatch(db: DbOrTx, by: { transactionId: number } | { matchId: n
  * become open again. The document status is left to the caller (changeStatus "unpaid").
  */
 export function removeDocumentAllocations(db: DbOrTx, documentId: number): void {
-  db.transaction((t) => {
+  guardFilings(db, (t) => {
     const rows = t.select().from(bankMatches).where(eq(bankMatches.documentId, documentId)).all();
     if (rows.length === 0) return;
     t.delete(bankMatches).where(eq(bankMatches.documentId, documentId)).run();
@@ -737,11 +738,15 @@ export function removeDocumentAllocations(db: DbOrTx, documentId: number): void 
 
 /**
  * Apply unique high-confidence matches to open transactions (all, or the given ones).
- * Returns the number of transactions matched.
+ * Matches that would change a filed tax period (services/tax-filings.ts) are left as suggestions and counted in `locked`.
  */
-export function autoMatch(db: DbOrTx, opts: { mode: AutoMatchMode; transactionIds?: number[]; accountId?: number }): number {
-  if (opts.mode === "off") return 0;
-  if (opts.transactionIds && opts.transactionIds.length === 0) return 0;
+export function autoMatch(
+  db: DbOrTx,
+  opts: { mode: AutoMatchMode; transactionIds?: number[]; accountId?: number },
+): { matched: number; locked: number } {
+  const none = { matched: 0, locked: 0 };
+  if (opts.mode === "off") return none;
+  if (opts.transactionIds && opts.transactionIds.length === 0) return none;
   const txs = db
     .select()
     .from(bankTransactions)
@@ -754,7 +759,7 @@ export function autoMatch(db: DbOrTx, opts: { mode: AutoMatchMode; transactionId
       ),
     )
     .all();
-  if (txs.length === 0) return 0;
+  if (txs.length === 0) return none;
   const ctx = loadContext(db);
   const proposals: { tx: BankTransaction; s: Scored; amount: number }[] = [];
   for (const tx of txs) {
@@ -768,13 +773,26 @@ export function autoMatch(db: DbOrTx, opts: { mode: AutoMatchMode; transactionId
   const claims = new Map<string, number>();
   const key = (p: (typeof proposals)[number]) => `${p.s.candidate.kind}-${p.s.candidate.id}`;
   for (const p of proposals) claims.set(key(p), (claims.get(key(p)) ?? 0) + 1);
-  let applied = 0;
-  for (const p of proposals) {
-    if (claims.get(key(p))! > 1) continue;
-    const c = p.s.candidate;
-    applyMatch(db, p.tx.id, { allocations: [c.kind === "document" ? { documentId: c.id, amountCents: p.amount } : { expenseId: c.id, amountCents: p.amount }] }, "auto");
-    applied++;
-  }
-  return applied;
+  const unique = proposals.filter((p) => claims.get(key(p)) === 1);
+  const apply = (batch: typeof proposals): number => {
+    if (batch.length === 0) return 0;
+    try {
+      guardFilings(db, (t) => {
+        for (const p of batch) {
+          const c = p.s.candidate;
+          applyMatch(t, p.tx.id, { allocations: [c.kind === "document" ? { documentId: c.id, amountCents: p.amount } : { expenseId: c.id, amountCents: p.amount }] }, "auto");
+        }
+      });
+      return batch.length;
+    } catch (err) {
+      // one of them touches a filed period: halve until only those are left out (each guard computes all filed figures)
+      if (!(err instanceof FilingLockError)) throw err;
+      if (batch.length === 1) return 0;
+      const half = Math.ceil(batch.length / 2);
+      return apply(batch.slice(0, half)) + apply(batch.slice(half));
+    }
+  };
+  const matched = apply(unique);
+  return { matched, locked: unique.length - matched };
 }
 

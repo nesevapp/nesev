@@ -142,6 +142,13 @@ export function SourceLink({ s }: { s: Pick<UvaSource, "kind" | "id" | "docType"
       </Link>
     );
   }
+  if (s.kind === "asset") {
+    return (
+      <Link to="/assets/$id" params={{ id: s.id }} className="font-medium tabular hover:underline">
+        {text}
+      </Link>
+    );
+  }
   return <span className="text-muted-foreground">{text}</span>;
 }
 
@@ -178,14 +185,28 @@ export function SourcesTable({ sources, showTax = true }: { sources: UvaSource[]
   );
 }
 
-export function Warnings({ items }: { items: string[] }) {
+/** `assets`: asset sales to complete; their warnings (starting with the number) get a link. */
+export function Warnings({ items, assets = [] }: { items: string[]; assets?: { id: number; number: string }[] }) {
   if (items.length === 0) return null;
   return (
     <div className="rounded-lg border border-warning-border bg-warning-muted px-4 py-3 text-sm text-warning">
       <ul className="list-disc space-y-0.5 pl-4">
-        {items.map((w) => (
-          <li key={w}>{w}</li>
-        ))}
+        {items.map((w) => {
+          const asset = assets.find((a) => w.startsWith(`${a.number} `));
+          return (
+            <li key={w}>
+              {w}
+              {asset && (
+                <>
+                  {" "}
+                  <Link to="/assets/$id" params={{ id: asset.id }} className="font-medium underline underline-offset-2">
+                    {asset.number} öffnen
+                  </Link>
+                </>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </div>
   );

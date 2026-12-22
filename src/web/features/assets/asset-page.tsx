@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, Ban, Pencil, RotateCcw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { formatAssetNumber, GWG_LIMIT_CENTS, isFirstHalf } from "@shared/assets";
+import { DISPOSAL_KIND_LABELS, formatAssetNumber, GWG_LIMIT_CENTS, isFirstHalf } from "@shared/assets";
 import { formatDate, todayIso } from "@shared/dates";
 import { formatBp, formatCents } from "@shared/money";
 import { Page } from "@/components/page";
@@ -59,14 +59,19 @@ export function AssetPage({ asset }: { asset: Asset }) {
             <Trash2 /> Löschen
           </Button>
           {asset.disposalDate ? (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={undo.isPending}
-              onClick={() => undo.mutate(asset.id, { onSuccess: () => toast.success("Ausscheiden rückgängig gemacht"), onError: (err) => toast.error(apiErrorMessage(err)) })}
-            >
-              <RotateCcw /> Ausscheiden rückgängig
-            </Button>
+            <>
+              <Button variant="outline" size="sm" onClick={() => setDialog("dispose")}>
+                <Ban /> Ausscheiden bearbeiten
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={undo.isPending}
+                onClick={() => undo.mutate(asset.id, { onSuccess: () => toast.success("Ausscheiden rückgängig gemacht"), onError: (err) => toast.error(apiErrorMessage(err)) })}
+              >
+                <RotateCcw /> Ausscheiden rückgängig
+              </Button>
+            </>
           ) : (
             <Button variant="outline" size="sm" onClick={() => setDialog("dispose")}>
               <Ban /> Ausscheiden
@@ -112,13 +117,34 @@ export function AssetPage({ asset }: { asset: Asset }) {
           </Item>
           {asset.disposalDate && (
             <>
-              <Item label="Ausgeschieden am">{formatDate(asset.disposalDate)}</Item>
-              <Item label="Erlös">
-                <span className="tabular">{formatCents(asset.disposalProceedsCents ?? 0)}</span>
-                {(asset.disposalProceedsCents ?? 0) > 0 && (
-                  <span className="ml-2 text-xs text-muted-foreground">Erlös aus Anlagenverkauf — als Einnahme erfassen</span>
-                )}
+              <Item label="Ausgeschieden am">
+                {formatDate(asset.disposalDate)}
+                {asset.disposalKind && <span className="ml-2 text-xs text-muted-foreground">{DISPOSAL_KIND_LABELS[asset.disposalKind]}</span>}
               </Item>
+              {asset.disposalKind === "sold" && (
+                <Item label="Erlös">
+                  <span className="tabular">{formatCents(asset.disposalProceedsCents ?? 0)}</span> netto
+                  {asset.disposalDocument ? (
+                    <span className="ml-2 text-xs text-muted-foreground">
+                      Rechnung{" "}
+                      <Link to="/invoices/$id" params={{ id: asset.disposalDocument.id }} className="font-medium text-foreground tabular hover:underline">
+                        {asset.disposalDocument.number}
+                      </Link>
+                    </span>
+                  ) : asset.disposalIncomplete ? (
+                    <span className="mt-1 block text-xs text-warning">
+                      Zahlungsdatum/USt-Satz fehlt: der Erlös ist in EAR und UVA nicht enthalten.{" "}
+                      <button type="button" className="underline underline-offset-2" onClick={() => setDialog("dispose")}>
+                        Ergänzen
+                      </button>
+                    </span>
+                  ) : (
+                    <span className="ml-2 text-xs text-muted-foreground">
+                      {formatBp(asset.disposalTaxRateBp ?? 0)} USt · {asset.disposalPaidAt ? `bezahlt am ${formatDate(asset.disposalPaidAt)}` : "noch nicht bezahlt"}
+                    </span>
+                  )}
+                </Item>
+              )}
             </>
           )}
           {asset.notes && <Item label="Notizen"><span className="whitespace-pre-wrap">{asset.notes}</span></Item>}

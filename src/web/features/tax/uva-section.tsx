@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { CalendarClock, ChevronRight, Download, Info } from "lucide-react";
 import { formatDate } from "@shared/dates";
 import { formatCents } from "@shared/money";
+import { uvaFigures } from "@shared/tax-filings";
 import { UVA_SECTION_LABELS, VAT_BASIS_LABELS, VAT_PERIOD_LABELS } from "@shared/tax-report";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -12,6 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { cn } from "@/lib/utils";
 import { taxCsvUrls, type UvaLine, uvaQuery, type UvaReport } from "@/sdk";
 import { CopyButton, dueLabel, PeriodNav, SectionHeader, SourcesTable, th, Warnings } from "./components";
+import { FilingPanel, useFiled } from "./filing-panel";
 import { FinanzOnlineButton } from "./finanzonline-button";
 
 export function UvaSection({
@@ -73,8 +75,9 @@ export function UvaSection({
         {nav}
       </div>
 
+      {data.period.kind !== "year" && <FilingPanel kind="uva" period={data.period.key} warnings={data.warnings} euIn021={data.euServicesIn021} figures={uvaFigures(data)} />}
       <Summary data={data} />
-      <Warnings items={data.warnings} />
+      <Warnings items={data.warnings} assets={data.incompleteSales} />
       <KzTable data={data} />
       <NotTaxable data={data} euIn021={euIn021} setEu={(eu) => setSearch({ eu: eu || undefined })} />
     </div>
@@ -82,7 +85,8 @@ export function UvaSection({
 }
 
 function Summary({ data }: { data: UvaReport }) {
-  const due = dueLabel(data.dueDate, data.today);
+  const filedOn = useFiled("uva", data.period.kind === "year" ? undefined : data.period.key);
+  const due = filedOn ? ({ text: `abgegeben am ${formatDate(filedOn)}`, tone: "normal" } as const) : dueLabel(data.dueDate, data.today);
   const payable = data.resultCents >= 0;
   return (
     <div className="grid gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-3">

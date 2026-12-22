@@ -3,16 +3,19 @@ import { useQuery } from "@tanstack/react-query";
 import { CalendarClock, ChevronRight, Download } from "lucide-react";
 import { formatDate } from "@shared/dates";
 import { formatCents } from "@shared/money";
+import { zmFigures } from "@shared/tax-filings";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import { taxCsvUrls, zmQuery } from "@/sdk";
 import { CopyButton, dueLabel, PeriodNav, SectionHeader, SourcesTable, th, Warnings } from "./components";
+import { FilingPanel, useFiled } from "./filing-panel";
 import { FinanzOnlineButton } from "./finanzonline-button";
 
 export function ZmSection({ period, setPeriod }: { period?: string; setPeriod: (key: string) => void }) {
   const { data, isFetching } = useQuery(zmQuery(period));
   const [open, setOpen] = useState<string | null>(null);
+  const filed = useFiled("zm", data?.period.key);
   if (!data) return null;
   const due = dueLabel(data.dueDate, data.today);
   const isYear = data.period.kind === "year";
@@ -20,7 +23,7 @@ export function ZmSection({ period, setPeriod }: { period?: string; setPeriod: (
   return (
     <div className={cn("space-y-6 transition-opacity", isFetching && "opacity-70")}>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        {!isYear && data.rows.length > 0 ? (
+        {!isYear && data.rows.length > 0 && !filed ? (
           <p className={cn("flex items-center gap-1.5 text-sm", due.tone === "overdue" ? "text-danger" : due.tone === "soon" ? "text-warning" : "text-muted-foreground")}>
             <CalendarClock className="size-4" />
             ZM fällig am <span className="font-medium tabular">{formatDate(data.dueDate)}</span> ({due.text})
@@ -39,6 +42,7 @@ export function ZmSection({ period, setPeriod }: { period?: string; setPeriod: (
         </div>
       </div>
 
+      {!isYear && <FilingPanel kind="zm" period={data.period.key} warnings={data.warnings} figures={zmFigures(data)} />}
       <Warnings items={data.warnings} />
 
       <section>

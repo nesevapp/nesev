@@ -11,6 +11,7 @@ import {
 import type { ClientSnapshot } from "../../shared/types";
 import type { DbOrTx } from "../db/client";
 import { type Client, clients, documents } from "../db/schema";
+import { guardFilings } from "./tax-filings";
 
 export interface ClientListFilter {
   q?: string;
@@ -94,7 +95,7 @@ export function createClient(db: DbOrTx, data: ClientCreate): Client {
 }
 
 export function updateClient(db: DbOrTx, id: number, data: ClientUpdate): Client {
-  return db.transaction((tx) => {
+  return guardFilings(db, (tx) => {
     requireClient(tx, id);
     if (data.number !== undefined) assertNumberFree(tx, data.number, id);
     if (Object.keys(data).length === 0) return requireClient(tx, id);

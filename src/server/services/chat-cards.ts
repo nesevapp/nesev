@@ -322,7 +322,7 @@ const taxReport: Builder = (d) => {
   const tone = (label: string, value: number): ChatTone | undefined => {
     if (/^Einnahmen/.test(label)) return "revenue";
     if (/^Ausgaben/.test(label)) return "expenses";
-    if (/^(Gewinn|Verlust)/.test(label)) return "result";
+    if (/^(Steuerlicher )?(Gewinn|Verlust)/.test(label)) return "result";
     if (/^Zahllast/.test(label)) return "negative";
     if (/^Gutschrift/.test(label)) return value === 0 ? "neutral" : "positive";
     return undefined;

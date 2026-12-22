@@ -1,7 +1,7 @@
 // The frontend's only way to talk to the API. Features import from "@/sdk" (or "@/sdk/<resource>").
 // Each resource module exports `<resource>Api` (plain async functions), its response/input types,
 // query options and mutation hooks. Query keys live in keys.ts, cross-resource invalidation in invalidate.ts.
-export { apiErrorMessage } from "./client";
+export { apiErrorMessage, isConflict } from "./client";
 export { keys } from "./keys";
 export { useInvalidate, type Change } from "./invalidate";
 export * from "./files";
@@ -26,6 +26,7 @@ export * from "./receipt-inbox";
 export * from "./document-imports";
 export * from "./bank";
 export * from "./tax";
+export * from "./tax-filings";
 export * from "./tax-status";
 export * from "./recurring-expenses";
 export * from "./assets";

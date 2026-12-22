@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight, Download } from "lucide-react";
 import { formatDate } from "@shared/dates";
 import { formatCents } from "@shared/money";
+import { yearFigures } from "@shared/tax-filings";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { MONTHS } from "@/features/dashboard/revenue-chart";
@@ -11,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { earQuery, type EarReport, taxCsvUrls } from "@/sdk";
 import { CopyButton, SectionHeader, Segmented, SourceLink, SourcesTable, th, Warnings } from "./components";
 import { EarChart, EarLegend } from "./ear-chart";
+import { FilingPanel } from "./filing-panel";
 
 export function EarSection({ year, setYear }: { year?: number; setYear: (y: number) => void }) {
   const { data, isFetching } = useQuery(earQuery(year));
@@ -50,13 +52,19 @@ export function EarSection({ year, setYear }: { year?: number; setYear: (y: numb
         </div>
       </div>
 
+      <FilingPanel kind="year" period={String(data.year)} warnings={data.warnings} figures={yearFigures(data)} />
       <div className="grid gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-3">
         <Tile label="Einnahmen" cents={data.incomeCents} />
         <Tile label="Ausgaben" cents={data.expensesCents} />
-        <Tile label={data.profitCents >= 0 ? "Gewinn" : "Verlust"} cents={data.profitCents} strong />
+        <Tile
+          label={data.profitCents >= 0 ? "Gewinn" : "Verlust"}
+          cents={data.profitCents}
+          strong
+          hint={data.corrections.length ? `steuerlich (nach Korrekturen) ${formatCents(data.taxProfitCents)}` : undefined}
+        />
       </div>
 
-      <Warnings items={data.warnings} />
+      <Warnings items={data.warnings} assets={data.incompleteSales} />
       <MonthlySection data={data} />
 
       <div className="grid gap-8 lg:grid-cols-2">
@@ -69,11 +77,12 @@ export function EarSection({ year, setYear }: { year?: number; setYear: (y: numb
   );
 }
 
-function Tile({ label, cents, strong }: { label: string; cents: number; strong?: boolean }) {
+function Tile({ label, cents, strong, hint }: { label: string; cents: number; strong?: boolean; hint?: string }) {
   return (
     <div className="bg-background p-4">
       <div className="text-xs text-muted-foreground">{label}</div>
       <div className={cn("mt-1.5 text-xl tracking-tight tabular", strong ? "font-semibold" : "font-medium")}>{formatCents(cents)}</div>
+      {hint && <div className="mt-1 text-xs text-muted-foreground tabular">{hint}</div>}
     </div>
   );
 }
@@ -134,8 +143,7 @@ function MonthlySection({ data }: { data: EarReport }) {
 }
 
 function Breakdown({ data }: { data: EarReport }) {
-  const [openIncome, setOpenIncome] = useState(false);
-  const income = data.income[0]!;
+  const [openIncome, setOpenIncome] = useState<string | null>(null);
   return (
     <section className="min-w-0">
       <SectionHeader title="Einnahmen-Ausgaben-Rechnung" />
@@ -146,23 +154,30 @@ function Breakdown({ data }: { data: EarReport }) {
               <TableCell className="py-1.5 text-xs font-medium text-muted-foreground">Einnahmen</TableCell>
               <TableCell className="py-1.5 text-right text-xs font-medium text-muted-foreground tabular">{formatCents(data.incomeCents)}</TableCell>
             </TableRow>
-            <TableRow className={cn(income.sources.length > 0 && "cursor-pointer")} onClick={() => setOpenIncome(!openIncome)} aria-expanded={openIncome}>
-              <TableCell className="py-1.5 pl-4">
-                <span className="flex items-center gap-1">
-                  <ChevronRight className={cn("size-3.5 text-muted-foreground transition-transform", openIncome && "rotate-90")} />
-                  {income.label}
-                  <span className="text-xs text-muted-foreground">({income.sources.length})</span>
-                </span>
-              </TableCell>
-              <TableCell className="py-1.5 text-right tabular">{formatCents(income.amountCents)}</TableCell>
-            </TableRow>
-            {openIncome && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={2} className="bg-muted/20 px-4 py-2">
-                  <SourcesTable sources={income.sources} />
-                </TableCell>
-              </TableRow>
-            )}
+            {data.income.map((income) => {
+              const open = openIncome === income.e1aKz;
+              return (
+                <Fragment key={income.e1aKz}>
+                  <TableRow className={cn(income.sources.length > 0 && "cursor-pointer")} onClick={() => setOpenIncome(open ? null : income.e1aKz)} aria-expanded={open}>
+                    <TableCell className="py-1.5 pl-4">
+                      <span className="flex items-center gap-1">
+                        <ChevronRight className={cn("size-3.5 text-muted-foreground transition-transform", open && "rotate-90")} />
+                        {income.label}
+                        <span className="text-xs text-muted-foreground">({income.sources.length})</span>
+                      </span>
+                    </TableCell>
+                    <TableCell className="py-1.5 text-right tabular">{formatCents(income.amountCents)}</TableCell>
+                  </TableRow>
+                  {open && (
+                    <TableRow className="hover:bg-transparent">
+                      <TableCell colSpan={2} className="bg-muted/20 px-4 py-2">
+                        <SourcesTable sources={income.sources} />
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </Fragment>
+              );
+            })}
             <TableRow className="bg-muted/30 hover:bg-muted/30">
               <TableCell className="py-1.5 text-xs font-medium text-muted-foreground">Ausgaben</TableCell>
               <TableCell className="py-1.5 text-right text-xs font-medium text-muted-foreground tabular">{formatCents(data.expensesCents)}</TableCell>
@@ -195,9 +210,26 @@ function Breakdown({ data }: { data: EarReport }) {
               </Fragment>
             ))}
             <TableRow className="border-t-2 font-semibold hover:bg-transparent">
-              <TableCell className="py-2">{data.profitCents >= 0 ? "Gewinn" : "Verlust"}</TableCell>
+              <TableCell className="py-2">{data.profitCents >= 0 ? "Gewinn" : "Verlust"} laut EAR</TableCell>
               <TableCell className="py-2 text-right tabular">{formatCents(data.profitCents)}</TableCell>
             </TableRow>
+            {data.corrections.length > 0 && (
+              <>
+                {data.corrections.map((c) => (
+                  <TableRow key={c.kz} className="hover:bg-transparent">
+                    <TableCell className="py-1.5 pl-4 whitespace-normal">
+                      Korrektur KZ {c.kz}
+                      <span className="block text-xs text-muted-foreground">{c.note}</span>
+                    </TableCell>
+                    <TableCell className="py-1.5 text-right tabular">{formatCents(c.amountCents)}</TableCell>
+                  </TableRow>
+                ))}
+                <TableRow className="font-semibold hover:bg-transparent">
+                  <TableCell className="py-2">Steuerlicher {data.taxProfitCents >= 0 ? "Gewinn" : "Verlust"}</TableCell>
+                  <TableCell className="py-2 text-right tabular">{formatCents(data.taxProfitCents)}</TableCell>
+                </TableRow>
+              </>
+            )}
             {data.privateShares.categories.length > 0 && <PrivateShareRows data={data} />}
           </TableBody>
         </Table>
@@ -316,10 +348,10 @@ function E1a({ data }: { data: EarReport }) {
                 </TableCell>
               </TableRow>
             )}
-            {data.e1a.map((e) => (
+            {[...data.e1a, ...data.corrections].map((e) => (
               <TableRow key={e.kz} className="hover:bg-transparent">
                 <TableCell className="py-1 tabular">{e.kz}</TableCell>
-                <TableCell className="py-1">{e.label}</TableCell>
+                <TableCell className="py-1 whitespace-normal">{e.label}</TableCell>
                 <TableCell className="py-1 text-right tabular">
                   <span className="inline-flex items-center gap-0.5">
                     {formatCents(e.amountCents)}
@@ -363,7 +395,7 @@ function Unpaid({ data }: { data: EarReport }) {
                 <TableCell className="py-1.5">
                   <SourceLink s={u} />
                 </TableCell>
-                <TableCell className="py-1.5 text-muted-foreground">{u.kind === "expense" ? "Ausgabe" : "Rechnung"}</TableCell>
+                <TableCell className="py-1.5 text-muted-foreground">{u.kind === "expense" ? "Ausgabe" : u.kind === "asset" ? "Anlagenverkauf" : "Rechnung"}</TableCell>
                 <TableCell className="py-1.5 tabular">{formatDate(u.date)}</TableCell>
                 <TableCell className="max-w-64 truncate py-1.5">{u.party}</TableCell>
                 <TableCell className="py-1.5 text-right tabular">{formatCents(u.openCents)}</TableCell>

@@ -8,7 +8,8 @@
 //   money comes in doesn't matter (VwGH; BFG RV/5100868/2012; see docs/architecture.md "Dashboard" for sources).
 // Turnover here = gross of finalized invoices − finalized credit notes taxable in Austria (no EU reverse charge /
 // third country), by service date (see services/small-business.ts).
-// A planning aid only; certain turnover (e.g. Hilfsgeschäfte, some exempt sales) doesn't count towards the limit.
+// Sales of fixed assets (Hilfsgeschäfte) are left out. A planning aid only; some other turnover (certain exempt sales)
+// doesn't count towards the limit either, which nesev can't tell apart.
 
 export const SMALL_BUSINESS_LIMIT_CENTS = 5_500_000;
 /** limit + 10 % tolerance */

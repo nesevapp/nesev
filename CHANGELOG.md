@@ -7,6 +7,28 @@ they are called out here, and database migrations always run automatically on st
 
 ## [Unreleased]
 
+### Added
+
+- **Abgegebene Zeiträume sperren:** mark a UVA, ZM or year as filed; the reported figures are frozen. Any change that
+  would alter them (expenses, invoices, bank, assets, Steuerstatus, assistant) is refused until you reopen the period
+  with „Korrigieren“ and a reason. nesev then shows reported vs. current values for the corrected filing.
+- **Anlagen verkaufen:** a disposal is „verkauft“ or „verschrottet/zerstört“. For sales, link the nesev invoice or
+  enter proceeds, VAT rate and payment date; the proceeds count in the EAR (KZ 9060) and the UVA.
+- Category „Bewirtung (100 %)“ for meals that are fully deductible (e.g. working meals with own employees).
+
+### Changed
+
+- **Bewirtung (50 %):** the non-deductible half is now a correction (KZ 9280); the EAR shows the profit before and
+  after corrections. **Past years change too.**
+- The remaining book value of sold assets is in KZ 9210 (scrapped: 9130). In the year of disposal only half the AfA
+  is taken for up to six months of use (§ 7 Abs. 2 EStG). With mixed use the 50 % line decides whether the sale counts.
+- Sales entered before this version count only once VAT rate and payment date (or an invoice) are added; the reports
+  say so.
+
+### Fixed
+
+- Istbesteuerung: a later credit note no longer changes how earlier part payments were split between VAT rates.
+
 ## [0.1.5] – 2026-11-29
 
 ### Added

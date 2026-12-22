@@ -55,6 +55,7 @@ const affects = {
     keys.reminders.all,
     keys.bank.all,
     keys.tax.all,
+    keys.assets.all,
   ],
   /** Belege-Eingang: items added/dismissed, folder changed. */
   receiptInbox: [keys.receiptInbox.all],
@@ -98,8 +99,11 @@ const affects = {
     keys.export.accounting,
     keys.assets.all,
   ],
-  /** Anlagen: AfA changes the EAR, the dashboard result and the expense hints. */
-  assets: [keys.assets.all, keys.tax.all, keys.dashboard.all, keys.expenses.lists],
+  /** A period marked as filed or reopened: filing status and history (figures don't change). */
+  taxFilings: [keys.tax.all],
+  /** Anlagen: AfA and sales change the EAR/UVA, the dashboard result, the VAT in the forecast, the accountant export
+   *  and the expense hints. */
+  assets: [keys.assets.all, keys.tax.all, keys.dashboard.all, keys.forecast.all, keys.export.accounting, keys.expenses.lists],
 } satisfies Record<string, readonly QueryKey[]>;
 
 export type Change = keyof typeof affects;

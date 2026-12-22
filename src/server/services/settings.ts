@@ -17,6 +17,7 @@ import type { SellerSnapshot } from "../../shared/types";
 import type { DbOrTx } from "../db/client";
 import { documents, expenses, reminders, type Settings, settings } from "../db/schema";
 import { getNumberFormats, peekNext, setNextSequence } from "../lib/numbering";
+import { guardFilings } from "./tax-filings";
 import { taxStatusAt } from "./tax-status";
 
 const SETTINGS_ID = 1;
@@ -49,7 +50,7 @@ export type SettingsPatch = Partial<Omit<SettingsUpdate, "smallBusiness" | "vatB
 
 export function updateSettings(db: DbOrTx, data: SettingsPatch): Settings {
   getSettings(db);
-  if (Object.keys(data).length) db.update(settings).set(data).where(eq(settings.id, SETTINGS_ID)).run();
+  if (Object.keys(data).length) guardFilings(db, (tx) => tx.update(settings).set(data).where(eq(settings.id, SETTINGS_ID)).run());
   return getSettings(db);
 }
 

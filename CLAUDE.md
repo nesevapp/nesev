@@ -53,6 +53,7 @@ Bun · Hono (typed RPC via `hc`, `AppType`) · SQLite (`bun:sqlite`) + Drizzle �
 - Expense lines with category `anlagen` are capitalized, never expensed (EAR, dashboard): the AfA comes from `fixed_assets` via `src/shared/assets.ts` / `services/assets.ts`. Their input VAT stays deductible in the UVA at once.
 - Cropping a photo receipt keeps the original in `expenses.attachmentOriginalPath` (`attachmentPath` = crop); re-crops start from the original, and every replace/remove/delete cleans up both files.
 - Receipt OCR never runs on upload (nor on Belege-Eingang pickup). Analysis is queued only on explicit user action. It's fully local (PDF text, Apple Vision, a llama-server that nesev starts itself), and results never overwrite saved data automatically.
+- Filed tax periods are locked by effect (`tax_filings`): every write that can change UVA/ZM/EAR figures runs in `guardFilings()` (`services/tax-filings.ts`), and every mutating route is classified in `tax-filings-coverage.test.ts`. Filings are only added or reopened, never edited or deleted.
 - UI language is German. Tax output (UVA/ZM/EAR) is a helper, not tax advice.
 
 ## Gotchas

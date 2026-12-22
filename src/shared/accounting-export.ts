@@ -53,6 +53,7 @@ const DEFAULT_EXPENSE_ACCOUNTS: Record<ExpenseCategoryKey, string> = {
   reise: "7340", // Reisespesen
   kfz: "7335", // Sonstiger Aufwand PKW
   bewirtung: "7660", // Repräsentationsaufwand
+  bewirtung_voll: "7840", // Verschiedene betriebliche Aufwendungen (Verpflegung ohne Repräsentation)
   werbung: "7650", // Werbung
   fortbildung: "7770", // Aus- und Weiterbildung
   versicherung: "7700", // Versicherungen

@@ -84,7 +84,10 @@ export interface ExpenseCategory {
   e1aKz: string;
   /** default line.deductibleBp (Vorsteuer share) */
   defaultDeductibleBp: number;
-  /** share deductible for income tax if not 100 % (e.g. Bewirtung 50 %); informational */
+  /**
+   * Share deductible for income tax if not 100 % (Bewirtung 50 %). The full cost stays in e1aKz; the rest is added back
+   * as a profit-increasing correction (E1a section 5, incomeTaxCorrectionCents / correctionKz). VAT is unaffected.
+   */
   incomeTaxDeductibleBp?: number;
   hint?: string;
 }
@@ -129,7 +132,19 @@ export const EXPENSE_CATEGORIES = [
     e1aKz: "9200",
     defaultDeductibleBp: 10000,
     incomeTaxDeductibleBp: 5000,
-    hint: "Geschäftsessen mit Werbezweck: 50 % ertragsteuerlich absetzbar",
+    hint: "Geschäftsessen mit Kunden/Partnern zu Werbezwecken: nur zur Hälfte absetzbar (Vorsteuer voll)",
+  },
+  {
+    // Fully deductible: meals that are directly part of the service sold (EStR 2000 Rz 4817) or have no
+    // representation component worth mentioning (Rz 4819), i.e. no Repräsentationsaufwand under § 20 Abs 1 Z 3 EStG.
+    // So not KZ 9200 ("Werbe- und Repräsentationsaufwendungen") but 9230 ("In den obigen Kennzahlen nicht erfasste
+    // übrige Aufwendungen/Betriebsausgaben", form E 1a 2025).
+    key: "bewirtung_voll",
+    label: "Bewirtung (100 %)",
+    group: "Werbung & Repräsentation", // next to the 50 % one in the pickers
+    e1aKz: "9230",
+    defaultDeductibleBp: 10000,
+    hint: "Nur ohne Repräsentation: Arbeitsessen mit eigenen Mitarbeitern oder Verpflegung als Teil der verkauften Leistung (z. B. Seminar). Nicht für Geschäftsessen mit Kunden (50 %)",
   },
   { key: "werbung", label: "Werbung & Marketing", group: "Werbung & Repräsentation", e1aKz: "9200", defaultDeductibleBp: 10000 },
   { key: "fortbildung", label: "Fortbildung & Fachliteratur", group: "Betrieb", e1aKz: "9230", defaultDeductibleBp: 10000 },
@@ -158,6 +173,26 @@ export function getExpenseCategory(key: string): ExpenseCategory | undefined {
 /** Label for a category key; unknown keys are returned unchanged. */
 export function categoryLabel(key: string): string {
   return getExpenseCategory(key)?.label ?? key;
+}
+
+/**
+ * Categories the receipt analysis and the assistant may suggest on their own. bewirtung_voll is left out: whether a
+ * meal is fully deductible depends on the occasion, which no receipt shows, so they suggest the 50 % one.
+ */
+export const SUGGESTED_EXPENSE_CATEGORIES: readonly ExpenseCategory[] = EXPENSE_CATEGORIES.filter((c) => c.key !== "bewirtung_voll");
+
+/** Part of a category's cost that is not deductible for income tax (0 without incomeTaxDeductibleBp). */
+export function incomeTaxCorrectionCents(category: ExpenseCategory | undefined, costCents: number): number {
+  const bp = category?.incomeTaxDeductibleBp ?? BP_SCALE;
+  return costCents - roundHalfAwayFromZero((costCents * bp) / BP_SCALE);
+}
+
+/**
+ * E1a section 5 Kennzahl that corrects a section 4 Kennzahl (form E 1a 2025: "Korrekturen zu … Kennzahl 9200" = 9280,
+ * BMF Ausfüllhilfe E 2 Anm. 68: "insbesondere … § 20 Abs. 1 Z 3"); anything else: 9290 "Sonstige Änderungen".
+ */
+export function correctionKz(e1aKz: string): string {
+  return e1aKz === "9200" ? "9280" : "9290";
 }
 
 /** Tax for a net amount at a rate, commercially rounded: expenseTaxCents(1000, 2000) → 200. */

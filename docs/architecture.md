@@ -13,7 +13,7 @@ Contents: [Server, data dir and first start](#server-data-dir-and-first-start) �
 [Core rules](#core-rules) · [Clients & articles](#clients--articles) · [PDFs & designer](#pdfs--designer) ·
 [E-invoices](#e-invoices) · [Dashboard](#dashboard) · [Reminders](#reminders-mahnwesen) ·
 [Recurring invoices, Fixkosten & forecast](#recurring-invoices-fixkosten--forecast) · [Expenses](#expenses-ausgaben) ·
-[Receipt OCR](#receipt-ocr) · [Taxes](#taxes) · [Fixed assets / AfA](#fixed-assets--afa) · [Bank](#bank) ·
+[Receipt OCR](#receipt-ocr) · [Taxes](#taxes) · [Filed periods](#filed-periods-lock) · [Fixed assets / AfA](#fixed-assets--afa) · [Bank](#bank) ·
 [Frontend SDK](#frontend-sdk) · [Search & shortcuts](#search--shortcuts) · [Guided tour](#guided-tour) ·
 [Data, export & backups](#data-export--backups) · [Security](#security) · [Background service](#background-service-macos) ·
 [Desktop app](#desktop-app-macos)
@@ -430,13 +430,32 @@ start, optional end, active, notes). They only feed the forecast; nothing is boo
   U30 Kennzahlen (000, 022/029/006/037, 016, 057/066, 070/072/065, 060, 061, 090 → 095). Each KZ opens the documents
   behind it and has a copy button. The due date is shown.
 - **ZM:** per EU client UID, the sum of reverse-charge services.
-- **EAR:** by payment date. Expenses grouped by category with an E1a suggestion, a warning for Bewirtung. Costs are
+- **EAR:** by payment date. Expenses grouped by category with an E1a suggestion. Costs are
   net of the Privatanteil (pro rata through partial payments); the Privatanteile (per category, plus the
   „AfA-Privatanteil (Anlagen)“ per asset) are listed separately, outside the Kennzahlen, and in the CSV. Expense
-  lines with category `anlagen` are capitalized; instead the AfA of the year and the remaining book value of assets
-  disposed in the year come from the asset register under KZ 9130 (group "Anlagen", expandable; also in the CSV). A
+  lines with category `anlagen` are capitalized; instead the AfA of the year (KZ 9130) and the remaining book value of
+  assets disposed in the year (scrapped → 9130, sold → 9210) come from the asset register (group "Anlagen",
+  expandable; also in the CSV). Proceeds of asset sales are income under KZ 9060, see
+  [Fixed assets](#fixed-assets--afa). A
   warning when an expense of the year has `anlagen` lines but no linked asset. Input VAT on assets stays deductible
   at once in the UVA.
+- **Payments and credit notes on the cash basis** (EAR, Ist-UVA; `invoiceCashEvents` in `services/tax.ts`): an
+  invoice, its credit notes, payments and refunds are walked through in date order. A payment takes its pro-rata slice,
+  per VAT rate, of what is open on that day; a credit note reduces what is open from its date on. So a later credit note
+  or payment never changes an earlier one (a filed quarter stays as filed), and the rest falls on later payments. What
+  a credit note credits beyond the open amount counts at its refund, else at its date. If it settles the invoice but
+  for another rate than the earlier part payment covered, the difference between the rates counts at the credit note's
+  date with an amount of 0 (1.000 € at 20 % + 1.000 € at 10 %, 1.200 € received in December, the 10 % item credited in
+  March: March gets +478,26 at 20 % and −521,74 at 10 %). Totals per rate are exactly invoice − credit notes.
+- **Gewinn laut EAR vs. steuerlicher Gewinn:** `EarReport.profitCents` = income − expenses. `corrections` = the
+  profit-increasing (positive) or -decreasing (negative) corrections of E1a section 5, one row per KZ;
+  `taxProfitCents` = after them. Shown on the page, in the CSV and in the assistant/MCP report.
+  - Bewirtung: a category with `incomeTaxDeductibleBp` below 100 % (`bewirtung`, 50 %) stays in full in expenses and
+    KZ 9200; the non-deductible half is the correction KZ 9280 (E1a 2025; Ausfüllhilfe Anm. 39/68; § 20 Abs 1 Z 3
+    EStG). Base: the Betriebsausgabe, i.e. with non-deductible VAT, without the Privatanteil. Vorsteuer stays full.
+  - `bewirtung_voll` „Bewirtung (100 %)“ is for meals without representation (own employees, part of the service
+    sold; EStR Rz 4817/4819): KZ 9230, no correction. Receipt analysis never suggests it (not even from the supplier's
+    history), the assistant only sets it when the user says so.
 - CSV export for each report.
 
 **Steuerstatus with valid-from dates** (`tax_status_periods`; `shared/tax-status.ts`, `services/tax-status.ts`,
@@ -479,6 +498,18 @@ documentation for software vendors.
   066 ≤ 057), ZM without lines, missing/AT/invalid client UIDs.
 - The user uploads the file and checks the values; nesev transmits nothing.
 
+## Filed periods (lock)
+„Als abgegeben markieren“ (Steuern → UVA / ZM / EAR) freezes the reported figures of a finished period in `tax_filings` and locks them. `services/tax-filings.ts`, `shared/tax-filings.ts`, `/api/tax-filings`, UI `features/tax/filing-panel.tsx`. nesev submits nothing itself.
+- **The lock goes by effect, not by date.** `guardFilings(db, write)` runs the write in a transaction, computes the figures of every active filing before and after (`computeUva` / `computeZm` / `computeEar`) and rolls back with a 409 (`FilingLockError`, German text naming the period and a changed figure) if one moved. Notes, receipt files, a payment that doesn't count under Soll etc. stay possible. Compared with the live figures before the write, so an existing deviation doesn't block other work; a write that restores the reported figures is allowed. Without active filings it costs one SELECT. Nested guards leave the check to the outermost.
+- **Where:** in the service functions (expenses create/update/paid/delete, `finalizeDocument`, `changeStatus`, PDF import and its undo, bank match/unmatch, tax status, settings, clients) and in the routes for assets and for the document status with `removeAllocations`. MCP, assistant and schedulers use the same functions. **A new write that can change UVA/ZM/EAR figures must go through `guardFilings`**; `tax-filings-coverage.test.ts` lists every mutating route as guarded or why it can't matter, and fails for a new one. Callers with files touch them after the guard, or clean up when it throws. A restore replaces the whole database including its filings.
+- **Bank auto-match** never fails an import: matches that would change a filed period stay suggestions and are counted (`lockedMatches`; `locked` for POST /auto-match). A recurring invoice whose automatic finalize is refused stays a draft with the reason.
+- **Filing:** the period must be over, not actively filed and not overlapping another active filing of its kind (month in a filed quarter). `filedOn` lies after the period, not in the future, not before the previous filing. A UVA remembers the option "EU services in KZ 000/021" and is always recomputed with it.
+- **Only what was shown is frozen:** the page sends the figures it displays (`expected`, built by `uvaFigures` / `zmFigures` / `yearFigures` in `shared/tax-filings.ts` from the report); if the server computes others, it answers 409 „Werte haben sich geändert, bitte neu prüfen.“ and the page refetches.
+- **ZM next to the UVA:** EU services aren't in the UVA, so a filed UVA alone doesn't stop a backdated EU invoice. `finalizeWarnings` says so when the UVA of its period is filed and no ZM is (`openZmWarning`), and an empty ZM can be confirmed as „Keine ZM nötig“, which locks the period.
+- **„Korrigieren“** needs a reason and sets `reopenedAt`: the period is editable, the page shows reported vs. current per Kennzahl, filing again adds a row. Rows are never deleted. If the figures of a filed period deviate without that (an update changed a calculation), the page shows a notice with the difference.
+- **Figures** are flattened to sections of entries (key, label, cents) and only compared in sections the frozen row has. So a later version can add a section to kind `year` (U1, E1: `yearSections()`) without old filings looking changed; such old filings don't lock the new values either.
+- MCP `get_tax_report` returns the filing state (`filing`); no tool files or reopens.
+
 ## Fixed assets / AfA
 `/assets` – a helper, not tax advice.
 
@@ -487,14 +518,38 @@ documentation for software vendors.
 - Straight-line AfA: annual = cost / useful life (rounded). Halbjahresregel: in service ≤ 30.6. → full AfA in the
   first year, otherwise half plus one extra year with the rest. The last year takes the remainder, so the AfA sums
   to the cost exactly. Cost = net + non-deductible VAT (Kleinunternehmer: gross).
-- Disposal (sold / scrapped): regular AfA in the disposal year (full-year rule, kept simple) plus the remaining book
-  value written off in that year; proceeds are only shown ("als Einnahme erfassen"), not booked.
+- **Disposal** („Ausscheiden“, `disposalKind`): AfA of the disposal year (in full after more than six months of use
+  in that year, counted from 1 January or the later in-service date, otherwise half: § 7 Abs 2 EStG) plus the remaining
+  book value: *verkauft* → KZ 9210, *verschrottet/zerstört* → KZ 9130 (Ausfüllhilfe Anm. 40).
+  Editable afterwards; undo clears every disposal field. A private withdrawal (Entnahme) isn't supported (hint in the
+  dialog).
+- **Proceeds of a sale** (`services/asset-sales.ts`; `assetDisposalSchema` checks the combinations): either – or
+  - *linked nesev invoice* (`disposalDocumentId`, finalized; EU reverse-charge and third-country invoices are
+    refused, a sale of goods abroad isn't modelled): `disposalProceedsCents` = the asset's net part; the sum
+    over all assets linked to an invoice can't exceed its net. UVA, dashboard and payments are the invoice's; the EAR
+    moves the asset's part from KZ 9040 to 9060, pro rata of the net on every payment and on its credit notes
+    (cumulative rounding, so full payment gives exactly the proceeds). A credit note that only corrects other items
+    also takes its share: it shifts amounts between the two KZ, never the profit.
+  - *without invoice*: net proceeds, VAT rate (20/13/10/0 %; Kleinunternehmer at the disposal date: only 0 %) and
+    payment date (empty = open). EAR: KZ 9060 at the payment date (monthly figures, CSV too), open ones under
+    „Offene Posten“. UVA: KZ 000 + rate KZ (Kleinunternehmer 000/016; 0 % otherwise „nicht zugeordnet“), at the
+    disposal (Soll; at the payment if that came first, § 19 Abs 2 Z 1 lit a UStG) or the payment (Ist), Steuerstatus
+    at the disposal date. `UvaSource.kind` = "asset" links to the asset.
+  - Dashboard: revenue includes sales without invoice at the disposal date (the write-off is in the expenses).
+    Forecast: their VAT via `computeUva`; the open payment itself isn't projected (no due date), and it can't be
+    matched with a bank transaction. Kleinunternehmer limit: asset sales are Hilfsgeschäfte and don't count (§ 6 Abs 1
+    Z 27 UStG), also not the asset's part of a linked invoice. Accountant export: a row in the generic CSV; the BMD
+    file has no mapping for them, so the summary warns (also for linked invoices, which sit on the normal account).
+  - A sale without VAT rate and invoice (recorded before nesev asked for them, or the linked imported invoice was
+    removed) counts nowhere; asset, register, EAR and UVA say „Zahlungsdatum/USt-Satz fehlt“ with a link.
 - **Betrieblicher Anteil** (`fixed_assets.businessShareBp`, „Betrieblich (%)“, default 100 %, prefilled from the
   expense's `anlagen` lines, cost-weighted if they differ): the schedule and book values run on the full cost; the
-  Betriebsausgabe is round(AfA × s) and, on disposal, round(remaining book value × s) (monthly figures with
-  cumulative rounding). Detail, AfA plan, register, CSV and the EAR (KZ 9130 with a note per asset) show the full,
+  Betriebsausgabe is round(AfA × s) (monthly figures with cumulative rounding). The disposal isn't scaled
+  (`businessDisposalOf`, EStR 2000 Rz 479/480): from 50 % on, proceeds and remaining book value count in full (exactly
+  50 % with a warning, it's the taxpayer's choice); below, neither counts in the EAR and a warning says so. The UVA
+  takes the VAT on the full proceeds either way. Detail, AfA plan, register, CSV and the EAR (with a note per asset) show the full,
   business and private AfA. Laptop 1.500 € + 300 € USt at 70 %, 3 years: Vorsteuer 210, AfA 500/year → 350
-  Betriebsausgabe, 150 privat. Disposal proceeds are not split.
+  Betriebsausgabe, 150 privat.
 - Useful-life suggestions (Computer 3, Smartphone 3, Software 4, Büromöbel 10, Maschinen 8, PKW 8 = § 8 Abs 6
   minimum); free input 1–50.
 - Register per year (book value 1.1., AfA, write-off, book value 31.12., totals, CSV), detail with schedule and link

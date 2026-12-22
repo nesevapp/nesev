@@ -24,6 +24,7 @@ import search from "./routes/search";
 import chat from "./routes/chat";
 import transcribe from "./routes/transcribe";
 import tax from "./routes/tax";
+import taxFilings from "./routes/tax-filings";
 import taxStatus from "./routes/tax-status";
 import templates from "./routes/templates";
 import units from "./routes/units";
@@ -65,6 +66,7 @@ export const app = base
   .route("/api/expenses", expenses)
   .route("/api/bank", bank)
   .route("/api/tax", tax)
+  .route("/api/tax-filings", taxFilings)
   .route("/api/tax-status", taxStatus)
   .route("/api/units", units)
   .route("/api/receipts", receipts)

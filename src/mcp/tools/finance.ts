@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { formatAssetNumber } from "../../shared/assets";
+import { DISPOSAL_KIND_LABELS, DISPOSAL_KINDS, formatAssetNumber } from "../../shared/assets";
+import type { TaxFilingKind } from "../../shared/tax-filings";
 import { PERIOD_KEY_RE, VAT_BASIS_LABELS } from "../../shared/tax-report";
 import { call } from "../api";
 import { bullets, deDate, eur, join, Money, money } from "../format";
@@ -22,6 +23,17 @@ const FORECAST_SOURCE_LABELS = {
   income_tax: "ESt-Vorauszahlung",
 } as const;
 const FORECAST_SOURCES = Object.keys(FORECAST_SOURCE_LABELS) as [keyof typeof FORECAST_SOURCE_LABELS, ...(keyof typeof FORECAST_SOURCE_LABELS)[]];
+
+/** Has the period been filed (locked)? Read-only: marking as filed and reopening are left to the user in the app. */
+async function filingOf(ctx: ToolContext, kind: TaxFilingKind, period: string) {
+  const s = await call(ctx.api.taxFilings.status.$get({ query: { kind, period } }));
+  const filedOn = s.filing?.filedOn ?? null;
+  const text =
+    s.state === "open"
+      ? "Nicht als abgegeben markiert."
+      : `Abgegeben am ${deDate(filedOn!)}, ${s.state === "filed" ? "Zeitraum gesperrt" : "zur Korrektur geöffnet"}${s.changedCount ? "; die aktuellen Zahlen weichen von der Meldung ab" : ""}.`;
+  return { text, data: { state: s.state, filedOn, differsFromReported: s.changedCount > 0 } };
+}
 
 const flag = (b: boolean) => (b ? "1" : "0");
 
@@ -220,7 +232,7 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
         "Austrian tax helper reports, computed from the data in nesev (a helper, NOT tax advice): " +
         "kind=uva → Umsatzsteuervoranmeldung (U30) Kennzahlen for a month or quarter (KZ, Bemessungsgrundlage, USt) and " +
         "the Zahllast/Gutschrift (KZ 095); kind=zm → Zusammenfassende Meldung per EU customer UID; kind=ear → " +
-        "Einnahmen-Ausgaben-Rechnung for a year (cash basis) with E1a Kennzahlen and expense categories. Period format: " +
+        "Einnahmen-Ausgaben-Rechnung for a year (cash basis) with E1a Kennzahlen, expense categories and, when costs are only partly deductible (Bewirtung), the taxable profit after corrections. Period format: " +
         '"2026-03" (month), "2026-Q1" (quarter); default = last completed period per the settings. For ear pass `year`. ' +
         "Always relay the warnings.",
       input: z.object({
@@ -237,10 +249,17 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
         summary: z.array(z.object({ label: z.string(), amount: Money })),
         lines: z
           .array(z.object({ code: z.string().describe("KZ, E1a-KZ or UID"), label: z.string(), amount: Money, tax: Money.nullable() }))
-          .describe("uva: non-zero Kennzahlen; zm: one row per UID; ear: E1a Kennzahlen (income and expenses)"),
+          .describe("uva: non-zero Kennzahlen; zm: one row per UID; ear: E1a Kennzahlen (income, expenses, corrections 92xx of section 5)"),
         breakdown: z
           .array(z.object({ group: z.string(), label: z.string(), code: z.string(), amount: Money }))
-          .describe("uva: info lines not in the form; ear: expense categories"),
+          .describe("uva: info lines not in the form; ear: expense categories and tax corrections"),
+        filing: z
+          .object({
+            state: z.enum(["open", "filed", "correcting"]).describe("filed: marked as filed in the app, changes to its figures are refused; correcting: reopened"),
+            filedOn: z.string().nullable(),
+            differsFromReported: z.boolean(),
+          })
+          .describe("whether the user marked this report as filed (ear: the annual return)"),
         warnings: z.array(z.string()),
         disclaimer: z.string(),
         link: z.string(),
@@ -250,6 +269,7 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
     async ({ kind, period, year, euServicesIn021 }) => {
       if (kind === "uva") {
         const r = await call(ctx.api.tax.uva.$get({ query: { period, euIn021: euServicesIn021 ? "1" : undefined } }));
+        const filing = await filingOf(ctx, "uva", r.period.key);
         const lines = r.lines
           .filter((l) => l.amountCents !== 0 || (l.taxCents ?? 0) !== 0 || l.kz === "095")
           .map((l) => ({ code: l.kz, label: l.label, amount: money(l.amountCents), tax: l.taxCents === null ? null : money(l.taxCents) }));
@@ -266,6 +286,7 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
           join(...summary.map((s) => `${s.label} ${s.amount.formatted}`)),
           breakdown.length ? `Info:\n${bullets(breakdown.map((b) => `${b.label}: ${b.amount.formatted}`))}` : null,
           warnings.length ? `Hinweise:\n${bullets(warnings)}` : null,
+          filing.text,
           TAX_DISCLAIMER,
         ]
           .filter(Boolean)
@@ -280,6 +301,7 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
             summary,
             lines,
             breakdown,
+            filing: filing.data,
             warnings,
             disclaimer: TAX_DISCLAIMER,
             link: ctx.webUrl(`/tax?tab=uva&period=${r.period.key}`),
@@ -289,6 +311,7 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
 
       if (kind === "zm") {
         const r = await call(ctx.api.tax.zm.$get({ query: { period } }));
+        const filing = await filingOf(ctx, "zm", r.period.key);
         const lines = r.rows.map((row) => ({
           code: row.uid || "(keine UID)",
           label: `${row.clientNames.join(", ")} (${row.country})${row.triangular ? " · Dreiecksgeschäft" : ""}${row.services ? " · sonstige Leistungen" : ""}`,
@@ -301,6 +324,7 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
           bullets(lines.map((l) => join(l.code, l.label, l.amount.formatted)), "(keine meldepflichtigen Umsätze)"),
           `Summe ${eur(r.totalCents)}`,
           r.warnings.length ? `Hinweise:\n${bullets(r.warnings)}` : null,
+          filing.text,
           TAX_DISCLAIMER,
         ]
           .filter(Boolean)
@@ -315,6 +339,7 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
             summary,
             lines,
             breakdown: [],
+            filing: filing.data,
             warnings: r.warnings,
             disclaimer: TAX_DISCLAIMER,
             link: ctx.webUrl(`/tax?tab=zm&period=${r.period.key}`),
@@ -324,18 +349,26 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
 
       const y = year ?? (period ? Number(period.slice(0, 4)) : undefined);
       const r = await call(ctx.api.tax.ear.$get({ query: { year: y === undefined ? undefined : String(y) } }));
+      const filing = await filingOf(ctx, "year", String(r.year));
       // e1a already contains the income (KZ 9040)
-      const lines = r.e1a.map((e) => ({ code: e.kz, label: e.label, amount: money(e.amountCents), tax: null }));
+      const lines = [...r.e1a, ...r.corrections].map((e) => ({ code: e.kz, label: e.label, amount: money(e.amountCents), tax: null }));
       const breakdown = r.groups.flatMap((g) =>
         g.categories.filter((c) => c.amountCents !== 0).map((c) => ({ group: g.group, label: c.label, code: c.e1aKz, amount: money(c.amountCents) })),
       );
       const summary = [
         { label: "Einnahmen", amount: money(r.incomeCents) },
         { label: "Ausgaben", amount: money(r.expensesCents) },
-        { label: r.profitCents >= 0 ? "Gewinn" : "Verlust", amount: money(r.profitCents) },
+        ...(r.corrections.length
+          ? [
+              { label: `${r.profitCents >= 0 ? "Gewinn" : "Verlust"} laut EAR`, amount: money(r.profitCents) },
+              { label: "Steuerliche Korrekturen", amount: money(r.taxProfitCents - r.profitCents) },
+              { label: `Steuerlicher ${r.taxProfitCents >= 0 ? "Gewinn" : "Verlust"}`, amount: money(r.taxProfitCents) },
+            ]
+          : [{ label: r.profitCents >= 0 ? "Gewinn" : "Verlust", amount: money(r.profitCents) }]),
         // info only: excluded from Ausgaben (Privatentnahme)
         ...(r.privateShares.amountCents ? [{ label: "Privatanteile (keine Betriebsausgabe)", amount: money(r.privateShares.amountCents) }] : []),
       ];
+      const corrections = r.corrections.map((c) => ({ group: "Steuerliche Korrekturen", label: c.note, code: c.kz, amount: money(c.amountCents) }));
       const unpaid = r.unpaid.reduce((s, u) => s + u.openCents, 0);
       const warnings = [...r.warnings, ...(r.unpaid.length ? [`${r.unpaid.length} Posten des Jahres zum Jahresende offen (${eur(unpaid)}), nicht in dieser EAR.`] : [])];
       const text = [
@@ -344,10 +377,12 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
         "E1a:",
         bullets(lines.map((l) => `KZ ${l.code} ${l.label}: ${l.amount.formatted}`)),
         breakdown.length ? `Kategorien:\n${bullets(breakdown.map((b) => `${b.group} / ${b.label} (KZ ${b.code}): ${b.amount.formatted}`))}` : null,
+        corrections.length ? `Steuerliche Korrekturen (E1a Punkt 5, gewinnerhöhend positiv):\n${bullets(corrections.map((c) => `KZ ${c.code} ${c.label}`))}` : null,
         r.privateShares.categories.length
           ? `Privatanteile (nicht in den Ausgaben enthalten):\n${bullets(r.privateShares.categories.map((c) => `${c.label}: ${eur(c.amountCents)}`))}`
           : null,
         warnings.length ? `Hinweise:\n${bullets(warnings)}` : null,
+        filing.text,
         TAX_DISCLAIMER,
       ]
         .filter(Boolean)
@@ -361,7 +396,8 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
           basis: null,
           summary,
           lines,
-          breakdown,
+          breakdown: [...breakdown, ...corrections],
+          filing: filing.data,
           warnings,
           disclaimer: TAX_DISCLAIMER,
           link: ctx.webUrl(`/tax?tab=ear&year=${r.year}`),
@@ -392,7 +428,7 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
           disposalWriteOff: Money,
           bookValueEnd: Money,
           disposalProceeds: Money,
-          businessAfa: Money.describe("Betriebsausgabe (EAR KZ 9130): business part of AfA + write-off"),
+          businessAfa: Money.describe("Betriebsausgabe: business part of AfA (KZ 9130) + write-off in full from 50 % business use on, else 0 (sold: KZ 9210, scrapped: 9130)"),
           privateAfa: Money.describe("Privatanteil of AfA + write-off"),
         }),
         assets: z.array(
@@ -413,6 +449,9 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
             businessAfa: Money.describe("business part of AfA + write-off (Betriebsausgabe)"),
             privateAfa: Money.describe("Privatanteil of AfA + write-off"),
             disposalDate: z.string().nullable(),
+            disposalKind: z.enum(DISPOSAL_KINDS).nullable().describe("sold / scrapped"),
+            disposalProceeds: Money.nullable().describe("sold: net proceeds (income in the EAR at payment)"),
+            disposalIncomplete: z.boolean().describe("sold, but VAT rate / payment date missing: proceeds not in EAR and UVA"),
             disposedThisYear: z.boolean(),
             expense: z.object({ id: z.number().int(), number: z.string().nullable(), supplier: z.string(), link: z.string() }).nullable(),
             link: z.string(),
@@ -443,6 +482,9 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
         businessAfa: money(a.businessAfaCents),
         privateAfa: money(a.privateAfaCents),
         disposalDate: a.disposalDate,
+        disposalKind: a.disposalKind,
+        disposalProceeds: a.disposalKind === "sold" ? money(a.disposalProceedsCents ?? 0) : null,
+        disposalIncomplete: a.disposalIncomplete,
         disposedThisYear: a.disposedThisYear,
         expense: a.expense && { id: a.expense.id, number: a.expense.number, supplier: a.expense.supplierName, link: ctx.webUrl(`/expenses/${a.expense.id}`) },
         link: ctx.webUrl(`/assets/${a.id}`),
@@ -461,7 +503,8 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
               `AfA ${a.afa.formatted}`,
               a.businessPercent !== 100 && `${a.businessPercent} % betrieblich: ${a.businessAfa.formatted}, privat ${a.privateAfa.formatted}`,
               `Buchwert 31.12. ${a.bookValueEnd.formatted}`,
-              a.disposalDate && `ausgeschieden ${deDate(a.disposalDate)}`,
+              a.disposalDate && `${a.disposalKind ? DISPOSAL_KIND_LABELS[a.disposalKind] : "ausgeschieden"} ${deDate(a.disposalDate)}${a.disposalProceeds ? ` um ${a.disposalProceeds.formatted} netto` : ""}`,
+              a.disposalIncomplete && "Zahlungsdatum/USt-Satz fehlt (Erlös nicht in EAR/UVA)",
             ),
           ),
           "(keine Anlagen in diesem Jahr)",

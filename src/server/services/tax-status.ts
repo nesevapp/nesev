@@ -13,6 +13,7 @@ import {
 } from "../../shared/tax-status";
 import type { DbOrTx } from "../db/client";
 import { settings, type TaxStatusPeriodRow, taxStatusPeriods } from "../db/schema";
+import { guardFilings } from "./tax-filings";
 
 // Steuerstatus history (Kleinunternehmer, Soll/Ist) with valid-from dates; rules and reference dates in
 // src/shared/tax-status.ts. Every computation loads the history once (loadTaxStatus) and asks it per date.
@@ -59,7 +60,7 @@ function requirePeriod(db: DbOrTx, id: number): TaxStatusPeriod {
 
 /** New entry valid from `validFrom` (a real date after the first entry). Returns the whole history. */
 export function createTaxStatusPeriod(db: DbOrTx, input: TaxStatusInput): TaxStatusPeriod[] {
-  return db.transaction((tx) => {
+  return guardFilings(db, (tx) => {
     const list = listTaxStatusPeriods(tx);
     if (input.validFrom <= TAX_STATUS_BEGINNING) throw unprocessable("Bitte ein Datum angeben, ab dem der neue Steuerstatus gilt.");
     check(tx, [...list, input]);
@@ -70,7 +71,7 @@ export function createTaxStatusPeriod(db: DbOrTx, input: TaxStatusInput): TaxSta
 
 /** Change an entry. The first entry keeps "von Beginn an"; the others can't be moved there. */
 export function updateTaxStatusPeriod(db: DbOrTx, id: number, input: TaxStatusInput): TaxStatusPeriod[] {
-  return db.transaction((tx) => {
+  return guardFilings(db, (tx) => {
     const current = requirePeriod(tx, id);
     const isFirst = current.validFrom === TAX_STATUS_BEGINNING;
     const validFrom = isFirst ? TAX_STATUS_BEGINNING : input.validFrom;
@@ -84,7 +85,7 @@ export function updateTaxStatusPeriod(db: DbOrTx, id: number, input: TaxStatusIn
 
 /** Delete an entry (not the first one: it covers every date before the others). */
 export function deleteTaxStatusPeriod(db: DbOrTx, id: number): TaxStatusPeriod[] {
-  return db.transaction((tx) => {
+  return guardFilings(db, (tx) => {
     const current = requirePeriod(tx, id);
     if (current.validFrom === TAX_STATUS_BEGINNING) {
       throw unprocessable("Der erste Steuerstatus gilt von Beginn an und kann nur geändert, nicht gelöscht werden.");

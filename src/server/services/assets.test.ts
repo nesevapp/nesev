@@ -63,7 +63,7 @@ describe("assets service", () => {
     expect(() => createAsset(db, { ...laptop, inServiceDate: "2026-09-01" })).toThrow("Inbetriebnahme");
     const a = createAsset(db, laptop);
     expect(() => updateAsset(db, a.id, { acquisitionDate: "2026-10-01" })).toThrow("Inbetriebnahme");
-    expect(() => disposeAsset(db, a.id, { disposalDate: "2026-09-01", disposalProceedsCents: 0 })).toThrow("Ausscheiden");
+    expect(() => disposeAsset(db, a.id, { disposalKind: "scrapped", disposalDate: "2026-09-01" })).toThrow("Ausscheiden");
     expect(updateAsset(db, a.id, { usefulLifeYears: 4 }).schedule).toHaveLength(5);
   });
 
@@ -106,25 +106,25 @@ describe("assets service", () => {
     expect(r26.hiddenCount).toBe(1);
     expect(r26.years).toEqual([2026]);
 
-    disposeAsset(db, a.id, { disposalDate: "2027-04-30", disposalProceedsCents: 150000 });
+    disposeAsset(db, a.id, { disposalKind: "sold", disposalDate: "2027-04-30", disposalProceedsCents: 150000, disposalTaxRateBp: 2000 });
     const r27 = assetRegister(db, 2027, "2026-10-14");
     const mac = r27.rows.find((r) => r.name === "MacBook Pro")!;
-    expect(mac).toMatchObject({ startCents: 200000, afaCents: 80000, disposalCents: 120000, endCents: 0, accumulatedCents: 240000, disposedThisYear: true });
-    expect(r27.totals).toMatchObject({ afaCents: 80000 + 40000, disposalCents: 120000, proceedsCents: 150000 });
+    expect(mac).toMatchObject({ startCents: 200000, afaCents: 40000, disposalCents: 160000, endCents: 0, accumulatedCents: 240000, disposedThisYear: true });
+    expect(r27.totals).toMatchObject({ afaCents: 40000 + 40000, disposalCents: 160000, proceedsCents: 150000 });
     expect(assetsCsv(r27)).toContain("AV-0001;MacBook Pro");
     expect(assetRegister(db, 2028, "2026-10-14").rows.map((r) => r.name)).toEqual(["Kamera"]);
 
     const entries = afaEntries(db, 2027);
     const months = monthlyAfa(entries);
-    expect(months.reduce((s, x) => s + x, 0)).toBe(80000 + 40000 + 120000);
-    expect(months[3]! - months[0]!).toBe(120000); // write-off in April
+    expect(months.reduce((s, x) => s + x, 0)).toBe(40000 + 40000 + 160000);
+    expect(months[3]! - months[0]!).toBe(160000); // write-off in April
 
-    // half-years: 2026 the H2 laptop's half-year AfA all in H2; 2027 the laptop's AfA split evenly plus the
+    // half-years: 2026 the H2 laptop's half-year AfA all in H2; 2027 the laptop's half AfA (sold in April) plus the
     // write-off in H1 (April), the camera (put in service in Feb.) as H1 Zugang with its full AfA split evenly
     expect(r26.halves).toEqual([{ additionsCents: 0, afaCents: 0 }, { additionsCents: 240000, afaCents: 40000 }]);
     expect(r27.halves).toEqual([
-      { additionsCents: 120000, afaCents: 40000 + 20000 + 120000 },
-      { additionsCents: 0, afaCents: 40000 + 20000 },
+      { additionsCents: 120000, afaCents: 40000 + 20000 + 160000 },
+      { additionsCents: 0, afaCents: 20000 },
     ]);
     const halvesTotal = r27.halves.reduce((s, h) => s + h.afaCents, 0);
     expect(halvesTotal).toBe(r27.totals.afaCents + r27.totals.disposalCents);
@@ -177,16 +177,16 @@ describe("Privatanteil (businessShareBp)", () => {
     expect(months.reduce((s, c) => s + c, 0)).toBe(11667);
   });
 
-  test("disposal: remaining book value × share is Betriebsausgabe", () => {
+  test("disposal: AfA × share, the remaining book value in full (business use above 50 %)", () => {
     const { db } = setup();
     const a = createAsset(db, shared);
-    disposeAsset(db, a.id, { disposalDate: "2027-08-01", disposalProceedsCents: 40000 });
+    disposeAsset(db, a.id, { disposalKind: "sold", disposalDate: "2027-08-01", disposalProceedsCents: 40000, disposalTaxRateBp: 2000 });
     const [e] = afaEntries(db, 2027);
-    expect(e).toMatchObject({ afaCents: 50000, disposalCents: 50000, businessAfaCents: 35000, businessDisposalCents: 35000 });
+    expect(e).toMatchObject({ afaCents: 50000, disposalCents: 50000, businessAfaCents: 35000, businessDisposalCents: 50000 });
     const months = monthlyAfa(afaEntries(db, 2027));
-    expect(months[7]! - months[6]!).toBe(35000); // August: the business part of the write-off
-    expect(months.reduce((s, c) => s + c, 0)).toBe(70000);
-    expect(assetRegister(db, 2027, "2027-12-01").rows[0]).toMatchObject({ businessAfaCents: 70000, privateAfaCents: 30000 });
+    expect(months[7]! - months[6]!).toBe(50000); // August: the write-off
+    expect(months.reduce((s, c) => s + c, 0)).toBe(85000);
+    expect(assetRegister(db, 2027, "2027-12-01").rows[0]).toMatchObject({ businessAfaCents: 85000, privateAfaCents: 15000 });
   });
 
   test("prefill carries the line's share, the cost stays net + non-deductible VAT (share ignored)", () => {

@@ -5,6 +5,7 @@ import {
   acquisitionCostCents,
   calcExpenseTotals,
   categoryLabel,
+  correctionKz,
   deductibleTaxCents,
   EXPENSE_CATEGORIES,
   type ExpenseCategory,
@@ -12,6 +13,7 @@ import {
   expenseFullCents,
   expensePrivateCents,
   getExpenseCategory,
+  incomeTaxCorrectionCents,
   type VatTreatment,
 } from "../../shared/expenses";
 import { BP_SCALE, formatBp, formatCents, roundHalfAwayFromZero } from "../../shared/money";
@@ -30,7 +32,8 @@ import {
 import { calcTotals, type TaxGroup } from "../../shared/totals";
 import type { DbOrTx } from "../db/client";
 import { bankMatches, bankTransactions, clients, documentItems, documents, expenseLines, expenses } from "../db/schema";
-import { formatAssetNumber, GWG_LIMIT_CENTS } from "../../shared/assets";
+import { businessDisposalOf, disposalBookValueKz, formatAssetNumber, GWG_LIMIT_CENTS, HALF_BUSINESS_SHARE_BP, isBusinessProperty } from "../../shared/assets";
+import { type AssetSale, type IncompleteSale, incompleteSaleWarning, loadAssetSales, manualSales, manualSaleVatDate, splitAssetParts } from "./asset-sales";
 import { afaEntries, ASSET_CATEGORY, expensesWithoutAsset, monthlyAfa } from "./assets";
 import { csvAmount, toCsv } from "./export";
 import { getSettings } from "./settings";
@@ -43,19 +46,23 @@ import { loadTaxStatus } from "./tax-status";
 // - Revenue, accrual basis (Sollbesteuerung): the invoice/credit note issue date.
 // - Revenue, cash basis (Istbesteuerung) and the EAR: payment events. An invoice's events are its bank_matches
 //   (booking date, amount); when it is marked paid, the rest of (gross − matched − its credit notes) counts at
-//   paidAt. Each event takes the invoice's tax groups pro rata (gross share), so partial payments split
-//   cleanly. Credit notes on an invoice dated up to its paidAt are realized through the smaller payment
-//   ("absorbed"); only what the payment did not absorb counts on its own (refund matches, otherwise the credit
-//   note date). A credit note dated after paidAt never reduces that payment (§ 16 UStG). Credit notes
-//   of unpaid invoices wait until that invoice is paid. Credit notes without an invoice count at their
-//   matches, otherwise their issue date.
+//   paidAt. Each payment takes its pro-rata share of what is open on that day, per VAT rate. A credit note reduces
+//   what is open ("absorbed": it counts through the smaller payments after it); what it credits beyond that counts
+//   on its own (refund matches, otherwise the credit note date). It never changes a payment dated before it (§ 16
+//   UStG), see invoiceCashEvents. Credit notes without an invoice count at their matches, otherwise their issue date.
 // - Expenses: domestic Vorsteuer follows the basis (cash: § 12 Abs. 1 Z 1 lit. a, deductible once paid);
 //   reverse charge / ig. acquisition / import EUSt always use the issue date. EAR uses payment events.
 // - ZM: EU reverse-charge invoices by issue date, independent of the basis.
 // - EAR: expense lines with category "anlagen" are capitalized, not expensed. Instead the AfA of the year from
-//   the Anlagenverzeichnis (fixed_assets, services/assets.ts) and the remaining book value of assets disposed
-//   in the year count under E1a KZ 9130 (category rows "afa" / "afa_abgang"). Their VAT is unaffected: the
-//   input VAT of an asset purchase stays deductible in the UVA right away.
+//   the Anlagenverzeichnis (fixed_assets, services/assets.ts) counts under E1a KZ 9130 (row "afa"), plus the
+//   remaining book value of assets disposed in the year: scrapped → 9130 ("afa_abgang"), sold → 9210
+//   ("buchwert_abgang"). Their VAT is unaffected: the input VAT of an asset purchase stays deductible at once.
+// - Asset sales (services/asset-sales.ts): proceeds are income under KZ 9060 at payment. Sold with a nesev invoice:
+//   the asset's part of that invoice's payments moves from 9040 to 9060. Sold without one: taxable revenue in the UVA
+//   (000 + rate KZ, Kleinunternehmer 016) at the disposal (Soll) or payment (Ist), status at the disposal date.
+// - Costs that are only partly deductible for income tax (Bewirtung 50 %) stay in full in expenses, profit and their
+//   KZ (9200); the rest is a profit-increasing correction (KZ 9280): profitCents = Gewinn laut EAR,
+//   taxProfitCents = after the corrections of E1a section 5.
 //
 // Steuerstatus (Kleinunternehmer, Soll/Ist) comes from the dated history (services/tax-status.ts), loaded once per
 // report, never from the current settings:
@@ -184,122 +191,191 @@ function loadDocs(db: DbOrTx): LoadedDoc[] {
   });
 }
 
-type Totals = LoadedDoc["totals"];
+// Cash basis: an invoice, its credit notes, payments and refunds are walked through in date order, so what counts on a
+// day only depends on what is dated up to it: a later credit note never moves an earlier payment between the VAT rates
+// (and never changes a filed period, § 16 UStG corrects in the period of the change).
 
-function eventFor(doc: LoadedDoc, date: string, before: number, after: number, note: string, totals: Totals = doc.totals): RevenueEvent {
-  const sign = doc.ref.type === "credit_note" ? -1 : 1;
-  const total = totals.grossCents;
-  const groups = totals.groups.map((g) => ({
+/** Money (gross) with its split per rate, taken in slices; cumulative rounding, so the slices add up exactly. */
+interface Pool {
+  amount: number;
+  taken: number;
+  groups: TaxGroup[];
+}
+
+const newPool = (amount: number, groups: TaxGroup[]): Pool => ({ amount, taken: 0, groups });
+const leftIn = (p: Pool) => p.amount - p.taken;
+const isZero = (groups: TaxGroup[]) => groups.every((g) => g.netCents === 0 && g.taxCents === 0);
+
+function takeFrom(p: Pool, cents: number): TaxGroup[] {
+  const [before, after] = [p.taken, p.taken + cents];
+  p.taken = after;
+  return p.groups.map((g) => ({
     rateBp: g.rateBp,
-    netCents: sign * slice(g.netCents, total, before, after),
-    taxCents: sign * slice(g.taxCents, total, before, after),
+    netCents: slice(g.netCents, p.amount, before, after),
+    taxCents: slice(g.taxCents, p.amount, before, after),
   }));
+}
+
+/** What takeFrom hasn't handed out yet. */
+function restOf(p: Pool): TaxGroup[] {
+  if (p.taken === 0) return p.groups;
+  return p.groups.map((g) => ({
+    rateBp: g.rateBp,
+    netCents: g.netCents - slice(g.netCents, p.amount, 0, p.taken),
+    taxCents: g.taxCents - slice(g.taxCents, p.amount, 0, p.taken),
+  }));
+}
+
+/** a + sign × b per rate */
+function addGroups(a: TaxGroup[], b: TaxGroup[], sign: 1 | -1 = 1): TaxGroup[] {
+  const out = a.map((g) => ({ ...g }));
+  for (const g of b) {
+    const t = out.find((x) => x.rateBp === g.rateBp);
+    if (t) {
+      t.netCents += sign * g.netCents;
+      t.taxCents += sign * g.taxCents;
+    } else out.push({ rateBp: g.rateBp, netCents: sign * g.netCents, taxCents: sign * g.taxCents });
+  }
+  return out;
+}
+
+function groupEvent(doc: LoadedDoc, date: string, amountCents: number, groups: TaxGroup[], note: string): RevenueEvent {
+  const sign = doc.ref.type === "credit_note" ? -1 : 1;
+  const signed = groups.filter((g) => g.netCents || g.taxCents).map((g) => ({ rateBp: g.rateBp, netCents: sign * g.netCents, taxCents: sign * g.taxCents }));
   return {
     doc: doc.ref,
     date,
-    groups,
-    netCents: groups.reduce((s, g) => s + g.netCents, 0),
-    taxCents: groups.reduce((s, g) => s + g.taxCents, 0),
-    amountCents: sign * (after - before),
+    groups: signed,
+    netCents: signed.reduce((s, g) => s + g.netCents, 0),
+    taxCents: signed.reduce((s, g) => s + g.taxCents, 0),
+    amountCents: sign * amountCents,
     note,
   };
 }
 
-/** Events for a document given its (capped, sorted) payments of `total`. */
-function paymentEvents(doc: LoadedDoc, payments: Payment[], totals: Totals = doc.totals): RevenueEvent[] {
-  const total = totals.grossCents;
+/**
+ * Cash events of an invoice and its credit notes.
+ * - `open`: what the client still owes, split per rate. A payment takes its pro-rata slice of it.
+ * - A credit note first reduces `open` ("absorbed": it shows up only in the smaller payments after it). If it settles
+ *   the invoice, it absorbs the open rest exactly as split; what it credits beyond that is money already received: it
+ *   counts at its refund (bank match), otherwise at the credit note's date. A difference between the rates only
+ *   (credit for one item after a pro-rata part payment) counts at the credit note's date with an amount of 0.
+ * - A payment above `open` (the client ignored the credit note) or a refund above what is due takes absorbed amounts
+ *   back out: the credit note then counts on its own.
+ */
+function invoiceCashEvents(inv: LoadedDoc, creditNotes: LoadedDoc[]): RevenueEvent[] {
   const out: RevenueEvent[] = [];
-  let cum = 0;
-  for (const p of payments) {
-    const next = cum + p.amountCents;
-    const partial = p.amountCents !== total;
-    const share = total ? Math.round((p.amountCents / total) * 1000) / 10 : 100;
-    out.push(eventFor(doc, p.date, cum, next, partial ? `${p.note}, ${share.toLocaleString("de-AT")} %` : p.note, totals));
-    cum = next;
+  let open = newPool(inv.totals.grossCents, inv.totals.groups);
+  let received = 0;
+  const absorbed: { cn: LoadedDoc; pool: Pool }[] = [];
+  /** credited, but already paid by the client: due back since `date` */
+  const due: { cn: LoadedDoc; date: string; pool: Pool }[] = [];
+  const own = <T extends { cn: LoadedDoc }>(list: T[], cn: LoadedDoc) => [...list.filter((x) => x.cn === cn), ...list.filter((x) => x.cn !== cn)];
+
+  const pay = (p: Payment) => {
+    const before = leftIn(open);
+    let amount = Math.min(p.amountCents, before);
+    let groups = amount > 0 ? takeFrom(open, amount) : [];
+    for (const a of [...absorbed].reverse()) {
+      const x = Math.min(p.amountCents - amount, leftIn(a.pool));
+      if (x <= 0) continue;
+      const part = takeFrom(a.pool, x);
+      groups = addGroups(groups, part);
+      due.push({ cn: a.cn, date: p.date, pool: newPool(x, part) });
+      amount += x;
+    }
+    if (amount <= 0) return;
+    const total = received + Math.max(before, amount);
+    const share = Math.round((amount / total) * 1000) / 10;
+    out.push(groupEvent(inv, p.date, amount, groups, amount === total ? p.note : `${p.note}, ${share.toLocaleString("de-AT")} %`));
+    received += amount;
+  };
+
+  const credit = (cn: LoadedDoc) => {
+    const { grossCents, groups } = cn.totals;
+    const left = leftIn(open);
+    if (grossCents < left) {
+      absorbed.push({ cn, pool: newPool(grossCents, groups) });
+      open = newPool(left - grossCents, addGroups(restOf(open), groups, -1));
+      return;
+    }
+    const rest = restOf(open);
+    const beyond = addGroups(groups, rest, -1);
+    if (left > 0) absorbed.push({ cn, pool: newPool(left, rest) });
+    open = newPool(0, []);
+    if (grossCents > left) due.push({ cn, date: cn.ref.issueDate, pool: newPool(grossCents - left, beyond) });
+    else if (!isZero(beyond)) out.push(groupEvent(cn, cn.ref.issueDate, 0, beyond, "Berichtigung je Steuersatz (Gutschrift nach Teilzahlung)"));
+  };
+
+  const refund = (cn: LoadedDoc, p: Payment) => {
+    let left = p.amountCents;
+    for (const d of own(due, cn)) {
+      const x = Math.min(left, leftIn(d.pool));
+      if (x <= 0) continue;
+      out.push(groupEvent(d.cn, p.date, x, takeFrom(d.pool, x), p.note));
+      left -= x;
+    }
+    for (const a of own([...absorbed].reverse(), cn)) {
+      const x = Math.min(left, leftIn(a.pool));
+      if (x <= 0) continue;
+      const part = takeFrom(a.pool, x);
+      out.push(groupEvent(a.cn, p.date, x, part, p.note));
+      open = newPool(leftIn(open) + x, addGroups(restOf(open), part));
+      left -= x;
+    }
+  };
+
+  // Same day: credit notes, bank payments, "bezahlt am" (the rest), refunds.
+  const steps: { date: string; order: number; run: () => void }[] = [];
+  for (const cn of [...creditNotes].sort((a, b) => a.ref.id - b.ref.id)) {
+    steps.push({ date: cn.ref.issueDate, order: 0, run: () => credit(cn) });
+    for (const p of capPayments(cn.payments, cn.totals.grossCents)) {
+      steps.push({ date: p.date > cn.ref.issueDate ? p.date : cn.ref.issueDate, order: 3, run: () => refund(cn, p) });
+    }
   }
+  for (const p of inv.payments) steps.push({ date: p.date, order: 1, run: () => pay(p) });
+  const paidAt = inv.status === "paid" ? inv.paidAt : null;
+  if (paidAt) {
+    const later = inv.payments.filter((p) => p.date > paidAt).reduce((s, p) => s + p.amountCents, 0);
+    const run = () => {
+      const rest = leftIn(open) - later;
+      if (rest > 0) pay({ date: paidAt, amountCents: rest, note: inv.payments.length ? "Restzahlung" : "Zahlung" });
+    };
+    steps.push({ date: paidAt, order: 2, run });
+  }
+  steps.sort((a, b) => a.date.localeCompare(b.date) || a.order - b.order);
+  for (const s of steps) s.run();
+  for (const d of due) if (leftIn(d.pool) > 0) out.push(groupEvent(d.cn, d.date, leftIn(d.pool), restOf(d.pool), "Gutschrift verrechnet"));
+  return out;
+}
+
+/** Cash events of a credit note without an invoice in nesev. */
+function standaloneCreditEvents(cn: LoadedDoc): RevenueEvent[] {
+  const pool = newPool(cn.totals.grossCents, cn.totals.groups);
+  const out = capPayments(cn.payments, pool.amount).map((p) => groupEvent(cn, p.date, p.amountCents, takeFrom(pool, p.amountCents), p.note));
+  // a storno of an invoice outside nesev that was never paid: that invoice was never income, so the storno isn't
+  // either (Soll still corrects at its issue date, see the accrual branch)
+  const rest = cn.externalInvoicePaid === false ? 0 : leftIn(pool);
+  if (rest > 0) out.push(groupEvent(cn, cn.ref.issueDate, rest, takeFrom(pool, rest), "Gutschrift verrechnet"));
   return out;
 }
 
 /** All revenue events (any date). `basis` "accrual" → issue dates; "cash" → payment events (see header). */
 export function revenueEvents(db: DbOrTx, basis: VatBasis, docs = loadDocs(db)): RevenueEvent[] {
-  if (basis === "accrual") return docs.map((d) => eventFor(d, d.ref.issueDate, 0, d.totals.grossCents, ""));
+  if (basis === "accrual") return docs.map((d) => groupEvent(d, d.ref.issueDate, d.totals.grossCents, d.totals.groups, ""));
 
-  const byId = new Map(docs.map((d) => [d.ref.id, d]));
+  const invoiceIds = new Set(docs.filter((d) => d.ref.type === "invoice").map((d) => d.ref.id));
   const creditNotesOf = new Map<number, LoadedDoc[]>();
-  for (const d of docs) {
-    if (d.ref.type !== "credit_note" || d.parentId == null) continue;
-    if (byId.get(d.parentId)?.ref.type !== "invoice") continue;
-    creditNotesOf.set(d.parentId, [...(creditNotesOf.get(d.parentId) ?? []), d]);
-  }
-  /** credit note id → amount realized through the invoice's smaller payment */
-  const absorbed = new Map<number, number>();
-  const out: RevenueEvent[] = [];
-
-  for (const d of docs) {
-    if (d.ref.type !== "invoice") continue;
-    const gross = d.totals.grossCents;
-    const payments = capPayments(d.payments, gross);
-    const matched = payments.reduce((s, p) => s + p.amountCents, 0);
-    const cns = (creditNotesOf.get(d.ref.id) ?? []).sort((a, b) => a.ref.issueDate.localeCompare(b.ref.issueDate) || a.ref.id - b.ref.id);
-    if (d.status === "paid") {
-      // Only credit notes granted by the payment date can have reduced it. A later one is a correction of its
-      // own period (§ 16 UStG): it counts at its refund match, else its issue date (second loop below).
-      const paidAt = d.paidAt;
-      const prior = paidAt ? cns.filter((c) => c.ref.issueDate <= paidAt) : cns;
-      const cnTotal = prior.reduce((s, c) => s + c.totals.grossCents, 0);
-      const rest = Math.max(0, gross - matched - cnTotal);
-      if (rest > 0 && paidAt) payments.push({ date: paidAt, amountCents: rest, note: matched ? "Restzahlung" : "Zahlung" });
-      let toAbsorb = Math.min(cnTotal, gross - matched);
-      for (const cn of prior) {
-        const a = Math.min(cn.totals.grossCents, toAbsorb);
-        absorbed.set(cn.ref.id, a);
-        toAbsorb -= a;
-      }
-    }
-    // Payments cover the invoice minus the absorbed credit notes: take those out per rate first.
-    const effective = { groups: d.totals.groups.map((g) => ({ ...g })), grossCents: gross };
-    for (const cn of cns) {
-      const a = absorbed.get(cn.ref.id) ?? 0;
-      if (!a) continue;
-      effective.grossCents -= a;
-      for (const g of cn.totals.groups) {
-        const share = { netCents: slice(g.netCents, cn.totals.grossCents, 0, a), taxCents: slice(g.taxCents, cn.totals.grossCents, 0, a) };
-        const target = effective.groups.find((x) => x.rateBp === g.rateBp);
-        if (target) {
-          target.netCents -= share.netCents;
-          target.taxCents -= share.taxCents;
-        } else effective.groups.push({ rateBp: g.rateBp, netCents: -share.netCents, taxCents: -share.taxCents });
-      }
-    }
-    out.push(...paymentEvents(d, payments, effective));
-  }
-
+  const standalone: LoadedDoc[] = [];
   for (const d of docs) {
     if (d.ref.type !== "credit_note") continue;
-    const parent = d.parentId != null ? byId.get(d.parentId) : undefined;
-    const linked = parent?.ref.type === "invoice";
-    const gross = d.totals.grossCents;
-    const a = absorbed.get(d.ref.id) ?? 0;
-    if (linked && parent!.status !== "paid" && d.payments.length === 0) continue; // waits for the invoice payment
-    // The absorbed part counts as already settled; refunds (matches) and the rest follow.
-    const payments = capPayments(d.payments, gross - a);
-    const matched = payments.reduce((s, p) => s + p.amountCents, 0);
-    // a storno of an invoice outside nesev that was never paid: that invoice was never income, so the storno isn't
-    // either (Soll still corrects at its issue date, see the accrual branch)
-    const neverPaid = !linked && d.externalInvoicePaid === false;
-    const rest = (linked && parent!.status !== "paid") || neverPaid ? 0 : gross - a - matched;
-    if (rest > 0) {
-      const date = linked && parent!.paidAt && parent!.paidAt > d.ref.issueDate ? parent!.paidAt : d.ref.issueDate;
-      payments.push({ date, amountCents: rest, note: "Gutschrift verrechnet" });
-    }
-    // Offset the cumulative share by the absorbed part so slices sum to the unabsorbed remainder.
-    let cum = a;
-    for (const p of payments) {
-      out.push(eventFor(d, p.date, cum, cum + p.amountCents, p.note));
-      cum += p.amountCents;
-    }
+    if (d.parentId != null && invoiceIds.has(d.parentId)) creditNotesOf.set(d.parentId, [...(creditNotesOf.get(d.parentId) ?? []), d]);
+    else standalone.push(d);
   }
-  return out;
+  return [
+    ...docs.filter((d) => d.ref.type === "invoice").flatMap((d) => invoiceCashEvents(d, creditNotesOf.get(d.ref.id) ?? [])),
+    ...standalone.flatMap(standaloneCreditEvents),
+  ];
 }
 
 /** Date that picks a document's Steuerstatus: its issue date; a credit note on an invoice uses the invoice's. */
@@ -477,7 +553,8 @@ export function uvaExpenseEvents(db: DbOrTx, status: TaxStatusTimeline, list = l
 // ── UVA ─────────────────────────────────────────────────────────────────────────
 
 export interface UvaSource {
-  kind: "document" | "expense";
+  /** asset: a sale of a fixed asset (id/number/party = the asset) */
+  kind: "document" | "expense" | "asset";
   id: number;
   /** invoice / credit note for documents */
   docType?: "invoice" | "credit_note";
@@ -526,6 +603,8 @@ export interface UvaReport {
   /** KZ 095: > 0 Zahllast, < 0 Gutschrift */
   resultCents: number;
   warnings: string[];
+  /** asset sales of the period without VAT rate / payment date (each also a warning) */
+  incompleteSales: IncompleteSale[];
   empty: boolean;
 }
 
@@ -564,6 +643,12 @@ function docSource(e: RevenueEvent): Omit<UvaSource, "netCents" | "taxCents"> {
 function expenseSource(e: ExpenseEvent): Omit<UvaSource, "netCents" | "taxCents"> {
   return { kind: "expense", id: e.expense.id, number: e.expense.number, date: e.date, party: e.expense.supplierName, note: e.note };
 }
+
+function saleSource(s: AssetSale, date: string, note: string): Omit<UvaSource, "netCents" | "taxCents"> {
+  return { kind: "asset", id: s.id, number: s.number, date, party: s.name, note };
+}
+
+const toIncomplete = (s: AssetSale): IncompleteSale => ({ id: s.id, number: s.number, name: s.name });
 
 const inRange = (date: string, p: TaxPeriod) => date >= p.from && date <= p.to;
 
@@ -609,6 +694,25 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
         break;
     }
   }
+
+  // Fixed assets sold without a nesev invoice (linked invoices are in the revenue above)
+  const sales = loadAssetSales(db);
+  for (const s of manualSales(sales)) {
+    const smallBusiness = status.smallBusinessAt(s.disposalDate);
+    const date = manualSaleVatDate(s, status.vatBasisAt(s.disposalDate));
+    if (!date || !inRange(date, period)) continue;
+    const src = saleSource(s, date, "Anlagenverkauf");
+    const rateKz = REVENUE_RATE_KZ[s.taxRateBp];
+    if (smallBusiness) {
+      kz("000").add(s.proceedsCents + s.taxCents, 0, src);
+      kz("016").add(s.proceedsCents + s.taxCents, 0, src);
+    } else if (rateKz) {
+      kz("000").add(s.proceedsCents, 0, src, s.proceedsCents, s.taxCents);
+      kz(rateKz).add(s.proceedsCents, s.taxCents, src);
+    } else info.unassigned.add(s.proceedsCents, 0, src);
+  }
+  const incomplete = sales.filter((s) => s.incomplete && inRange(s.disposalDate, period));
+  warnings.push(...incomplete.map(incompleteSaleWarning));
 
   for (const e of uvaExpenseEvents(db, status).filter((x) => inRange(x.date, period))) {
     const src = expenseSource(e);
@@ -747,6 +851,7 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
     inputVatCents,
     resultCents,
     warnings: [...new Set([...warnings, ...incompleteExpenseWarning(db, period.from, period.to)])],
+    incompleteSales: incomplete.map(toIncomplete),
     empty: lines.every((l) => l.sources.length === 0 && l.amountCents === 0) && infoLines.every((i) => i.sources.length === 0),
   };
 }
@@ -857,7 +962,7 @@ export interface EarPrivateRow {
 }
 
 export interface EarOpenItem {
-  kind: "document" | "expense";
+  kind: "document" | "expense" | "asset";
   id: number;
   docType?: "invoice" | "credit_note";
   number: string;
@@ -865,6 +970,14 @@ export interface EarOpenItem {
   party: string;
   /** still open at year end (gross) */
   openCents: number;
+}
+
+export interface EarCorrection {
+  kz: string;
+  label: string;
+  amountCents: number;
+  /** where it comes from, e.g. "Bewirtung (50 %): 60,00 € von 120,00 €" */
+  note: string;
 }
 
 export interface EarReport {
@@ -875,7 +988,12 @@ export interface EarReport {
   mixed: boolean;
   incomeCents: number;
   expensesCents: number;
+  /** Gewinn laut EAR (before corrections) */
   profitCents: number;
+  /** E1a section 5: profit-increasing positive, profit-decreasing negative, one row per KZ */
+  corrections: EarCorrection[];
+  /** steuerlicher Gewinn: profitCents + corrections */
+  taxProfitCents: number;
   monthly: { month: number; incomeCents: number; expensesCents: number; profitCents: number }[];
   income: { label: string; e1aKz: string; amountCents: number; sources: UvaSource[] }[];
   groups: EarGroup[];
@@ -884,10 +1002,13 @@ export interface EarReport {
   e1a: { kz: string; label: string; amountCents: number }[];
   unpaid: EarOpenItem[];
   warnings: string[];
+  /** asset sales of the year without VAT rate / payment date (each also a warning) */
+  incompleteSales: IncompleteSale[];
 }
 
 export const E1A_LABELS: Record<string, string> = {
   "9040": "Erlöse (Betriebseinnahmen)",
+  "9060": "Anlagenerträge (Verkauf von Anlagen)",
   "9100": "Waren, Rohstoffe, Hilfsstoffe",
   "9110": "Beigestelltes Personal und Fremdleistungen",
   "9120": "Personalaufwand",
@@ -898,9 +1019,12 @@ export const E1A_LABELS: Record<string, string> = {
   "9180": "Miet- und Pachtaufwand, Leasing",
   "9190": "Provisionen, Lizenzgebühren",
   "9200": "Werbe- und Repräsentationsaufwand",
+  "9210": "Buchwert abgegangener Anlagen",
   "9220": "Zinsen und ähnliche Aufwendungen",
   "9225": "Eigene Pflichtversicherungsbeiträge",
   "9230": "Übrige Aufwendungen",
+  "9280": "Korrekturen zu Werbe- und Repräsentationsaufwendungen",
+  "9290": "Sonstige Änderungen",
 };
 
 export function computeEar(db: DbOrTx, year: number): EarReport {
@@ -916,15 +1040,65 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
   const docs = loadDocs(db);
   const docDates = statusDates(docs);
   const incomeAcc = new Acc();
+  const saleAcc = new Acc();
+  const sales = loadAssetSales(db);
+  /** disposals of the year with at most 50 % business use (asset number → warning) */
+  const sharedDisposals = new Map<string, string>();
+  const checkShare = (a: { number: string; name: string; businessShareBp: number }) => {
+    if (a.businessShareBp > HALF_BUSINESS_SHARE_BP) return;
+    sharedDisposals.set(
+      a.number,
+      isBusinessProperty(a.businessShareBp)
+        ? `${a.number} ${a.name}: genau ${formatBp(a.businessShareBp)} betrieblich genutzt. Ob die Anlage zum Betriebs- oder Privatvermögen gehört, ist dann deine Wahl (EStR 2000 Rz 479); nesev behandelt sie als Betriebsvermögen, Erlös und Restbuchwert zählen zur Gänze.`
+        : `${a.number} ${a.name}: nur ${formatBp(a.businessShareBp)} betrieblich genutzt und damit Privatvermögen (EStR 2000 Rz 479/480). Erlös und Restbuchwert zählen nicht in der EAR; die laufende AfA bleibt mit dem betrieblichen Anteil enthalten.`,
+    );
+  };
+  const saleNote = (s: AssetSale, full: number, note: string) => {
+    checkShare(s);
+    return isBusinessProperty(s.businessShareBp) ? note : `${note} · Privatvermögen, ${formatCents(full)} zählen nicht`;
+  };
   const received = new Map<number, number>();
-  for (const e of revenueEvents(db, "cash", docs)) {
+  const docById = new Map(docs.map((d) => [d.ref.id, d]));
+  const events = revenueEvents(db, "cash", docs).map((e) => {
+    // issued as Kleinunternehmer (credit notes: their invoice): gross; otherwise the VAT is owed → net
+    const smallBusiness = status.smallBusinessAt(docDates.get(e.doc.id)!);
+    return { ...e, smallBusiness, income: smallBusiness ? e.netCents + e.taxCents : e.netCents };
+  });
+  const assetParts = splitAssetParts(
+    events.map((e) => ({ documentId: e.doc.id, date: e.date, amountCents: e.income, taxCents: e.taxCents })),
+    sales,
+    // only a credit note belongs to its parent; an invoice's parent is the offer it was made from
+    (id) => {
+      const d = docById.get(id);
+      return d?.ref.type === "credit_note" ? (d.parentId ?? id) : id;
+    },
+    (id) => docById.get(id)?.totals.groups.reduce((t, g) => t + g.netCents, 0) ?? 0,
+  );
+  for (const [i, e] of events.entries()) {
     if (e.doc.type === "invoice" && e.date <= to) received.set(e.doc.id, (received.get(e.doc.id) ?? 0) + e.amountCents);
     if (e.date < from || e.date > to) continue;
-    // issued as Kleinunternehmer (credit notes: their invoice): gross; otherwise the VAT is owed → net
-    const amount = status.smallBusinessAt(docDates.get(e.doc.id)!) ? e.netCents + e.taxCents : e.netCents;
-    incomeAcc.add(amount, e.taxCents, docSource(e), e.netCents, e.taxCents);
-    monthly[monthOf(e.date)]!.incomeCents += amount;
+    const parts = assetParts[i]!;
+    const month = monthly[monthOf(e.date)]!;
+    let [amount, tax] = [e.income, e.taxCents];
+    for (const p of parts) {
+      amount -= p.amountCents;
+      tax -= p.taxCents;
+      month.incomeCents += p.businessCents;
+      saleAcc.add(p.businessCents, p.taxCents, saleSource(p.sale, e.date, saleNote(p.sale, p.amountCents, `${DOCUMENT_TYPE_LABELS[e.doc.type]} ${e.doc.number}`)));
+    }
+    month.incomeCents += amount;
+    if (!parts.length || amount || tax) incomeAcc.add(amount, tax, docSource(e), e.smallBusiness ? amount - tax : amount, tax);
   }
+  for (const s of manualSales(sales)) {
+    if (!s.paidAt || s.paidAt < from || s.paidAt > to) continue;
+    const full = status.smallBusinessAt(s.disposalDate) ? s.proceedsCents + s.taxCents : s.proceedsCents;
+    const business = businessDisposalOf(full, s.businessShareBp);
+    saleAcc.add(business, s.taxCents, saleSource(s, s.paidAt, saleNote(s, full, `verkauft am ${formatDate(s.disposalDate)}`)));
+    monthly[monthOf(s.paidAt)]!.incomeCents += business;
+  }
+  for (const s of sales) if (s.disposalDate >= from && s.disposalDate <= to) checkShare(s);
+  const incomplete = sales.filter((s) => s.incomplete && s.disposalDate >= from && s.disposalDate <= to);
+  warnings.push(...incomplete.map(incompleteSaleWarning));
 
   const catAmounts = new Map<string, number>();
   const privateBy = new Map<string, EarPrivateRow>();
@@ -957,6 +1131,8 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
   });
 
   const afa = afaEntries(db, year);
+  for (const a of afa) if (a.disposalCents) checkShare({ ...a, number: formatAssetNumber(a.number) });
+  warnings.push(...sharedDisposals.values());
   const afaMonthly = monthlyAfa(afa);
   for (const m of monthly) {
     m.expensesCents += afaMonthly[m.month]!;
@@ -976,36 +1152,39 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
     g.amountCents += amount;
     g.categories.push({ key, label: categoryLabel(key), e1aKz: cat?.e1aKz ?? "9230", hint: cat?.hint ?? "", amountCents: amount });
   }
-  // Betriebsausgabe = business share of the AfA / write-off; the private part is listed under privateShares
+  // Betriebsausgabe = business share of the AfA, write-off by predominant use (businessDisposalOf); the private part is listed under privateShares
   const shareNote = (a: (typeof afa)[number], full: number, business: number) =>
     a.businessShareBp < 10000 ? `${formatBp(a.businessShareBp)} betrieblich (gesamt ${formatCents(full)}, privat ${formatCents(full - business)})` : "";
+  const disposalRow = (kz: "9210" | "9130", key: string, label: string, hint: string): EarCategoryRow => {
+    const list = afa.filter((a) => a.businessDisposalCents && disposalBookValueKz(a.disposalKind) === kz);
+    return {
+      key,
+      label,
+      e1aKz: kz,
+      hint: `${hint}; bei überwiegend privater Nutzung nicht enthalten`,
+      amountCents: list.reduce((t, a) => t + a.businessDisposalCents, 0),
+      assets: list.map((a) => ({
+        id: a.id,
+        number: formatAssetNumber(a.number),
+        name: a.name,
+        amountCents: a.businessDisposalCents,
+        note: a.disposalDate ? `ausgeschieden ${formatDate(a.disposalDate)}` : "",
+      })),
+    };
+  };
   const afaRows: EarCategoryRow[] = [
     {
       key: "afa",
       label: "Abschreibungen (AfA) lt. Anlagenverzeichnis",
       e1aKz: "9130",
-      hint: "Lineare AfA der Anlagegüter, Halbjahresregel im Jahr der Inbetriebnahme; bei Privatanteil nur der betriebliche Teil",
+      hint: "Lineare AfA der Anlagegüter, halbe AfA in einem Jahr mit höchstens sechs Monaten Nutzung; bei Privatanteil nur der betriebliche Teil",
       amountCents: afa.reduce((t, a) => t + a.businessAfaCents, 0),
       assets: afa
         .filter((a) => a.afaCents)
         .map((a) => ({ id: a.id, number: formatAssetNumber(a.number), name: a.name, amountCents: a.businessAfaCents, note: shareNote(a, a.afaCents, a.businessAfaCents) })),
     },
-    {
-      key: "afa_abgang",
-      label: "Restbuchwert ausgeschiedener Anlagen",
-      e1aKz: "9130",
-      hint: "Beim Verkauf / Ausscheiden abgeschriebener Restbuchwert; bei Privatanteil nur der betriebliche Teil",
-      amountCents: afa.reduce((t, a) => t + a.businessDisposalCents, 0),
-      assets: afa
-        .filter((a) => a.disposalCents)
-        .map((a) => ({
-          id: a.id,
-          number: formatAssetNumber(a.number),
-          name: a.name,
-          amountCents: a.businessDisposalCents,
-          note: [a.disposalDate ? `ausgeschieden ${formatDate(a.disposalDate)}` : "", shareNote(a, a.disposalCents, a.businessDisposalCents)].filter(Boolean).join(" · "),
-        })),
-    },
+    disposalRow("9130", "afa_abgang", "Restbuchwert verschrotteter / zerstörter Anlagen", "Außerordentliche Abschreibung im Jahr des Ausscheidens"),
+    disposalRow("9210", "buchwert_abgang", "Buchwert verkaufter Anlagen", "Restbuchwert im Jahr des Verkaufs; der Erlös steht unter KZ 9060"),
   ].filter((r) => r.amountCents !== 0);
   // private part of the AfA (info, like the expenses' Privatanteile)
   const privateAfa = afa
@@ -1017,7 +1196,7 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
       label: "AfA-Privatanteil (Anlagen)",
       amountCents: privateAfa.reduce((t, x) => t + x.cents, 0),
       sources: [],
-      assets: privateAfa.map(({ a, cents }) => ({ id: a.id, number: formatAssetNumber(a.number), name: a.name, amountCents: cents, note: `${formatBp(a.businessShareBp)} betrieblich` })),
+      assets: privateAfa.map(({ a, cents }) => ({ id: a.id, number: formatAssetNumber(a.number), name: a.name, amountCents: cents, note: `${formatBp(a.businessShareBp)} betrieblich${a.disposalCents && !a.businessDisposalCents ? ", mit Restbuchwert (Privatvermögen)" : ""}` })),
     });
   }
   if (afaRows.length) {
@@ -1044,12 +1223,32 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
       );
     }
   }
-  if (catAmounts.get("bewirtung")) warnings.push("Bewirtung ist voll enthalten — ertragsteuerlich nur zu 50 % absetzbar.");
 
-  const incomeCents = incomeAcc.amount;
+  // E1a section 5: costs that are only partly deductible for income tax (§ 20 Abs 1 Z 3 EStG: Bewirtung with an
+  // advertising purpose "zur Hälfte"; BMF Ausfüllhilfe E 2 Anm. 39/68). The base is the category's Betriebsausgabe:
+  // with non-deductible VAT (Kleinunternehmer), without the Privatanteil.
+  const correctionBy = new Map<string, EarCorrection>();
+  for (const c of groups.flatMap((g) => g.categories)) {
+    const amount = incomeTaxCorrectionCents(getExpenseCategory(c.key), c.amountCents);
+    if (!amount) continue;
+    const kz = correctionKz(c.e1aKz);
+    const note = `${c.label}: ${formatCents(amount)} von ${formatCents(c.amountCents)} nicht abzugsfähig`;
+    const prev = correctionBy.get(kz);
+    if (prev) {
+      prev.amountCents += amount;
+      prev.note += `; ${note}`;
+    } else correctionBy.set(kz, { kz, label: E1A_LABELS[kz] ?? kz, amountCents: amount, note });
+  }
+  const corrections = [...correctionBy.values()].sort((a, b) => a.kz.localeCompare(b.kz));
+
+  const incomeCents = incomeAcc.amount + saleAcc.amount;
   const expensesCents = groups.reduce((t, g) => t + g.amountCents, 0);
+  const profitCents = incomeCents - expensesCents;
 
-  const e1aMap = new Map<string, number>([["9040", incomeCents]]);
+  const e1aMap = new Map<string, number>([
+    ["9040", incomeAcc.amount],
+    ["9060", saleAcc.amount],
+  ]);
   for (const g of groups) for (const c of g.categories) e1aMap.set(c.e1aKz, (e1aMap.get(c.e1aKz) ?? 0) + c.amountCents);
   const e1a = [...e1aMap.entries()]
     .filter(([, v]) => v !== 0)
@@ -1079,6 +1278,11 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
     const open = payable - expensePayments(e).filter((p) => p.date <= to).reduce((t, p) => t + p.amountCents, 0);
     if (open > 0) unpaid.push({ kind: "expense", id: e.ref.id, number: e.ref.number, date: e.ref.issueDate, party: e.ref.supplierName, openCents: open });
   }
+  for (const s of manualSales(sales)) {
+    if (!isBusinessProperty(s.businessShareBp)) continue; // never income
+    if (s.disposalDate < from || s.disposalDate > to || (s.paidAt && s.paidAt <= to)) continue;
+    unpaid.push({ kind: "asset", id: s.id, number: s.number, date: s.disposalDate, party: s.name, openCents: s.proceedsCents + s.taxCents });
+  }
   unpaid.sort((a, b) => a.date.localeCompare(b.date));
 
   return {
@@ -1087,14 +1291,20 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
     mixed,
     incomeCents,
     expensesCents,
-    profitCents: incomeCents - expensesCents,
+    profitCents,
+    corrections,
+    taxProfitCents: profitCents + corrections.reduce((t, c) => t + c.amountCents, 0),
     monthly,
-    income: [{ label: "Erlöse aus Lieferungen und Leistungen", e1aKz: "9040", amountCents: incomeCents, sources: incomeAcc.list() }],
+    income: [
+      { label: "Erlöse aus Lieferungen und Leistungen", e1aKz: "9040", amountCents: incomeAcc.amount, sources: incomeAcc.list() },
+      ...(saleAcc.sources.size ? [{ label: "Erlöse aus Anlagenverkäufen", e1aKz: "9060", amountCents: saleAcc.amount, sources: saleAcc.list() }] : []),
+    ],
     groups,
     privateShares: { amountCents: privateRows.reduce((t, r) => t + r.amountCents, 0), categories: privateRows },
     e1a,
     unpaid,
     warnings: [...warnings, ...incompleteExpenseWarning(db, from, to)],
+    incompleteSales: incomplete.map(toIncomplete),
   };
 }
 
@@ -1103,7 +1313,7 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
 const BASIS_LABEL: Record<VatBasis, string> = { accrual: "Sollbesteuerung", cash: "Istbesteuerung" };
 
 function sourceRow(prefix: string[], s: UvaSource): string[] {
-  const type = s.kind === "expense" ? "Ausgabe" : s.docType ? DOCUMENT_TYPE_LABELS[s.docType] : "";
+  const type = s.kind === "asset" ? "Anlagenverkauf" : s.kind === "expense" ? "Ausgabe" : s.docType ? DOCUMENT_TYPE_LABELS[s.docType] : "";
   return [...prefix, type, s.number, formatDate(s.date), s.party, csvAmount(s.netCents), csvAmount(s.taxCents), s.note];
 }
 
@@ -1138,9 +1348,11 @@ export function zmCsv(r: ZmReport): string {
 
 export function earCsv(r: EarReport): string {
   const rows: string[][] = [];
-  rows.push(["Einnahmen", "", "Erlöse", "9040", csvAmount(r.incomeCents)]);
+  for (const i of r.income) rows.push(["Einnahmen", "", i.label, i.e1aKz, csvAmount(i.amountCents)]);
   for (const g of r.groups) for (const c of g.categories) rows.push(["Ausgaben", g.group, c.label, c.e1aKz, csvAmount(-c.amountCents)]);
-  rows.push(["Gewinn / Verlust", "", "", "", csvAmount(r.profitCents)]);
+  rows.push(["Gewinn / Verlust laut EAR", "", "", "", csvAmount(r.profitCents)]);
+  for (const c of r.corrections) rows.push(["Steuerliche Korrekturen", "", c.note, c.kz, csvAmount(c.amountCents)]);
+  rows.push(["Steuerlicher Gewinn / Verlust", "", "", "", csvAmount(r.taxProfitCents)]);
   if (r.privateShares.categories.length) {
     rows.push([]);
     for (const c of r.privateShares.categories) rows.push(["Privatanteile (keine Betriebsausgabe)", "", c.label, "", csvAmount(c.amountCents)]);
@@ -1153,7 +1365,7 @@ export function earCsv(r: EarReport): string {
   rows.push([], ["Monat", "Einnahmen", "Ausgaben", "Ergebnis", ""]);
   for (const m of r.monthly) rows.push([`${r.year}-${String(m.month + 1).padStart(2, "0")}`, csvAmount(m.incomeCents), csvAmount(m.expensesCents), csvAmount(m.profitCents), ""]);
   rows.push([], ["E1a-Kennzahl", "Bezeichnung", "Betrag", "", ""]);
-  for (const e of r.e1a) rows.push([e.kz, e.label, csvAmount(e.amountCents), "", ""]);
+  for (const e of [...r.e1a, ...r.corrections]) rows.push([e.kz, e.label, csvAmount(e.amountCents), "", ""]);
   return toCsv(["Bereich", "Gruppe", "Kategorie", "E1a-KZ", r.gross ? "Betrag (brutto)" : "Betrag (netto)"], rows);
 }
 

@@ -11,7 +11,7 @@ import {
 import { formatDate } from "../../shared/dates";
 import { DOCUMENT_TYPE_LABELS } from "../../shared/documents";
 import { categoryLabel, deductibleTaxCents, type ExpenseCategoryKey, expensePrivateCents, getExpenseCategory, isCapitalized, VAT_TREATMENT_SHORT_LABELS, type VatTreatment } from "../../shared/expenses";
-import { BP_SCALE, roundHalfAwayFromZero } from "../../shared/money";
+import { BP_SCALE, formatCents, roundHalfAwayFromZero } from "../../shared/money";
 import { formatClientNumber } from "../../shared/schemas/client";
 import { isEuCountry, TAX_MODE_LABELS, type TaxMode } from "../../shared/tax";
 import { calcTotals } from "../../shared/totals";
@@ -19,6 +19,7 @@ import type { DbOrTx } from "../db/client";
 import { bankMatches, bankTransactions, clients, documentItems, documents, expenseLines, expenses, settings } from "../db/schema";
 import { DATA_DIR } from "../lib/paths";
 import { csvAmount, csvRate, type ExportRange, listExportDocuments, neutralizeFormula, rangeLabel, toCsv } from "./export";
+import { type AssetSale, loadAssetSales } from "./asset-sales";
 import { documentPdfFileName, ImportedPdfMissingError, renderDocumentPdfWith } from "./pdf";
 import { getSettings } from "./settings";
 import { loadTaxStatus } from "./tax-status";
@@ -509,6 +510,8 @@ interface Loaded {
   docs: DocRow[];
   expenses: ExpenseRow[];
   payments: PaymentRow[];
+  /** fixed assets sold in the range (disposal date) */
+  sales: AssetSale[];
 }
 
 function load(db: DbOrTx, range: ExportRange, options: AccountingExportOptions): Loaded {
@@ -518,6 +521,7 @@ function load(db: DbOrTx, range: ExportRange, options: AccountingExportOptions):
     docs: loadDocs(db, range),
     expenses: loadExpenses(db, range, loadTaxStatus(db)),
     payments: options.payments ? loadPayments(db, range) : [],
+    sales: loadAssetSales(db).filter((s) => s.disposalDate >= range.from && s.disposalDate <= range.to),
   };
 }
 
@@ -622,6 +626,30 @@ function genericRows(l: Loaded): string[][] {
       ]);
     }
   }
+  // assets sold without a nesev invoice (no document of their own; the BMD file only warns, see assetSaleWarnings)
+  for (const s of l.sales) {
+    if (s.documentId != null || s.incomplete) continue;
+    rows.push([
+      "Anlagenverkauf",
+      s.number,
+      formatDate(s.disposalDate),
+      s.name,
+      "",
+      "",
+      "",
+      "",
+      "Erlöse aus Anlagenverkäufen",
+      csvRate(s.taxRateBp),
+      csvAmount(s.proceedsCents),
+      csvAmount(s.taxCents),
+      csvAmount(s.proceedsCents + s.taxCents),
+      "",
+      "",
+      "",
+      "",
+      "",
+    ]);
+  }
   for (const p of l.payments) {
     rows.push([
       p.amountCents >= 0 ? "Zahlungseingang" : "Zahlungsausgang",
@@ -665,6 +693,21 @@ export interface AccountingExportSummary {
   warnings: string[];
 }
 
+/**
+ * Asset sales need a hand in the BMD file: which accounts the office uses for them (proceeds, book value) isn't mapped
+ * in nesev, so a sale without invoice isn't booked, and an invoice linked to a sale sits on the normal revenue account.
+ */
+function assetSaleWarnings(db: DbOrTx, sales: AssetSale[]): string[] {
+  return sales.map((s) => {
+    const head = `${s.number} ${s.name}: am ${formatDate(s.disposalDate)} verkauft`;
+    if (s.incomplete) return `${head}, Zahlungsdatum/USt-Satz fehlt — nicht im Export enthalten.`;
+    if (s.documentId == null)
+      return `${head} (${formatCents(s.proceedsCents)} netto${s.taxCents ? ` + ${formatCents(s.taxCents)} USt` : ""}) ohne nesev-Rechnung — in belege.csv, aber nicht in der BMD-Datei: bitte der Kanzlei melden.`;
+    const number = db.select({ number: documents.number }).from(documents).where(eq(documents.id, s.documentId)).get()?.number ?? "";
+    return `${head} mit Rechnung ${number}: ${formatCents(s.proceedsCents)} davon sind Erlös aus Anlagenverkauf, stehen in der BMD-Datei aber auf dem normalen Erlöskonto — bitte der Kanzlei melden.`;
+  });
+}
+
 export function accountingExportSummary(db: DbOrTx, range: ExportRange, options: AccountingExportOptions): AccountingExportSummary {
   const l = load(db, range, options);
   const warnings: string[] = [];
@@ -679,6 +722,7 @@ export function accountingExportSummary(db: DbOrTx, range: ExportRange, options:
     if (d.taxMode === "EU_REVERSE_CHARGE" && !d.clientUid.trim()) warnings.push(`${d.number}: Reverse Charge ohne UID des Kunden.`);
   }
   if (l.settings.debtorPerClient && l.docs.some((d) => d.clientNumber == null)) warnings.push("Belege ohne Kundennummer werden auf das Debitoren-Sammelkonto gebucht.");
+  warnings.push(...assetSaleWarnings(db, l.sales));
   return {
     label: rangeLabel(range),
     invoices: l.docs.filter((d) => d.type === "invoice").length,
@@ -711,6 +755,8 @@ Hinweise:
   - Kontonummern und Buchungssymbole sind in nesev unter „Export → Steuerberatung“ einstellbar.
   - Gutschriften stehen als Erlösminderung im Soll (positiver Betrag), Erlöse im Haben (negativ).
   - Anlagegüter werden auf das Anlagenkonto gebucht; die AfA ist nicht enthalten.
+  - Verkaufte Anlagen: ohne nesev-Rechnung nur in belege.csv („Anlagenverkauf“), nicht in der BMD-Datei; mit
+    Rechnung stehen sie auf dem normalen Erlöskonto. Buchwertabgang und Erlöskonto bucht die Kanzlei.
   - Privatanteile von Ausgaben (z.B. Internet 50 % privat) stehen brutto ohne Vorsteuer auf dem
     Privatkonto (Privatentnahme), bei Reverse Charge / ig. Erwerb mit der geschuldeten Steuer ohne VSt-Abzug.
   - Anlagegüter mit Privatanteil: voll auf dem Anlagenkonto (Anschaffungskosten), der private Teil der
