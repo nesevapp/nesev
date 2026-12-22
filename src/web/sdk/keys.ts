@@ -146,6 +146,8 @@ export const keys = {
     all: ["assets"] as const,
     list: (filter: object) => ["assets", "list", filter] as const,
     detail: (id: number) => ["assets", "detail", id] as const,
+    /** allowance claimed for an asset (depends on the year-end answers) */
+    allowance: (id: number) => ["assets", "allowance", id] as const,
   },
   chat: {
     all: ["chat"] as const,
@@ -171,6 +173,8 @@ export const keys = {
     zm: (period: string | undefined) => ["tax", "zm", period ?? "default"] as const,
     ear: (year: number | undefined) => ["tax", "ear", year ?? "current"] as const,
     finanzOnline: (kind: "uva" | "zm", period: string, euIn021: boolean) => ["tax", "finanzonline", kind, period, euIn021] as const,
+    /** Jahresabschluss: answers and result */
+    yearEnd: (year: number) => ["tax", "year-end", year] as const,
     filings: (year: number | undefined) => ["tax", "filings", year ?? "current"] as const,
     filingStatus: (kind: string, period: string) => ["tax", "filing-status", kind, period] as const,
   },

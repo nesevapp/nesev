@@ -1,18 +1,17 @@
 import { Fragment, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ChevronLeft, ChevronRight, Download } from "lucide-react";
+import { ChevronRight, Download, Lock } from "lucide-react";
 import { formatDate } from "@shared/dates";
 import { formatCents } from "@shared/money";
-import { yearFigures } from "@shared/tax-filings";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { MONTHS } from "@/features/dashboard/revenue-chart";
 import { cn } from "@/lib/utils";
 import { earQuery, type EarReport, taxCsvUrls } from "@/sdk";
-import { CopyButton, SectionHeader, Segmented, SourceLink, SourcesTable, th, Warnings } from "./components";
+import { CopyButton, SectionHeader, Segmented, SourceLink, SourcesTable, th, Warnings, YearNav } from "./components";
 import { EarChart, EarLegend } from "./ear-chart";
-import { FilingPanel } from "./filing-panel";
+import { useFiled } from "./filing-panel";
 
 export function EarSection({ year, setYear }: { year?: number; setYear: (y: number) => void }) {
   const { data, isFetching } = useQuery(earQuery(year));
@@ -33,17 +32,7 @@ export function EarSection({ year, setYear }: { year?: number; setYear: (y: numb
           Zufluss-/Abflussprinzip: Einnahmen nach Zahlungseingang, Ausgaben nach Zahlung · {amountHint}
         </p>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center rounded-md border">
-            <Button variant="ghost" size="icon" className="size-8 rounded-r-none" onClick={() => setYear(data.year - 1)} aria-label="Vorjahr">
-              <ChevronLeft />
-            </Button>
-            <span className="w-14 text-center text-sm font-medium tabular" aria-live="polite">
-              {data.year}
-            </span>
-            <Button variant="ghost" size="icon" className="size-8 rounded-l-none" onClick={() => setYear(data.year + 1)} aria-label="Nächstes Jahr">
-              <ChevronRight />
-            </Button>
-          </div>
+          <YearNav year={data.year} setYear={setYear} />
           <Button variant="outline" size="sm" asChild>
             <a href={taxCsvUrls.ear(data.year)} download>
               <Download /> CSV
@@ -52,7 +41,7 @@ export function EarSection({ year, setYear }: { year?: number; setYear: (y: numb
         </div>
       </div>
 
-      <FilingPanel kind="year" period={String(data.year)} warnings={data.warnings} figures={yearFigures(data)} />
+      <YearEndHint year={data.year} />
       <div className="grid gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-3">
         <Tile label="Einnahmen" cents={data.incomeCents} />
         <Tile label="Ausgaben" cents={data.expensesCents} />
@@ -74,6 +63,25 @@ export function EarSection({ year, setYear }: { year?: number; setYear: (y: numb
 
       <Unpaid data={data} />
     </div>
+  );
+}
+
+/** The year is completed and marked as filed on its own tab: only there are all figures of the return visible. */
+function YearEndHint({ year }: { year: number }) {
+  const filedOn = useFiled("year", String(year));
+  return (
+    <p className="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
+      {filedOn ? (
+        <>
+          <Lock className="size-3.5" /> Jahreserklärung {year} abgegeben am {formatDate(filedOn)}.
+        </>
+      ) : (
+        "Pauschalen, Freibeträge und die Abgabe der Jahreserklärung:"
+      )}
+      <Link to="/tax" search={{ tab: "year", year }} className="font-medium text-foreground underline underline-offset-2">
+        Zum Jahresabschluss
+      </Link>
+    </p>
   );
 }
 

@@ -87,7 +87,7 @@ export function FilingPanel({
             <Badge className="border-success-border bg-success-muted text-success">
               <Lock /> {nothingFiled ? "Keine ZM nötig, bestätigt am" : "Abgegeben am"} {formatDate(filing!.filedOn)}
             </Badge>
-            <span className="text-xs text-muted-foreground">Änderungen, die diese Zahlen verändern würden, werden abgelehnt.</span>
+            <span className="text-xs text-muted-foreground">Änderungen, die diese Zahlen{kind === "year" && " oder die Angaben im Formular"} verändern würden, werden abgelehnt.</span>
           </>
         )}
         {state === "correcting" && (
@@ -168,9 +168,9 @@ function Comparison({ data }: { data: TaxFilingStatus }) {
                     <span className="ml-1.5 text-xs text-muted-foreground">({YEAR_SECTION_LABELS[r.section] ?? r.section})</span>
                   )}
                 </TableCell>
-                <TableCell className="py-1.5 text-right tabular">{formatCents(r.reportedCents)}</TableCell>
-                <TableCell className="py-1.5 text-right tabular">{formatCents(r.currentCents)}</TableCell>
-                <TableCell className="py-1.5 text-right tabular">{r.changed ? formatCents(r.currentCents - r.reportedCents) : ""}</TableCell>
+                <TableCell className={cn("py-1.5 text-right tabular", r.text && "whitespace-normal")}>{r.text ? r.text.reported : formatCents(r.reportedCents)}</TableCell>
+                <TableCell className={cn("py-1.5 text-right tabular", r.text && "whitespace-normal")}>{r.text ? r.text.current : formatCents(r.currentCents)}</TableCell>
+                <TableCell className="py-1.5 text-right tabular">{r.changed && !r.text ? formatCents(r.currentCents - r.reportedCents) : ""}</TableCell>
               </TableRow>
             ))}
           </TableBody>
@@ -211,10 +211,12 @@ function FilingHistory({ history }: { history: TaxFiling[] }) {
   );
 }
 
-/** The figure to compare with FinanzOnline: KZ 095, the ZM total, the taxable profit. */
+/** The figure to compare with FinanzOnline: KZ 095, the ZM total, the taxable profit (of the year-end result if there is one). */
 function keyFigure(kind: TaxFilingKind, figures: FilingFigures) {
   const entries = Object.values(filingSections(kind, figures)).flat();
-  return entries.find((e) => e.key === { uva: "095", zm: "total", year: "taxProfit" }[kind]);
+  const find = (key: string) => entries.find((e) => e.key === key);
+  if (kind === "year") return find("final") ?? find("taxProfit");
+  return find(kind === "uva" ? "095" : "total");
 }
 
 function FileDialog({

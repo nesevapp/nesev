@@ -17,6 +17,7 @@ import {
   type TaxFilingKind,
   type UvaFigures,
   uvaFigures,
+  type YearFigures,
   yearFigures,
   zmFigures,
 } from "../../shared/tax-filings";
@@ -24,6 +25,7 @@ import { parsePeriod, type TaxPeriod } from "../../shared/tax-report";
 import type { DbOrTx } from "../db/client";
 import { type TaxFilingRow, taxFilings } from "../db/schema";
 import { computeEar, computeUva, computeZm } from "./tax";
+import { computeYearEnd, getAnswers } from "./tax-years";
 
 // Filed tax reports and the lock on them.
 //
@@ -78,7 +80,8 @@ function toFiling(r: TaxFilingRow): TaxFiling {
 function liveFigures(db: DbOrTx, kind: TaxFilingKind, period: TaxPeriod, euServicesIn021: boolean): FilingFigures {
   if (kind === "uva") return uvaFigures(computeUva(db, period, { euServicesIn021 }));
   if (kind === "zm") return zmFigures(computeZm(db, period));
-  return yearFigures(computeEar(db, period.year));
+  const ear = computeEar(db, period.year);
+  return yearFigures(ear, computeYearEnd(db, period.year, { ear, figuresOnly: true }), getAnswers(db, period.year));
 }
 
 /** Today's figures for a filing's period, computed the way it was filed. */
@@ -92,9 +95,11 @@ const activeFilings = (db: DbOrTx) => db.select().from(taxFilings).where(isNull(
 
 function lockMessage(hits: { filing: TaxFiling; moved: FilingComparisonRow[] }[]): string {
   const list = hits.map(({ filing: f, moved }) => {
-    const m = moved.find((r) => r.key !== "095" && r.section !== "summary") ?? moved[0]!;
-    const name = f.kind === "uva" || m.section === "e1a" || m.section === "corrections" ? m.label.split(" ").slice(0, 2).join(" ") : m.label;
-    return `${filingName(f.kind, f.periodKey)} (${isEmptyZm(f.kind, f.figures) ? "abgeschlossen" : "abgegeben"} am ${formatDate(f.filedOn)}; ${name}: ${formatCents(m.reportedCents)} → ${formatCents(m.currentCents)})`;
+    const m = moved.find((r) => r.key !== "095" && r.section !== "summary" && r.section !== "yearResult") ?? moved[0]!;
+    const when = isEmptyZm(f.kind, f.figures) ? "abgeschlossen" : "abgegeben";
+    if (m.text) return `${filingName(f.kind, f.periodKey)} (${when} am ${formatDate(f.filedOn)}; ${m.label}: ${m.text.reported} → ${m.text.current})`;
+    const name = f.kind === "uva" || (f.kind === "year" && m.label.startsWith("KZ ")) ? m.label.split(" ").slice(0, 2).join(" ") : m.label;
+    return `${filingName(f.kind, f.periodKey)} (${when} am ${formatDate(f.filedOn)}; ${name}: ${formatCents(m.reportedCents)} → ${formatCents(m.currentCents)})`;
   });
   const many = hits.length > 1;
   return (
@@ -137,10 +142,11 @@ export function guardFilings<T>(db: DbOrTx, write: (tx: DbOrTx) => T): T {
   });
 }
 
-/** Entries that differ between two sets of live figures, in the sections the filing has reported. */
+/** Entries and answers that differ between two sets of live figures, as far as the filing has reported them. */
 function movedRows(filing: TaxFiling, before: FilingFigures, after: FilingFigures): FilingComparisonRow[] {
   const reported = filingSections(filing.kind, filing.figures);
-  return changedRows(compareFigures(filing.kind, before, after)).filter((r) => r.section in reported);
+  const answers = new Set(filing.kind === "year" ? (filing.figures as YearFigures).answers?.map((x) => x.key) : []);
+  return changedRows(compareFigures(filing.kind, before, after)).filter((r) => (r.section === "answers" ? answers.has(r.key) : r.section in reported));
 }
 
 /**

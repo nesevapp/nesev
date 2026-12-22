@@ -1,4 +1,5 @@
 import { and, eq, inArray, isNotNull, ne } from "drizzle-orm";
+import { E1A_LABELS } from "../../shared/e1a";
 import { formatDate } from "../../shared/dates";
 import { DOCUMENT_TYPE_LABELS } from "../../shared/documents";
 import {
@@ -1006,26 +1007,7 @@ export interface EarReport {
   incompleteSales: IncompleteSale[];
 }
 
-export const E1A_LABELS: Record<string, string> = {
-  "9040": "Erlöse (Betriebseinnahmen)",
-  "9060": "Anlagenerträge (Verkauf von Anlagen)",
-  "9100": "Waren, Rohstoffe, Hilfsstoffe",
-  "9110": "Beigestelltes Personal und Fremdleistungen",
-  "9120": "Personalaufwand",
-  "9130": "Abschreibungen (AfA, GWG)",
-  "9150": "Instandhaltungen",
-  "9160": "Reise- und Fahrtspesen",
-  "9170": "Kfz-Kosten",
-  "9180": "Miet- und Pachtaufwand, Leasing",
-  "9190": "Provisionen, Lizenzgebühren",
-  "9200": "Werbe- und Repräsentationsaufwand",
-  "9210": "Buchwert abgegangener Anlagen",
-  "9220": "Zinsen und ähnliche Aufwendungen",
-  "9225": "Eigene Pflichtversicherungsbeiträge",
-  "9230": "Übrige Aufwendungen",
-  "9280": "Korrekturen zu Werbe- und Repräsentationsaufwendungen",
-  "9290": "Sonstige Änderungen",
-};
+export { E1A_LABELS };
 
 export function computeEar(db: DbOrTx, year: number): EarReport {
   const status = loadTaxStatus(db);
@@ -1306,6 +1288,41 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
     warnings: [...warnings, ...incompleteExpenseWarning(db, from, to)],
     incompleteSales: incomplete.map(toIncomplete),
   };
+}
+
+/**
+ * What the comparison with the Vorsteuerpauschale needs of a year (§ 14 Abs 1 Z 1 UStG, shared/year-end.ts
+ * compareInputVat): domestic turnover without asset sales (Hilfsgeschäfte), the actual Vorsteuer, and the part of it
+ * that stays deductible besides the flat rate: assets, goods and `directShare` (0..1) of the Fremdleistungen. Assets
+ * count from 1,100 of cost by law; here every capitalized line does. Null for a Kleinunternehmer all year.
+ */
+export function inputVatOfYear(db: DbOrTx, year: number, directShare: number): { turnoverCents: number; actualCents: number; separateCents: number } | null {
+  const status = loadTaxStatus(db);
+  const [from, to] = [`${year}-01-01`, `${year}-12-31`];
+  if (status.smallBusinessThroughout(from, to)) return null;
+  const docs = loadDocs(db);
+  const byId = new Map(docs.map((d) => [d.ref.id, d]));
+  const events = uvaRevenueEvents(db, status, docs);
+  const parts = splitAssetParts(
+    events.map((e) => ({ documentId: e.doc.id, date: e.date, amountCents: e.netCents, taxCents: e.taxCents })),
+    loadAssetSales(db),
+    (id) => (byId.get(id)?.ref.type === "credit_note" ? (byId.get(id)!.parentId ?? id) : id),
+    (id) => byId.get(id)?.totals.groups.reduce((t, g) => t + g.netCents, 0) ?? 0,
+  );
+  let turnoverCents = 0;
+  for (const [i, e] of events.entries()) {
+    if (e.date < from || e.date > to || e.doc.taxMode === "EU_REVERSE_CHARGE" || e.doc.taxMode === "THIRD_COUNTRY") continue;
+    turnoverCents += e.netCents - parts[i]!.reduce((t, p) => t + p.amountCents, 0);
+  }
+  let actualCents = 0;
+  let separateCents = 0;
+  for (const e of uvaExpenseEvents(db, status)) {
+    if (e.date < from || e.date > to || e.expense.vatTreatment === "none" || status.smallBusinessAt(e.expense.issueDate)) continue;
+    actualCents += e.deductibleCents;
+    const share = e.category === ASSET_CATEGORY || e.category === "wareneinkauf" ? 1 : e.category === "fremdleistungen" ? directShare : 0;
+    separateCents += e.deductibleCents * share;
+  }
+  return { turnoverCents, actualCents, separateCents: roundHalfAwayFromZero(separateCents) };
 }
 
 // ── CSV ─────────────────────────────────────────────────────────────────────────

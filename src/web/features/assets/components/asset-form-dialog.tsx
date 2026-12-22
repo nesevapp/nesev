@@ -24,16 +24,17 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { CODECS, NumericInput } from "@/features/documents/components/numeric-input";
 import { apiErrorMessage, type Asset, nextAssetNumberQuery, useCreateAsset, useUpdateAsset } from "@/sdk";
+import { AllowanceFields } from "./allowance-fields";
 import { ScheduleTable } from "./schedule-table";
 
 export function emptyAssetValues(): AssetFormValues {
   const today = todayIso();
-  return { name: "", expenseId: null, acquisitionDate: today, inServiceDate: today, costCents: 0, usefulLifeYears: 3, businessShareBp: 10000, notes: "" };
+  return { name: "", expenseId: null, acquisitionDate: today, inServiceDate: today, costCents: 0, usefulLifeYears: 3, businessShareBp: 10000, isUsed: false, allowance: "none", notes: "" };
 }
 
 function assetToFormValues(a: Asset): AssetFormValues {
-  const { number, name, expenseId, acquisitionDate, inServiceDate, costCents, usefulLifeYears, businessShareBp, notes } = a;
-  return { number, name, expenseId, acquisitionDate, inServiceDate, costCents, usefulLifeYears, businessShareBp, notes };
+  const { number, name, expenseId, acquisitionDate, inServiceDate, costCents, usefulLifeYears, businessShareBp, isUsed, allowance, notes } = a;
+  return { number, name, expenseId, acquisitionDate, inServiceDate, costCents, usefulLifeYears, businessShareBp, isUsed, allowance, notes };
 }
 
 /**
@@ -237,6 +238,7 @@ export function AssetFormDialog({
                   </FormItem>
                 )}
               />
+              <AllowanceFields form={form} />
               <TextareaField control={form.control} name="notes" label="Notizen" rows={2} placeholder="z. B. Seriennummer, Standort" />
             </div>
 

@@ -58,7 +58,7 @@ If you know the answer to one of these, or find a rule nesev gets wrong, please 
       not assigned to a KZ. To confirm;
     - the useful-life defaults (Computer 3, Software 4, Büromöbel 10, Maschinen 8, PKW 8 years);
     - PKW Angemessenheitsgrenze (€ 40.000) (not modelled; a business share can be entered, see 13);
-    - Investitionsfreibetrag and degressive AfA (not modelled);
+    - degressive AfA (not modelled; the Investitionsfreibetrag is, see 19 ff);
     - GWG ≤ € 1.000 may also be capitalized (allowed; the form only warns).
 
 ## Accountant export (BMD)
@@ -135,3 +135,59 @@ If you know the answer to one of these, or find a rule nesev gets wrong, please 
     the difference falls on the later payments, or on the credit note's date when nothing is left to pay (§ 16 UStG:
     corrected in the period of the change). To confirm for an invoice with several rates that is only partly paid: the
     client may have specified what the part payment was for; nesev always splits pro rata.
+
+## Year end (Jahresabschluss)
+
+Supported: 2025 and 2026. The 2026 values come from the law; the 2026 forms weren't published when this was written, so
+the Kennzahlen are those of the E1a 2025. The parts of the EStR quoted from the 2024/2025 maintenance updates were read
+in the published update texts. 2027 is left out on purpose: the Arbeitsplatzpauschale is abolished for years starting
+after 2026 (§ 124b Z 495 EStG, BGBl I 62/2026: § 4 Abs 4 Z 8 then only allows ergonomic furniture up to 300 € a year,
+and § 17 no longer names the Pauschale). The page says so.
+
+| Rule | Source |
+| --- | --- |
+| Arbeitsplatzpauschale 1.200 / 300 €, limit of the other income 13.308 € (2025), 13.539 € (2026) | § 4 Abs 4 Z 8 EStG, § 124b Z 481, BGBl II 191/2025, EStR Rz 1298–1303, Ausfüllhilfe Anm. 41–44 (Anm. 44 still prints 12.816 €) |
+| Investitionsfreibetrag 10/15 %, 20/22 % for 1.11.2025–31.12.2026 | § 11, § 124b Z 386/480 EStG, EStR Rz 3801–3829 |
+| Gewinnfreibetrag 15/13/7/4,5 % | § 10 EStG, EStR Rz 3701–3745 |
+| Basispauschalierung 13,5 % (2025), 15 % (2026), 6 % | § 17 Abs 1–3, § 124b Z 474 EStG, EStR Rz 4101–4134 |
+| Kleinunternehmerpauschalierung 45/20 % | § 17 Abs 3a EStG, EStR Rz 4139 ff, DLB-V BGBl II 615/2020 as amended by BGBl II 300/2025 |
+| Branchenkennzahl: 287 codes of the ÖNACE 2025, same list for 2025 and 2026 | Ausfüllhilfe E 2 (2025) note 103, enumeration BRKZ in the BMF schema 2026 |
+| Steuerberatung next to a flat rate: Sonderausgabe, Beilage L 1d KZ 460 | § 18 Abs 1 Z 6 EStG, EStR Rz 4127/4127b (refer to 4116a), form L 1d 2025 |
+| Vorsteuerpauschale 1,8 % | § 14 Abs 1 Z 1 UStG |
+
+19. **Arbeitsplatzpauschale and a job.** The employer's office only matters for the income test, unless it may be used
+    for the own business as well. The income counts for the whole calendar year even if the job began late in the year.
+    „Einkünfte“ is taken as KZ 245 of the Lohnzettel minus Werbungskosten; whether separately taxed Bezüge (13th/14th
+    salary) belong to it isn't stated in the sources read. An Arbeitszimmer (KZ 9275) isn't supported:
+    with it the result stays incomplete, because its costs must be moved out of the other Kennzahlen by hand (Anm. 41).
+20. **Investitionsfreibetrag.** With a private share nesev takes the full cost if the business use is above 50 %. The
+    EStR say so for the Gewinnfreibetrag (Rz 3716/3717); for the IFB it is an inference (Rz 3811). The separate cost
+    limit for November/December 2025 isn't modelled (only a warning at high amounts). No IFB for part payments before
+    the acquisition. A car (only with 0 g CO₂) counts with at most 40.000 € (Rz 3817). Assets have no vehicle flag, so
+    nesev only says so and warns above that cost. Whether the 40.000 € are meant with VAT when the Vorsteuer is
+    deductible isn't settled here.
+21. **Gewinnfreibetrag.** Base = the profit after section 5 including asset sales (Rz 3704). The amount taxed again
+    (9234) isn't part of the base. For that: the form puts it after 9221/9227, unlike the IFB taxed again (9337), which
+    stands in section 5. Against it: § 10 Abs 5 calls it „gewinnerhöhend“, Rz 3735 „gewinnerhöhender Ansatz“ in the year
+    of the disposal, and the BMF check of KZ 9221 (Prüfungen Jahreserklärung 2025, p. 38) takes 15 % of the final result
+    plus 9221, 9227 and 9229, i.e. with 9234 still in it. That check is only an upper limit, so nesev's lower amount
+    passes; the GFB may be up to 15 % (13 % …) of KZ 9234 higher. No explicit rule was found, nesev stays cautious.
+    A GFB of an earlier year comes from its filing, or is computed if that year has revenue in nesev and no open
+    question; otherwise nesev asks. Securities (§ 10 Abs 3
+    Z 2, KZ 9229) aren't supported, so more allowance may be possible than nesev shows. Whether theft or fire is
+    „höhere Gewalt“ is left to the user (Rz 3737: not a typical business risk; Rz 3864 ff weren't available).
+22. **Basispauschalierung: 6 % or the full rate for software developers.** The 6 % apply to „kaufmännische oder
+    technische Beratung“. No official statement on programming was found; nesev asks and doesn't decide. Which Fremdlöhne
+    go directly into the service (KZ 9110) is also asked.
+23. **Turnover for the flat rates** is that of § 125 Abs 2 BAO: domestic supplies plus those carried out abroad. It
+    leaves out only some supplies that don't serve the business directly (§ 6 Abs 1 Z 8/9 and § 10 Abs 2 Z 3 UStG, sale
+    of a business, compensation, special forest use). The sale of a single asset isn't in that list, so by the wording it
+    probably counts. nesev takes the turnover without asset sales: the flat rate comes out a little lower (cautious), but
+    just below the turnover limit the sale has to be added by hand. How foreign turnover counts for the limit of the Kleinunternehmerpauschalierung should be checked.
+24. **Vorsteuerpauschale comparison** treats every expense line with category Anlagen as separately deductible,
+    although the law only does so above 1.100 €.
+25. **Turnover of the previous year** in nesev counts as complete unless the oldest record lies within that year; then
+    nesev asks. A gap in the middle isn't noticed.
+26. **Steuer- & Rechtsberatung** is one category. Next to a flat rate only the Steuerberatung is a Sonderausgabe, so
+    nesev asks for that part. For the Kleinunternehmerpauschalierung the same is assumed (§ 17 Abs 3a Z 3 lit. b: no
+    other Betriebsausgaben).

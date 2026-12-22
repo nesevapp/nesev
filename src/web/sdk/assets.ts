@@ -8,6 +8,7 @@ export const assetsApi = {
   /** Anlagenverzeichnis of a year (default: current year). */
   register: (year?: number) => parseResponse(assets.index.$get({ query: { year: year ? String(year) : undefined } })),
   get: (id: number) => parseResponse(assets[":id"].$get({ param: idParam(id) })),
+  allowance: (id: number) => parseResponse(assets[":id"].allowance.$get({ param: idParam(id) })),
   /** Assets bought with an expense. */
   links: () => parseResponse(assets.links.$get()),
   nextNumber: () => parseResponse(assets["next-number"].$get()),
@@ -37,6 +38,10 @@ export const assetRegisterQuery = (year?: number) =>
 
 export const assetQuery = (id: number) =>
   queryOptions({ queryKey: keys.assets.detail(id), queryFn: () => assetsApi.get(id) });
+
+/** Allowance claimed for an asset in its year of acquisition. */
+export const assetAllowanceQuery = (id: number) =>
+  queryOptions({ queryKey: keys.assets.allowance(id), queryFn: () => assetsApi.allowance(id) });
 
 export const assetLinksQuery = queryOptions({ queryKey: keys.assets.list({ links: true }), queryFn: assetsApi.links });
 

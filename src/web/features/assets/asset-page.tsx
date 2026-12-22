@@ -1,7 +1,9 @@
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, Ban, Pencil, RotateCcw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { ALLOWANCE_LABELS, retentionEnd } from "@shared/allowances";
 import { DISPOSAL_KIND_LABELS, formatAssetNumber, GWG_LIMIT_CENTS, isFirstHalf } from "@shared/assets";
 import { formatDate, todayIso } from "@shared/dates";
 import { formatBp, formatCents } from "@shared/money";
@@ -17,7 +19,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { apiErrorMessage, type Asset, useDeleteAsset, useUndoAssetDisposal } from "@/sdk";
+import { apiErrorMessage, type Asset, assetAllowanceQuery, useDeleteAsset, useUndoAssetDisposal } from "@/sdk";
 import { AssetFormDialog } from "./components/asset-form-dialog";
 import { DisposalDialog } from "./components/disposal-dialog";
 import { ScheduleTable } from "./components/schedule-table";
@@ -26,6 +28,7 @@ import { ScheduleTable } from "./components/schedule-table";
 export function AssetPage({ asset }: { asset: Asset }) {
   const navigate = useNavigate();
   const [dialog, setDialog] = useState<"edit" | "dispose" | "delete" | null>(null);
+  const allowance = useQuery({ ...assetAllowanceQuery(asset.id), enabled: asset.allowance !== "none" });
   const undo = useUndoAssetDisposal();
   const remove = useDeleteAsset();
   const thisYear = Number(todayIso().slice(0, 4));
@@ -106,6 +109,18 @@ export function AssetPage({ asset }: { asset: Asset }) {
               </span>
             )}
           </Item>
+          {asset.isUsed && <Item label="Zustand">gebraucht gekauft</Item>}
+          {asset.allowance !== "none" && (
+            <Item label="Freibetrag">
+              {ALLOWANCE_LABELS[asset.allowance]}
+              {allowance.data?.amountCents != null && (
+                <>
+                  : <span className="tabular">{formatCents(allowance.data.amountCents)}</span> im Jahr {asset.acquisitionDate.slice(0, 4)}
+                </>
+              )}
+              <span className="mt-0.5 block text-xs text-muted-foreground">Bis {formatDate(retentionEnd(asset.acquisitionDate))} im Betrieb behalten.</span>
+            </Item>
+          )}
           <Item label="Ausgabe">
             {asset.expense ? (
               <Link to="/expenses/$id" params={{ id: asset.expense.id }} className="font-medium hover:underline">

@@ -45,6 +45,7 @@ function turnoverRows(db: DbOrTx, year: number) {
       status: documents.status,
       parentId: documents.parentId,
       grossCents: documents.grossCents,
+      net: documents.netCents,
       date: supplyDate,
       cents: sql<number>`case when ${documents.type} = 'credit_note' then -${documents.grossCents} else ${documents.grossCents} end`,
     })
@@ -54,8 +55,16 @@ function turnoverRows(db: DbOrTx, year: number) {
     .all()
     .map((r) => {
       const counted = share.get(r.type === "credit_note" ? (r.parentId ?? r.id) : r.id) ?? 1;
-      return { ...r, counted, cents: Math.round(r.cents * counted) };
+      return { ...r, counted, cents: Math.round(r.cents * counted), netCents: Math.round((r.type === "credit_note" ? -r.net : r.net) * counted) };
     });
+}
+
+/**
+ * Net turnover by time of supply that counts for the limit. Same rows as above, without VAT: the limit is "55.000 Euro
+ * (ohne Umsatzsteuer)" (EStR 2000 Rz 4139ec, draft 2025), which matters for someone who waived the exemption.
+ */
+export function smallBusinessNetTurnover(db: DbOrTx, year: number): number {
+  return turnoverRows(db, year).reduce((s, r) => s + r.netCents, 0);
 }
 
 /** Invoices linked to asset sales → the part of them that is no Hilfsgeschäft (0..1). */

@@ -126,6 +126,23 @@ export function PeriodNav({
   );
 }
 
+/** ‹ 2026 › */
+export function YearNav({ year, setYear }: { year: number; setYear: (y: number) => void }) {
+  return (
+    <div className="flex items-center rounded-md border">
+      <Button variant="ghost" size="icon" className="size-8 rounded-r-none" onClick={() => setYear(year - 1)} aria-label="Vorjahr">
+        <ChevronLeft />
+      </Button>
+      <span className="w-14 text-center text-sm font-medium tabular" aria-live="polite">
+        {year}
+      </span>
+      <Button variant="ghost" size="icon" className="size-8 rounded-l-none" onClick={() => setYear(year + 1)} aria-label="Nächstes Jahr">
+        <ChevronRight />
+      </Button>
+    </div>
+  );
+}
+
 export function SourceLink({ s }: { s: Pick<UvaSource, "kind" | "id" | "docType" | "number" | "party"> }) {
   const text = s.number || s.party || "–";
   if (s.kind === "document" && s.docType) {

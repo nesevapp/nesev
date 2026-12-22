@@ -1,4 +1,5 @@
 import { z } from "./zod";
+import { ALLOWANCES } from "../allowances";
 import { DISPOSAL_KINDS, DISPOSAL_TAX_RATES_BP, MAX_USEFUL_LIFE_YEARS, MIN_USEFUL_LIFE_YEARS } from "../assets";
 
 const isoDate = () => z.iso.date();
@@ -21,6 +22,10 @@ export const assetFormSchema = z.object({
   usefulLifeYears: z.number().int().min(MIN_USEFUL_LIFE_YEARS).max(MAX_USEFUL_LIFE_YEARS),
   /** betrieblicher Anteil (10000 = 100 %): only this share of the AfA is a Betriebsausgabe; costCents stays full */
   businessShareBp: z.number().int().min(0).max(10000),
+  /** bought used: no allowance possible */
+  isUsed: z.boolean(),
+  /** allowance claimed for it in the year of acquisition (shared/allowances.ts) */
+  allowance: z.enum(ALLOWANCES),
   notes: z.string().max(5000),
 });
 
@@ -28,6 +33,10 @@ export const assetCreateSchema = assetFormSchema.extend({
   expenseId: assetFormSchema.shape.expenseId.optional(),
   /** default 10000 = 100 % betrieblich */
   businessShareBp: assetFormSchema.shape.businessShareBp.optional(),
+  /** default false */
+  isUsed: assetFormSchema.shape.isUsed.optional(),
+  /** default "none" */
+  allowance: assetFormSchema.shape.allowance.optional(),
   notes: assetFormSchema.shape.notes.optional(),
 });
 export const assetUpdateSchema = assetFormSchema.partial();

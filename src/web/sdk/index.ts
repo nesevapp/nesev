@@ -27,6 +27,7 @@ export * from "./document-imports";
 export * from "./bank";
 export * from "./tax";
 export * from "./tax-filings";
+export * from "./tax-years";
 export * from "./tax-status";
 export * from "./recurring-expenses";
 export * from "./assets";

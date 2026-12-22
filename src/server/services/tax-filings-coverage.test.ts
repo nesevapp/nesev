@@ -133,6 +133,7 @@ const CLASSIFIED: Record<string, Record<string, string>> = {
   settings: { "PUT /": G, "PUT /numbering": "numbers of future documents", "POST /logo": APP, "DELETE /logo": APP },
   setup: { "POST /check": APP, "POST /browse": APP, "POST /complete": APP, "POST /restore": "first start, empty data dir", "POST /reveal": APP },
   "tax-filings": { "POST /": "the filing itself", "POST /:id/reopen": "the filing itself" },
+  "tax-years": { "PUT /:year": G },
   "tax-status": { "POST /": G, "PUT /:id": G, "DELETE /:id": G },
   templates: {
     "POST /": APP,
@@ -166,7 +167,6 @@ import { app } from "./src/server/app";
 import { db } from "./src/server/db";
 import { seedSeller } from "./src/server/services/test-seller";
 import { setTaxStatus } from "./src/server/services/tax-status";
-import { yearFigures } from "./src/shared/tax-filings";
 seedSeller(db);
 setTaxStatus(db, { vatBasis: "cash" });
 const out = {};
@@ -182,7 +182,7 @@ await step("finalize", "POST", "/documents/" + inv.id + "/finalize");
 await step("paid", "POST", "/documents/" + inv.id + "/status", { action: "paid", paidAt: year + "-02-20" });
 const asset = { name: "Laptop", acquisitionDate: year + "-03-01", inServiceDate: year + "-03-01", costCents: 300000, usefulLifeYears: 3 };
 const a = await step("asset", "POST", "/assets", asset);
-const yearFiling = async () => ({ kind: "year", periodKey: String(year), filedOn: year + 1 + "-01-01", expected: yearFigures((await call("GET", "/tax/ear?year=" + year)).body) });
+const yearFiling = async () => ({ kind: "year", periodKey: String(year), filedOn: year + 1 + "-01-01", expected: (await call("GET", "/tax-years/" + year)).body.figures });
 const unseen = { ...(await yearFiling()), expected: undefined };
 await step("fileUnseen", "POST", "/tax-filings", unseen);
 const stale = await yearFiling();
@@ -196,6 +196,11 @@ await step("asset:update", "PUT", "/assets/" + a.id, { usefulLifeYears: 5 });
 await step("asset:notes", "PUT", "/assets/" + a.id, { notes: "ok" });
 await step("asset:dispose", "POST", "/assets/" + a.id + "/disposal", { disposalKind: "scrapped", disposalDate: year + "-12-30" });
 await step("asset:delete", "DELETE", "/assets/" + a.id);
+await step("answers:change", "PUT", "/tax-years/" + year, { transitPassCents: 40000 });
+await step("answers:noEffect", "PUT", "/tax-years/" + year, { employers: 0 });
+await step("answers:form", "PUT", "/tax-years/" + year, { incomeType: "gewerbe" });
+await step("answers:oldBranch", "PUT", "/tax-years/" + year, { branchCode: "620" });
+await step("answers:bad", "PUT", "/tax-years/" + year, { unknownField: 1 });
 await step("reopenWithoutReason", "POST", "/tax-filings/" + filing.id + "/reopen", { reason: " " });
 await step("reopen", "POST", "/tax-filings/" + filing.id + "/reopen", { reason: "Laptop verschrottet" });
 await step("asset:disposeReopened", "POST", "/assets/" + a.id + "/disposal", { disposalKind: "scrapped", disposalDate: year + "-12-30" });
@@ -227,12 +232,15 @@ describe("over HTTP", () => {
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   test("asset and status routes are guarded, answers are 409 with the German reason", () => {
-    for (const name of ["status:unpaid", "asset:create", "asset:update", "asset:dispose", "asset:delete", "asset:undoDisposal"]) {
+    for (const name of ["status:unpaid", "asset:create", "asset:update", "asset:dispose", "asset:delete", "asset:undoDisposal", "answers:change", "answers:form"]) {
       expect({ name, status: out[name]!.status }).toEqual({ name, status: 409 });
       expect(out[name]!.error).toContain("Jahreserklärung");
       expect(out[name]!.error).toContain("Korrigieren");
     }
-    for (const name of ["asset:notes", "asset:disposeReopened"]) expect({ name, status: out[name]!.status }).toEqual({ name, status: 200 });
+    expect(out["answers:bad"]!.status).toBe(400);
+    expect(out["answers:oldBranch"]!.status).toBe(400);
+    expect(out["answers:form"]!.error).toContain("Art der Tätigkeit: nicht beantwortet → Gewerblich (§ 23)");
+    for (const name of ["asset:notes", "asset:disposeReopened", "answers:noEffect"]) expect({ name, status: out[name]!.status }).toEqual({ name, status: 200 });
   });
 
   test("file, reopen with a reason, file again; no delete endpoint", () => {

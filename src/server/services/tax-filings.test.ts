@@ -21,6 +21,7 @@ import { updateSettings } from "./settings";
 import * as tax from "./tax";
 import { createTaxFiling, FilingLockError, guardFilings, listTaxFilings, reopenTaxFiling, taxFilingStatus } from "./tax-filings";
 import { createTaxStatusPeriod, deleteTaxStatusPeriod, listTaxStatusPeriods, setTaxStatus, updateTaxStatusPeriod } from "./tax-status";
+import { computeYearEnd } from "./tax-years";
 import { seedSeller } from "./test-seller";
 
 const TODAY = "2026-12-22";
@@ -65,7 +66,7 @@ function shownFigures(db: Db, kind: TaxFilingKind, periodKey: string, euServices
   const period = parsePeriod(periodKey)!;
   if (kind === "uva") return uvaFigures(tax.computeUva(db, period, { euServicesIn021 }));
   if (kind === "zm") return zmFigures(tax.computeZm(db, period));
-  return yearFigures(tax.computeEar(db, period.year));
+  return yearFigures(tax.computeEar(db, period.year), computeYearEnd(db, period.year), {});
 }
 
 /** every table's content: a refused write must leave no trace */

@@ -14,6 +14,10 @@ they are called out here, and database migrations always run automatically on st
   with „Korrigieren“ and a reason. nesev then shows reported vs. current values for the corrected filing.
 - **Anlagen verkaufen:** a disposal is „verkauft“ or „verschrottet/zerstört“. For sales, link the nesev invoice or
   enter proceeds, VAT rate and payment date; the proceeds count in the EAR (KZ 9060) and the UVA.
+- **Jahresabschluss** (Steuern → Jahresabschluss): questions about the year, then Arbeitsplatzpauschale,
+  Investitionsfreibetrag, Gewinnfreibetrag (incl. recapture when an asset is sold within four years) and the taxable
+  profit with its E1a Kennzahlen, for 2025 and 2026. Compares actual costs with the Basispauschalierung and the
+  Kleinunternehmerpauschalierung. Assets can be marked as used and carry an allowance.
 - Category „Bewirtung (100 %)“ for meals that are fully deductible (e.g. working meals with own employees).
 
 ### Changed

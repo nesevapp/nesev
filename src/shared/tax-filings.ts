@@ -1,12 +1,18 @@
+import { BRANCHES } from "./branches";
+import { formatDate } from "./dates";
+import type { TaxYearAnswers } from "./schemas/tax-year";
 import { z } from "./schemas/zod";
+import { ALLOWANCE_LABELS } from "./allowances";
 import { parsePeriod, UVA_KZ } from "./tax-report";
+import type { YearEndReport, YearEndResult, YearEndRow } from "./year-end";
 
 // Filed tax reports ("Als abgegeben markieren"): the figures frozen per filing and how they are compared. The lock
 // itself (which change is refused) lives in src/server/services/tax-filings.ts.
 //
 // Every kind is flattened to `sections` of entries (key, label, cents). Two sets of figures are compared per entry, and
 // only in sections the FROZEN figures have: a later version may add a section to a kind (e.g. "u1" for the year) without
-// making older filings look changed.
+// making older filings look changed. Kind "year" also has `answers`: what the form says apart from amounts, compared by
+// value under the same rule.
 
 export const TAX_FILING_KINDS = ["uva", "zm", "year"] as const;
 export type TaxFilingKind = (typeof TAX_FILING_KINDS)[number];
@@ -49,11 +55,24 @@ export const YEAR_SECTION_LABELS: Record<string, string> = {
   e1a: "E1a",
   corrections: "E1a, steuerliche Korrekturen",
   categories: "Kategorien",
+  // final values of the page „Jahresabschluss“ (shared/year-end.ts); absent for years nesev has no amounts for
+  yearResult: "Jahresabschluss",
+  yearE1a: "E1a laut Jahresabschluss",
+  yearCorrections: "E1a Korrekturen laut Jahresabschluss",
+  yearAllowances: "Gewinnfreibetrag",
+  yearAssets: "Freibetrag je Anlage",
+  answers: "Angaben",
 };
+
+/** `value` is compared, `text` is what it read like (German) when it was filed. */
+const answerSchema = z.object({ key: z.string(), label: z.string(), value: z.string(), text: z.string() });
+export type FilingAnswer = z.infer<typeof answerSchema>;
 
 export const yearFiguresSchema = z.object({
   version: z.literal(1),
   sections: z.record(z.string(), z.array(entrySchema)),
+  /** the decisive answers of the Jahresabschluss; absent in older filings and for years without amounts */
+  answers: z.array(answerSchema).optional(),
 });
 export type YearFigures = z.infer<typeof yearFiguresSchema>;
 
@@ -81,16 +100,22 @@ export function zmFigures(r: { rows: { uid: string; clientNames: string[]; amoun
 }
 
 /** A new section (U1, E1) is added here: older filings don't have it and are compared without it. */
-export function yearFigures(r: {
-  incomeCents: number;
-  expensesCents: number;
-  profitCents: number;
-  taxProfitCents: number;
-  e1a: KzRow[];
-  corrections: KzRow[];
-  groups: { categories: { key: string; label: string; amountCents: number }[] }[];
-}): YearFigures {
+export function yearFigures(
+  r: {
+    incomeCents: number;
+    expensesCents: number;
+    profitCents: number;
+    taxProfitCents: number;
+    e1a: KzRow[];
+    corrections: KzRow[];
+    groups: { categories: { key: string; label: string; amountCents: number }[] }[];
+  },
+  yearEnd: YearEndResult,
+  answers: TaxYearAnswers,
+): YearFigures {
   const kzEntry = (k: KzRow) => ({ key: k.kz, label: `KZ ${k.kz} ${k.label}`, amountCents: k.amountCents });
+  // the form E 1a-K (kz null) has no Kennzahlen here: its lines are told apart by their label
+  const rowEntry = (k: YearEndRow) => (k.kz ? kzEntry({ ...k, kz: k.kz }) : { key: k.label, label: k.label, amountCents: k.amountCents });
   return {
     version: 1,
     sections: {
@@ -103,16 +128,58 @@ export function yearFigures(r: {
       e1a: r.e1a.map(kzEntry),
       corrections: r.corrections.map(kzEntry),
       categories: r.groups.flatMap((g) => g.categories.map((c) => ({ key: c.key, label: c.label, amountCents: c.amountCents }))),
+      ...(yearEnd.supported ? yearEndSections(yearEnd, rowEntry) : {}),
     },
+    ...(yearEnd.supported ? { answers: yearAnswers(yearEnd, answers) } : {}),
+  };
+}
+
+/**
+ * What the E 1a says apart from amounts. Unanswered questions with a default (method, waiver, Mischbetrieb, whole year)
+ * have the default's value, so confirming it later isn't a change. The others are frozen as „nicht beantwortet“.
+ */
+function yearAnswers(r: YearEndReport, a: TaxYearAnswers): FilingAnswer[] {
+  const open = { value: "", text: "nicht beantwortet" };
+  const yesNo = (v: boolean | undefined) => (v ? { value: "yes", text: "Ja" } : { value: "no", text: "Nein" });
+  // the rate of the Kleinunternehmerpauschalierung follows from the Branchenkennzahl
+  const method = r.method === "basis" ? r.result.key : r.method;
+  return [
+    {
+      key: "incomeType",
+      label: "Art der Tätigkeit",
+      ...(a.incomeType ? { value: a.incomeType, text: a.incomeType === "gewerbe" ? "Gewerblich (§ 23)" : "Freiberuflich (§ 22)" } : open),
+    },
+    { key: "branchCode", label: "Branchenkennzahl", ...(a.branchCode ? { value: a.branchCode, text: [a.branchCode, BRANCHES[a.branchCode]].filter(Boolean).join(" ") } : open) },
+    { key: "mixedBusiness", label: "Mischbetrieb", ...yesNo(a.mixedBusiness) },
+    { key: "period", label: "Wirtschaftsjahr", value: `${r.businessFrom}/${r.businessTo}`, text: `${formatDate(r.businessFrom)} – ${formatDate(r.businessTo)}` },
+    { key: "profitMethod", label: "Gewinnermittlung", value: method, text: r.result.label },
+    { key: "waiveBasicAllowance", label: "Verzicht auf den Grundfreibetrag", ...yesNo(a.waiveBasicAllowance) },
+    { key: "claimsStudy", label: "Arbeitszimmer", ...yesNo(a.claimsStudy && a.worksAtHome !== false) },
+  ];
+}
+
+function yearEndSections({ result: x }: YearEndReport, entry: (r: YearEndRow) => FilingEntry): YearFigures["sections"] {
+  return {
+    yearResult: [
+      { key: "profit", label: "Gewinn / Verlust vor Korrekturen", amountCents: x.profitCents },
+      { key: "corrected", label: "Gewinn / Verlust nach Korrekturen", amountCents: x.correctedProfitCents },
+      { key: "final", label: "Steuerlicher Gewinn / Verlust laut Jahresabschluss", amountCents: x.taxProfitCents },
+    ],
+    yearE1a: [...x.income, ...x.expenses].map(entry),
+    yearCorrections: x.corrections.map(entry),
+    yearAllowances: x.allowances.map(entry),
+    // the evidence for a later disposal (§ 10 Abs 7, § 11 Abs 6 EStG): services/tax-years.ts reads it back
+    yearAssets: x.assetAllowances.map((g) => ({ key: String(g.assetId), label: `${g.number} ${g.name}: ${ALLOWANCE_LABELS[g.allowance]}`, amountCents: g.amountCents })),
   };
 }
 
 /** A ZM without a single row: nothing to report, "filing" it only confirms that. */
 export const isEmptyZm = (kind: TaxFilingKind, figures: FilingFigures) => kind === "zm" && (figures as ZmFigures).rows.length === 0;
 
-/** Same sections, entries and amounts (labels don't matter)? */
+/** Same sections, entries, amounts and answers (labels don't matter)? */
 export function sameFigures(kind: TaxFilingKind, a: FilingFigures, b: FilingFigures): boolean {
-  const names = (f: FilingFigures) => Object.keys(filingSections(kind, f)).sort().join();
+  const names = (f: FilingFigures) =>
+    [...Object.keys(filingSections(kind, f)).sort(), ...((kind === "year" && (f as YearFigures).answers) || []).map((x) => `answer:${x.key}`)].join();
   return names(a) === names(b) && changedRows(compareFigures(kind, a, b)).length === 0;
 }
 
@@ -128,6 +195,12 @@ const FIGURES_SCHEMAS = { uva: uvaFiguresSchema, zm: zmFiguresSchema, year: year
 /** Validates figures read from the DB; throws (ZodError) when the row is damaged. */
 export function parseFigures<K extends TaxFilingKind>(kind: K, value: unknown): FilingFiguresByKind[K] {
   return FIGURES_SCHEMAS[kind].parse(value) as FilingFiguresByKind[K];
+}
+
+/** Frozen allowance of an asset acquired in the filed year (0 = none claimed); null = the filing doesn't say. */
+export function filedAllowance(figures: YearFigures, assetId: number): number | null {
+  const assets = figures.sections.yearAssets;
+  return assets ? (assets.find((e) => e.key === String(assetId))?.amountCents ?? 0) : null;
 }
 
 /** Figures flattened to sections → entries. Keys are unique within a section. */
@@ -160,6 +233,8 @@ export interface FilingComparisonRow {
   reportedCents: number;
   currentCents: number;
   changed: boolean;
+  /** an answer instead of an amount (section "answers"): show these, the cents are 0 */
+  text?: { reported: string; current: string };
 }
 
 /** Entry by entry, a missing entry counting as 0. Sections that `reported` doesn't have are ignored (see top of file). */
@@ -175,6 +250,13 @@ export function compareFigures(kind: TaxFilingKind, reported: FilingFigures, cur
     }
     for (const e of live.values()) {
       rows.push({ section, key: e.key, label: e.label, reportedCents: 0, currentCents: e.amountCents, changed: e.amountCents !== 0 });
+    }
+  }
+  if (kind === "year") {
+    const live = new Map((current as YearFigures).answers?.map((x) => [x.key, x]));
+    for (const x of (reported as YearFigures).answers ?? []) {
+      const c = live.get(x.key);
+      rows.push({ section: "answers", key: x.key, label: x.label, reportedCents: 0, currentCents: 0, changed: c?.value !== x.value, text: { reported: x.text, current: c?.text ?? "–" } });
     }
   }
   return kind === "uva" ? rows.sort((a, b) => kzOrder(a.key) - kzOrder(b.key)) : rows;

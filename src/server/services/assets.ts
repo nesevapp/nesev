@@ -20,13 +20,15 @@ import {
   isFirstHalf,
   monthlyAfaOf,
 } from "../../shared/assets";
+import { ALLOWANCE_LABELS, allowanceProblems } from "../../shared/allowances";
 import { formatDate, todayIso } from "../../shared/dates";
 import { formatCents } from "../../shared/money";
 import { acquisitionCostCents, FULL_BUSINESS_SHARE_BP, type VatTreatment } from "../../shared/expenses";
+import { mergeAnswers, taxYearDataSchema } from "../../shared/schemas/tax-year";
 import type { AssetCreate, AssetDisposal, AssetUpdate } from "../../shared/schemas/asset";
 import { TAX_MODE_LABELS, type TaxMode } from "../../shared/tax";
 import type { DbOrTx } from "../db/client";
-import { documents, expenseLines, expenses, type FixedAsset, fixedAssets } from "../db/schema";
+import { documents, expenseLines, expenses, type FixedAsset, fixedAssets, taxYears } from "../db/schema";
 import { csvAmount, csvRate, toCsv } from "./export";
 import { taxStatusAt } from "./tax-status";
 
@@ -203,12 +205,20 @@ function assertDates(a: { acquisitionDate: string; inServiceDate: string; dispos
     throw new HTTPException(400, { message: "Das Ausscheiden kann nicht vor der Inbetriebnahme liegen" });
 }
 
+/** An allowance the asset can't have is refused (shared/allowances.ts), also when another field changes. */
+function assertAllowance(a: Partial<Pick<FixedAsset, "allowance" | "isUsed" | "businessShareBp">> & Pick<FixedAsset, "acquisitionDate" | "costCents" | "usefulLifeYears">) {
+  const allowance = a.allowance ?? "none";
+  const problems = allowanceProblems({ ...a, isUsed: a.isUsed ?? false, businessShareBp: a.businessShareBp ?? FULL_BUSINESS_SHARE_BP }, allowance);
+  if (problems.length) throw new HTTPException(422, { message: `${ALLOWANCE_LABELS[allowance]} nicht möglich: ${problems.join(" ")}` });
+}
+
 export function createAsset(db: DbOrTx, data: AssetCreate): AssetDetail {
   const id = db.transaction((tx) => {
     const { number, ...rest } = data;
     if (number !== undefined) assertNumberFree(tx, number);
     assertExpense(tx, rest.expenseId);
     assertDates(rest);
+    assertAllowance(rest);
     return tx
       .insert(fixedAssets)
       .values({ ...rest, number: number ?? nextAssetNumber(tx) })
@@ -224,6 +234,7 @@ export function updateAsset(db: DbOrTx, id: number, data: AssetUpdate): AssetDet
     if (data.number !== undefined) assertNumberFree(tx, data.number, id);
     if (data.expenseId !== undefined) assertExpense(tx, data.expenseId);
     assertDates({ ...current, ...data });
+    assertAllowance({ ...current, ...data });
     if (Object.keys(data).length) tx.update(fixedAssets).set({ ...data }).where(eq(fixedAssets.id, id)).run();
   });
   return getAssetDetail(db, id);
@@ -284,12 +295,33 @@ function assertSaleInvoice(db: DbOrTx, assetId: number, documentId: number, proc
     });
 }
 
+/**
+ * Removes the year-end answers about why the asset went (höhere Gewalt or not): a later disposal is asked about again.
+ * Part of the caller's guarded write, so in a filed year it is refused or rolled back together with it.
+ */
+function forgetDisposalCause(db: DbOrTx, id: number): void {
+  for (const row of db.select().from(taxYears).all()) {
+    const data = taxYearDataSchema.parse(row.data);
+    const without = (ids: number[] | undefined) => {
+      if (!ids?.includes(id)) return undefined;
+      const rest = ids.filter((x) => x !== id);
+      return rest.length ? rest : null;
+    };
+    const patch = { forceMajeureAssetIds: without(data.forceMajeureAssetIds), ordinaryDisposalAssetIds: without(data.ordinaryDisposalAssetIds) };
+    if (Object.values(patch).every((v) => v === undefined)) continue;
+    db.update(taxYears).set({ data: mergeAnswers(data, patch), updatedAt: new Date().toISOString() }).where(eq(taxYears.year, row.year)).run();
+  }
+}
+
 export function undoDisposal(db: DbOrTx, id: number): AssetDetail {
   requireAsset(db, id);
-  db.update(fixedAssets)
-    .set({ disposalDate: null, disposalKind: null, disposalProceedsCents: null, disposalDocumentId: null, disposalTaxRateBp: null, disposalPaidAt: null })
-    .where(eq(fixedAssets.id, id))
-    .run();
+  db.transaction((tx) => {
+    tx.update(fixedAssets)
+      .set({ disposalDate: null, disposalKind: null, disposalProceedsCents: null, disposalDocumentId: null, disposalTaxRateBp: null, disposalPaidAt: null })
+      .where(eq(fixedAssets.id, id))
+      .run();
+    forgetDisposalCause(tx, id);
+  });
   return getAssetDetail(db, id);
 }
 
@@ -349,7 +381,11 @@ export function assetRegister(db: DbOrTx, year: number, today = todayIso()): Ass
   };
 }
 
-export function assetsCsv(r: AssetRegister): string {
+/**
+ * `allowanceCents`: allowance claimed per asset id. The register has to show it (§ 11 Abs 6, § 10 Abs 7 EStG); the
+ * amount comes from the year-end calculation (services/tax-years.ts registerAllowances).
+ */
+export function assetsCsv(r: AssetRegister, allowanceCents: ReadonlyMap<number, number> = new Map()): string {
   const rows = r.rows.map((a) => [
     formatAssetNumber(a.number),
     a.name,
@@ -369,6 +405,9 @@ export function assetsCsv(r: AssetRegister): string {
     a.disposalDate && a.disposalKind ? DISPOSAL_KIND_LABELS[a.disposalKind] : "",
     a.disposedThisYear && a.disposalProceedsCents != null ? csvAmount(a.disposalProceedsCents) : "",
     a.expense?.number ?? "",
+    a.isUsed ? "ja" : "",
+    a.allowance === "none" ? "" : ALLOWANCE_LABELS[a.allowance],
+    allowanceCents.has(a.id) ? csvAmount(allowanceCents.get(a.id)!) : "",
   ]);
   const t = r.totals;
   rows.push([
@@ -389,6 +428,9 @@ export function assetsCsv(r: AssetRegister): string {
     "",
     "",
     csvAmount(t.proceedsCents),
+    "",
+    "",
+    "",
     "",
   ]);
   return toCsv(
@@ -411,6 +453,9 @@ export function assetsCsv(r: AssetRegister): string {
       "Art des Ausscheidens",
       "Erlös (netto)",
       "Ausgabe",
+      "Gebraucht",
+      "Freibetrag",
+      "Freibetrag Betrag",
     ],
     rows,
   );

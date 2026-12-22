@@ -101,6 +101,8 @@ const affects = {
   ],
   /** A period marked as filed or reopened: filing status and history (figures don't change). */
   taxFilings: [keys.tax.all],
+  /** Year-end answers: the result of this and later years, the allowance shown on assets. */
+  taxYears: [keys.tax.all, keys.assets.all],
   /** Anlagen: AfA and sales change the EAR/UVA, the dashboard result, the VAT in the forecast, the accountant export
    *  and the expense hints. */
   assets: [keys.assets.all, keys.tax.all, keys.dashboard.all, keys.forecast.all, keys.export.accounting, keys.expenses.lists],
