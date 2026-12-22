@@ -10,6 +10,7 @@ import type { UvaReport, ZmReport } from "./tax";
 //   only 063/067/090 may be negative. FinanzOnline computes the tax columns and the Zahllast (095) itself.
 // - ZM: BMF_XSD_Schema_Zusammenfassende_Meldung.xsd (Stand 14.01.2025, valid from 6.3.2025): one <ZM> line per
 //   UID with SUM_BGL in whole euros (may be negative), flags DREIECK / SOLEI = "J".
+// The annual returns (U1, E1) use their own schema: annual-xml.ts.
 // The files are a helper: the user uploads them and checks the values in FinanzOnline.
 
 // ── Steuernummer ─────────────────────────────────────────────────────────────────
@@ -54,7 +55,7 @@ export function wholeEuros(cents: number): number {
   return cents < 0 ? -r : r;
 }
 
-function esc(s: string): string {
+export function escapeXml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
@@ -82,7 +83,7 @@ export interface XmlMeta {
   now: Date;
 }
 
-function infoDaten(meta: XmlMeta): string {
+export function infoDaten(meta: XmlMeta): string {
   const d = meta.now;
   const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
@@ -106,7 +107,7 @@ function allgemeineDaten(art: "U30" | "U13", p: TaxPeriod, meta: XmlMeta): strin
     `\t\t\t<ZRVON type="jahrmonat">${m.from}</ZRVON>`,
     `\t\t\t<ZRBIS type="jahrmonat">${m.to}</ZRBIS>`,
     `\t\t\t<FASTNR>${meta.fastnr}</FASTNR>`,
-    `\t\t\t<KUNDENINFO>${esc(`nesev ${art === "U30" ? "UVA" : "ZM"} ${p.key}`)}</KUNDENINFO>`,
+    `\t\t\t<KUNDENINFO>${escapeXml(`nesev ${art === "U30" ? "UVA" : "ZM"} ${p.key}`)}</KUNDENINFO>`,
     "\t\t</ALLGEMEINE_DATEN>",
   ].join("\n");
 }
@@ -126,6 +127,10 @@ const U30_LAYOUT = {
 
 /** KZ that may be negative (type "kzvorz"); all others need ≥ 0,01 (KZ 000 also 0). */
 const SIGNED_KZ = new Set(["063", "067", "090"]);
+
+/** KZ 066 > KZ 057 is refused by the BMF rules; how to correct it isn't settled (docs/tax-notes.md 36). */
+export const RC_INPUT_VAT_ADVICE =
+  "Meist hat die Gutschrift eines ausländischen Lieferanten einen anderen betrieblichen oder abziehbaren Anteil als die Rechnung dazu: Vergleiche beide Anteile bei deinen Reverse-Charge-Ausgaben. Stimmen sie, kläre mit dem Finanzamt, wo die Differenz einzutragen ist (z. B. als Berichtigung in KZ 067), und gib die Werte direkt in FinanzOnline ein.";
 
 /** Plausibility checks FinanzOnline runs on upload (BMF "Prüfungen Umsatzsteuervoranmeldung ab 7/2026"). */
 export function uvaXmlErrors(r: UvaReport, fastnr: SteuernummerResult, today: string): string[] {
@@ -148,7 +153,7 @@ export function uvaXmlErrors(r: UvaReport, fastnr: SteuernummerResult, today: st
   if (v("071") > v("070")) errors.push("KZ 071 ist größer als KZ 070.");
   const ige = ["072", "073", "008", "088"].reduce((s, k) => s + v(k), 0);
   if (ige !== v("070") - v("071")) errors.push(`KZ 072 + 073 + 008 + 088 (${xmlAmount(ige)}) ≠ KZ 070 − 071 (${xmlAmount(v("070") - v("071"))}).`);
-  if (v("066") > v("057")) errors.push("KZ 066 (Vorsteuer Reverse Charge) ist größer als die Steuerschuld in KZ 057.");
+  if (v("066") > v("057")) errors.push(`KZ 066 (Vorsteuer Reverse Charge) ist größer als die Steuerschuld in KZ 057. ${RC_INPUT_VAT_ADVICE}`);
   return errors;
 }
 
@@ -224,7 +229,7 @@ export function zmXmlErrors(r: ZmReport, fastnr: SteuernummerResult, uid: string
 export function zmXml(r: ZmReport, meta: XmlMeta): string {
   const lines = r.rows.flatMap((row) => [
     "\t\t<ZM>",
-    `\t\t\t<UID_MS>${esc(row.uid)}</UID_MS>`,
+    `\t\t\t<UID_MS>${escapeXml(row.uid)}</UID_MS>`,
     `\t\t\t<SUM_BGL type="kz">${wholeEuros(row.amountCents)}</SUM_BGL>`,
     ...(row.triangular ? ["\t\t\t<DREIECK>J</DREIECK>"] : []),
     ...(row.services ? ["\t\t\t<SOLEI>J</SOLEI>"] : []),

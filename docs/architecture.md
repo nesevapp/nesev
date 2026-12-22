@@ -466,10 +466,15 @@ start, optional end, active, notes). They only feed the forecast; nothing is boo
 - Rules: unique dates; Soll/Ist may only change on the first day of a UVA period (else 422); Kleinunternehmer may
   change on any day (mid-year loss of the exemption).
 - Reports load the history once (`loadTaxStatus` → `TaxStatusTimeline`) and ask it per date:
-  - Revenue: by the invoice's issue date; a credit note follows its invoice. After Ist → Soll a December Ist invoice
-    paid in January counts in January (at its payment), new invoices at their issue date; after Soll → Ist nothing is
-    counted twice (§ 17 Abs. 4 UStG). The UVA's „Besteuerung“ line = status at the period's first day;
-    `UvaReport.smallBusiness` = Kleinunternehmer on every day of the period (then the „keine UVA nötig“ box).
+  - Revenue: by the invoice's issue date; a credit note follows its invoice, so a change neither drops nor doubles
+    anything. **Known gap, Ist → Soll:** § 17 Abs 4 UStG taxes turnover from before the change that isn't paid yet in the
+    first Voranmeldungszeitraum after it; nesev still counts such an invoice at its payment. `basisChangeWarnings`
+    (`services/tax.ts`) names the invoices in the UVA of that period and the U 1 of that year (what is unpaid at its
+    end), and in a later period that contains their payment. A change that isn't on 1 January is accepted at the start
+    of any UVA period but gets a warning too. Soll → Ist needs nothing more (taxed at issue, not again at payment).
+    The UVA's „Besteuerung“ line = status at the period's first day; `UvaReport.smallBusiness` = Kleinunternehmer on
+    every day of the period; `required` = false only if nothing but exempt turnover is in it (then the „keine UVA
+    nötig“ box).
   - Expenses by their Belegdatum: no Vorsteuer in the UVA while Kleinunternehmer, gross cost in the
     EAR/dashboard/BMD export, gross asset cost in the asset prefill. EAR: `gross` = Kleinunternehmer all year,
     `mixed` = part of the year; income counts gross when the invoice was issued as Kleinunternehmer.
@@ -507,8 +512,8 @@ documentation for software vendors.
 - **Only what was shown is frozen:** the page sends the figures it displays (`expected`, built by `uvaFigures` / `zmFigures` in `shared/tax-filings.ts` from the report; for the year the server sends them as `figures` of `GET /api/tax-years/:year`); if the server computes others, it answers 409 „Werte haben sich geändert, bitte neu prüfen.“ and the page refetches.
 - **ZM next to the UVA:** EU services aren't in the UVA, so a filed UVA alone doesn't stop a backdated EU invoice. `finalizeWarnings` says so when the UVA of its period is filed and no ZM is (`openZmWarning`), and an empty ZM can be confirmed as „Keine ZM nötig“, which locks the period.
 - **„Korrigieren“** needs a reason and sets `reopenedAt`: the period is editable, the page shows reported vs. current per Kennzahl, filing again adds a row. Rows are never deleted. If the figures of a filed period deviate without that (an update changed a calculation), the page shows a notice with the difference.
-- **Figures** are flattened to sections of entries (key, label, cents) and only compared in sections the frozen row has. So a later version can add a section to kind `year` (as the Jahresabschluss did with `yearResult`, `yearE1a`, `yearCorrections`, `yearAllowances`, `yearAssets`; next U1, E1: extend `yearFigures()`) without old filings looking changed; such old filings don't lock the new values either.
-- **Answers** of kind `year` (`figures.answers`: income type, Branchenkennzahl, Mischbetrieb, business dates, method, waiver, Arbeitszimmer) are frozen next to the amounts, with a value to compare and a German text to show; optional like the sections, and compared per key the filing has. Comparison rows for them carry `text` instead of cents. Answers of the E1 belong here too once it exists.
+- **Figures** are flattened to sections of entries (key, label, cents) and only compared in sections the frozen row has. So a later version can add a section to kind `year` (as the Jahresabschluss did with `yearResult`, `yearE1a`, `yearCorrections`, `yearAllowances`, `yearAssets`, and the U 1 with `u1`; next E1: extend `yearFigures()`) without old filings looking changed; such old filings don't lock the new values either.
+- **Answers** of kind `year` (`figures.answers`: income type, Branchenkennzahl, Mischbetrieb, business dates, method, waiver, Arbeitszimmer, § 109a income) are frozen next to the amounts, with a value to compare and a German text to show; optional like the sections, and compared per key the filing has. Comparison rows for them carry `text` instead of cents. Answers of the E1 belong here too once it exists.
 - MCP `get_tax_report` returns the filing state (`filing`); no tool files or reopens.
 
 ## Jahresabschluss (year end)
@@ -522,6 +527,28 @@ documentation for software vendors.
 - **Methods:** actual costs unless the user picks the Basispauschalierung; the Kleinunternehmerpauschalierung is only compared (needs form E1a-K). Eligibility comes with reasons; `null` = depends on something nesev doesn't know. The Vorsteuerpauschale is an information line; the UVA always uses the actual Vorsteuer.
 - **Branchenkennzahl:** `shared/branches.ts` holds the official ÖNACE 2025 list (`BranchPicker`). New codes must be in it; an invalid stored one (ÖNACE 2008) becomes an open question.
 - **Lock:** answers and allowances run through `guardFilings`. The year is marked as filed here, not on the EAR tab.
+
+### Checklist
+Card „Bereit für den Jahresabschluss?“ at the top of the page: `yearChecklist(db, year)` (`services/year-checklist.ts`), `GET /api/tax-years/:year/checklist`. Items are `todo`, `info` or `ok`, each with links to the records; only `todo` counts as open. `info` is for what nesev can't decide (payments around New Year, months without records, possible GWG): nothing is moved or changed. An empty account gets no todos. Drafts dated in the year are an `info`. A new check is one more item there plus a link target in `checklist-card.tsx`. The state of the UVA periods comes from `uvaPeriods()` in `services/u1.ts`, shared with the U 1: a period is not needed when a Kleinunternehmer had only exempt turnover in it, or when it lies outside the business dates and has no records; an unfiled period without figures inside them is an `info` (`uva-empty`).
+
+### Beilage E 1a
+Card „Beilage E 1a“: everything to type into FinanzOnline in form order. Rules and open points: [tax-notes.md](tax-notes.md#beilage-e-1a).
+
+- **Report:** `buildE1a()` (`shared/e1a-report.ts`, pure) turns the year-end result into an `E1aReport`: `header` (address, method, USt system, Branchenkennzahl, business year), `lines` (one per Kennzahl, 9040 and 9050 always) and `totals`, which FinanzOnline computes itself. `services/e1a.ts` loads the data and adds the records behind each Kennzahl, only where they add up to its amount (`computeEar(db, year, {sources: true})` lists the expenses per category).
+- **Signs:** `amountCents` is what goes into the field: income, expenses, 9221, 9227 and 9234 without sign, corrections (section 5) with minus when they reduce the profit. `effect` says how it counts.
+- **Checks:** `checkE1a()` follows the BMF „Prüfungen Jahreserklärung“ (page cited per check). `errors` are open questions or things the form refuses; whoever builds a file from this report must refuse while there are any. `warnings` don't block.
+- **§ 109a:** the answer `noticeIncomeCents` moves revenue from KZ 9040 to 9050; the profit stays the same.
+- **API:** `GET /api/tax-years/:year/e1a`, `/e1a.csv`. There is no XML of its own: the E 1a is only accepted inside an E 1. The E1a-K (Kleinunternehmerpauschalierung) isn't supported (`supported: false`).
+
+### Umsatzsteuererklärung (U 1)
+Card „Umsatzsteuererklärung (U 1)“ on the same page; it also works for years without year-end values. Rules and open points: [tax-notes.md](tax-notes.md#annual-vat-return-u-1).
+
+- **Figures:** `computeU1(db, year)` (`services/u1.ts`) runs `computeUva` over the calendar year with `annual: true`. Different from adding up the UVAs: tax on the annual base (rounding), Kennzahlen may be negative (only KZ 000 and what the BMF rules refuse still go through KZ 090/067), credit notes for an earlier year's turnover count only with their tax in KZ 090, EU services never in 000/021. The file header lists each rule with its source. `required`/`reason`: a Kleinunternehmer needs no U 1 unless tax is owed, a credit results or the turnover is above the limit (§ 21 Abs 6 UStG).
+- **Comparison with the UVAs** (`reconciliation()`, pure part `reconcileU1` in `shared/u1.ts`): the frozen KZ 095 of the filed UVAs against the annual one, difference = Restschuld/Gutschrift. It is what was **reported, not paid**. Periods without filing are listed as gaps with their live value next to it, and the balance is then „vorläufig“. A filing in correction still counts (the tax office has those figures) but also makes it preliminary. Differences per Kennzahl are split exactly into reasons (not filed, changed since, EU option, offset credit notes, earlier year, rounding); one whose reasons cancel out isn't listed.
+- **API:** `GET /api/tax-years/:year/u1`, `/u1.csv`, `/u1.xml`, pre-check `/u1/finanzonline` (`routes/u1.ts`).
+- **XML:** `services/annual-xml.ts` builds the envelope of the BMF schema for annual returns (`JAHRESERKLAERUNG art="JAHR_ERKL"`, one `ERKLAERUNG` per form, 2025 and 2026) and its common checks; the E 1 can reuse it. `u1XmlErrors` turns the BMF rules („Prüfungen Jahreserklärung“) into blocking German errors; an asset sale without a VAT rate blocks too, because its turnover is missing. The Kammerumlage is left out; the page says so for income from a trade.
+- **Schema tests:** `services/test-annual-xsd.ts` works like the one for the UVA (download into `node_modules/.cache/nesev/finanzonline/`, skipped with a warning offline).
+- **Filing:** the U 1 has no filing of its own; its Kennzahlen are section `u1` of kind `year` (empty when no U 1 is needed).
 
 ## Fixed assets / AfA
 `/assets` – a helper, not tax advice.

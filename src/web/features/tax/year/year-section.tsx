@@ -2,22 +2,19 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { formatCents } from "@shared/money";
-import type { YearEndQuestion } from "@shared/year-end";
 import { apiErrorMessage, type TaxYearPatch, taxYearQuery, useUpdateTaxYear } from "@/sdk";
 import { cn } from "@/lib/utils";
 import { Warnings, YearNav } from "../components";
 import { FilingPanel } from "../filing-panel";
 import { AllowancesCard } from "./allowances-card";
 import { AnswersCard } from "./answers-card";
+import { cardOf } from "./cards";
+import { ChecklistCard } from "./checklist-card";
 import { ComparisonCard } from "./comparison-card";
+import { E1aCard } from "./e1a-card";
 import { SavingContext } from "./fields";
 import { ResultCard } from "./result-card";
-
-type Field = YearEndQuestion["field"];
-const ALLOWANCE_FIELDS: Field[] = ["forceMajeureAssetIds", "recaptureIfbCents", "recaptureGfbCents"];
-const COMPARISON_FIELDS: Field[] = ["basisRate", "directSubcontractorCents", "previousTurnoverCents", "taxAdviceCents"];
-/** id of the card that asks for an answer */
-const cardOf = (field: Field) => (ALLOWANCE_FIELDS.includes(field) ? "allowances" : COMPARISON_FIELDS.includes(field) ? "comparison" : "answers");
+import { U1Card } from "./u1-card";
 
 /**
  * Jahresabschluss: questions, allowances, comparison, result. Each part is its own component and gets the same
@@ -48,6 +45,7 @@ export function YearSection({ year, setYear }: { year: number; setYear: (y: numb
       {/* the year switch above stays usable while the next year loads; this still shows the previous one: not editable */}
       <div inert={isPlaceholderData} className={cn("space-y-10 transition-opacity", isPlaceholderData && "opacity-70")}>
         <div className="space-y-4">
+          <ChecklistCard year={data.year} />
           {report.supported ? (
             <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-3 rounded-lg border p-4">
               <div>
@@ -95,9 +93,10 @@ export function YearSection({ year, setYear }: { year: number; setYear: (y: numb
             <AnswersCard answers={answers} report={report} save={save} />
             <AllowancesCard answers={answers} report={report} save={save} />
             <ComparisonCard answers={answers} report={report} save={save} inputVat={data.inputVat} />
-            <ResultCard report={report} />
+            {report.result.form === "E1a" ? <E1aCard year={data.year} answers={answers} save={save} /> : <ResultCard report={report} />}
           </SavingContext>
         )}
+        <U1Card key={`u1-${data.year}`} year={data.year} trade={answers.incomeType === "gewerbe"} />
       </div>
     </div>
   );

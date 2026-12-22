@@ -8,8 +8,9 @@
 //   follows its invoice). For expenses (Vorsteuer, EAR cost basis, asset cost): the expense's Belegdatum.
 // - Soll/Ist for revenue: the status at the invoice's issue date decides whether it is taxed at issue date or at
 //   its payments (credit notes follow their invoice). A change of basis therefore neither drops nor doubles a
-//   document (§ 17 Abs. 4 UStG). Expenses: by their Belegdatum. Basis changes are only allowed at the start of a
-//   UVA period, so the basis shown on a UVA = the status at the period's first day.
+//   document. For Ist → Soll that is later than § 17 Abs 4 UStG wants (services/tax.ts basisChangeWarnings). Expenses:
+//   by their Belegdatum. Basis changes are only accepted at the start of a UVA period (by law only on 1 January, which
+//   is a warning), so the basis shown on a UVA = the status at the period's first day.
 // - New documents, today's views (settings GET, client form hints): the document date or today.
 
 import { formatDate } from "./dates";
@@ -65,6 +66,11 @@ export class TaxStatusTimeline {
     const out = [this.at(from)];
     for (const p of this.periods) if (p.validFrom > from && p.validFrom <= to) out.push({ smallBusiness: p.smallBusiness, vatBasis: p.vatBasis });
     return out;
+  }
+
+  /** Changes between Soll and Ist, oldest first: `to` applies from `date` on. */
+  basisChanges(): { date: string; to: VatBasis }[] {
+    return this.periods.flatMap((p, i) => (i > 0 && p.vatBasis !== this.periods[i - 1]!.vatBasis ? [{ date: p.validFrom, to: p.vatBasis }] : []));
   }
 
   /** Kleinunternehmer on every day of [from, to]. */

@@ -21,6 +21,7 @@ import { BP_SCALE, formatBp, formatCents, roundHalfAwayFromZero } from "../../sh
 import type { TaxMode } from "../../shared/tax";
 import {
   ACQUISITION_RATE_KZ,
+  type KzMeta,
   REVENUE_RATE_KZ,
   type TaxPeriod,
   UVA_KZ,
@@ -69,8 +70,11 @@ import { loadTaxStatus } from "./tax-status";
 // report, never from the current settings:
 // - Soll/Ist per document: an invoice uses the basis valid at its issue date (credit notes follow their invoice),
 //   an expense the one at its Belegdatum. After a change, older items keep their basis, so nothing is dropped or
-//   counted twice (§ 17 Abs. 4 UStG); e.g. a December invoice under Ist paid in January (now Soll) is in January.
-//   UvaReport.basis = the basis at the period's first day (changes are only allowed at period starts).
+//   counted twice (§ 17 Abs 4 UStG, first sentence). Soll → Ist needs no more than that. Ist → Soll does: by the second
+//   sentence, turnover supplied before the change and not paid yet is taxed in the first Voranmeldungszeitraum after it.
+//   nesev doesn't do that: such an invoice still counts at its payment, i.e. too late unless it is paid in that first
+//   period. basisChangeWarnings names the invoices (docs/tax-notes.md 7).
+//   UvaReport.basis = the basis at the period's first day (changes are only accepted at period starts).
 // - Kleinunternehmer: expenses of a Kleinunternehmer (by Belegdatum) have no Vorsteuer (UVA) and count gross in
 //   the EAR; revenue counts gross in the EAR when the invoice was issued as Kleinunternehmer (its tax mode already
 //   carries no VAT). UvaReport.smallBusiness / EarReport.gross = Kleinunternehmer on every day of the period.
@@ -406,6 +410,89 @@ export function uvaRevenueEvents(db: DbOrTx, status: TaxStatusTimeline, docs = l
   return out;
 }
 
+/**
+ * Invoice id → gross amount still open at the end of `to`, like invoicePaymentState (services/bank.ts): gross − credit
+ * notes − payments + refunds on its credit notes, each counted only up to that date. `cashEvents`: the invoices' payment
+ * events, which include a hand-marked paidAt.
+ */
+function openInvoicesAt(docs: LoadedDoc[], cashEvents: readonly RevenueEvent[], to: string): Map<number, number> {
+  const open = new Map(docs.filter((d) => d.ref.type === "invoice" && d.ref.issueDate <= to).map((d) => [d.ref.id, d.totals.grossCents]));
+  const add = (id: number, cents: number) => {
+    if (open.has(id)) open.set(id, open.get(id)! + cents);
+  };
+  for (const c of docs) {
+    if (c.ref.type !== "credit_note" || c.parentId == null) continue;
+    if (c.ref.issueDate <= to) add(c.parentId, -c.totals.grossCents);
+    add(c.parentId, c.payments.filter((p) => p.date <= to).reduce((t, p) => t + p.amountCents, 0));
+  }
+  for (const e of cashEvents) if (e.doc.type === "invoice" && e.date <= to) add(e.doc.id, -e.amountCents);
+  return open;
+}
+
+const MAX_LISTED = 5;
+const amountList = (items: readonly { name: string; cents: number }[]) =>
+  items
+    .slice(0, MAX_LISTED)
+    .map((i) => `${i.name} (${formatCents(i.cents)})`)
+    .join(", ") + (items.length > MAX_LISTED ? ` und ${items.length - MAX_LISTED} weitere` : "");
+
+/**
+ * § 17 Abs 4 UStG: Soll/Ist may only change at the start of a year, and after Ist → Soll everything supplied before and
+ * not paid yet is taxed in the first Voranmeldungszeitraum after the change. nesev counts it at its payment (see header),
+ * so say what is missing in the period of the change, and what comes too late in a later one. Only where the figures of
+ * `period` differ from the law: an invoice paid within the period of the change is right either way.
+ */
+function basisChangeWarnings(status: TaxStatusTimeline, docs: LoadedDoc[], events: readonly RevenueEvent[], sales: readonly AssetSale[], period: TaxPeriod): string[] {
+  const changes = status.basisChanges();
+  const out: string[] = [];
+  for (const c of changes) {
+    if (!inRange(c.date, period) || c.date.endsWith("-01-01")) continue;
+    out.push(
+      `Wechsel zur ${c.to === "accrual" ? "Soll" : "Ist"}besteuerung am ${formatDate(c.date)}: Die Besteuerungsart darf nur zum Beginn eines Jahres wechseln (§ 17 Abs. 4 UStG). Bitte den Steuerstatus prüfen. nesev rechnet jeden Beleg nach der Besteuerung, die an seinem Datum galt.`,
+    );
+  }
+
+  /** the Ist → Soll change that ended the cash basis of something dated `date` */
+  const changeAfter = (date: string) => (status.vatBasisAt(date) === "cash" ? changes.find((c) => c.to === "accrual" && c.date > date) : undefined);
+  const untaxed = new Map<string, { name: string; cents: number }[]>();
+  const late = new Map<string, { name: string; cents: number }>();
+  const addUntaxed = (date: string, name: string, cents: number) => untaxed.set(date, [...(untaxed.get(date) ?? []), { name, cents }]);
+  const addLate = (key: string, name: string, cents: number) => late.set(key, { name, cents: (late.get(key)?.cents ?? 0) + cents });
+
+  // only domestic turnover with VAT: the rest is exempt or not taxable here at any time
+  const cashInvoices = new Map(docs.filter((d) => d.ref.type === "invoice" && d.ref.taxMode === "AT_DOMESTIC").flatMap((d) => (changeAfter(d.ref.issueDate) ? [[d.ref.id, changeAfter(d.ref.issueDate)!.date] as const] : [])));
+  if (cashInvoices.size) {
+    const open = openInvoicesAt(docs, events, period.to);
+    for (const d of [...docs].sort((a, b) => a.ref.issueDate.localeCompare(b.ref.issueDate) || a.ref.id - b.ref.id)) {
+      const change = cashInvoices.get(d.ref.id);
+      if (change && inRange(change, period) && (open.get(d.ref.id) ?? 0) > 0) addUntaxed(change, d.ref.number, open.get(d.ref.id)!);
+    }
+    for (const e of events) {
+      const change = cashInvoices.get(e.doc.id);
+      if (change && change < period.from && inRange(e.date, period)) addLate(`d${e.doc.id}`, e.doc.number, e.amountCents);
+    }
+  }
+  for (const s of manualSales(sales)) {
+    const change = changeAfter(s.disposalDate)?.date;
+    if (!change || !s.taxCents || status.smallBusinessAt(s.disposalDate)) continue;
+    const [name, cents] = [`Anlagenverkauf ${s.number}`, s.proceedsCents + s.taxCents];
+    if (inRange(change, period) && (!s.paidAt || s.paidAt > period.to)) addUntaxed(change, name, cents);
+    if (change < period.from && s.paidAt && inRange(s.paidAt, period)) addLate(`a${s.id}`, name, cents);
+  }
+
+  for (const [date, items] of untaxed) {
+    out.push(
+      `Wechsel von Ist- auf Sollbesteuerung am ${formatDate(date)}: Leistungen von davor, die noch nicht bezahlt waren, gehören in die erste UVA nach dem Wechsel (§ 17 Abs. 4 UStG). nesev rechnet sie erst bei der Zahlung, sie fehlen hier also: ${amountList(items)}, offen inkl. USt. Bitte selbst ergänzen und im Zweifel mit dem Finanzamt oder einer Steuerberatung klären.`,
+    );
+  }
+  if (late.size) {
+    out.push(
+      `Rechnungen aus der Zeit der Istbesteuerung, hier erst mit der Zahlung enthalten: ${amountList([...late.values()])} inkl. USt. Nach dem Wechsel zur Sollbesteuerung gehören sie schon in die erste UVA danach (§ 17 Abs. 4 UStG). Hast du sie dort ergänzt, sind sie hier doppelt.`,
+    );
+  }
+  return out;
+}
+
 // ── Expense events ──────────────────────────────────────────────────────────────
 
 export interface ExpenseRef {
@@ -591,8 +678,13 @@ export interface UvaReport {
   /** Soll/Ist valid at the period's first day */
   basis: VatBasis;
   vatPeriod: VatPeriod;
-  /** Kleinunternehmer on every day of the period (no UVA needed) */
+  /** Kleinunternehmer on every day of the period */
   smallBusiness: boolean;
+  /**
+   * false: such a Kleinunternehmer with nothing but exempt turnover. With any other Kennzahl a UVA is needed, also if they
+   * add up to 0 (e.g. reverse charge owed next to the Vorsteuer of an older invoice paid now).
+   */
+  required: boolean;
   euServicesIn021: boolean;
   dueDate: string;
   lines: UvaLine[];
@@ -607,11 +699,22 @@ export interface UvaReport {
   /** asset sales of the period without VAT rate / payment date (each also a warning) */
   incompleteSales: IncompleteSale[];
   empty: boolean;
+  /** what was moved between Kennzahlen, compared with the plain sum of the documents */
+  adjustments: UvaAdjustment[];
+}
+
+export interface UvaAdjustment {
+  kz: string;
+  amountCents: number;
+  /** negative: a KZ that would be negative went to 090/067 · prior_year (U1): credit note for turnover of an earlier year */
+  reason: "negative" | "prior_year";
 }
 
 export interface UvaOptions {
   /** list EU B2B services (place of supply abroad) in KZ 000 and 021 instead of ZM-only */
   euServicesIn021?: boolean;
+  /** the annual return U1: signed Kennzahlen, prior-year credit notes in KZ 090 (rules and sources: services/u1.ts) */
+  annual?: boolean;
 }
 
 const KZ_TAX_COLUMN = new Set(["022", "029", "006", "037", "056", "057", "072", "073", "008", "088"]);
@@ -653,6 +756,18 @@ const toIncomplete = (s: AssetSale): IncompleteSale => ({ id: s.id, number: s.nu
 
 const inRange = (date: string, p: TaxPeriod) => date >= p.from && date <= p.to;
 
+/**
+ * Credit notes whose invoice was taxed before the period only (Soll: its issue date, Ist: every payment). Payments after
+ * the period don't count: they must never change the figures of a year that is over.
+ */
+function priorYearCredits(docs: LoadedDoc[], events: RevenueEvent[], { from, to }: TaxPeriod): Set<number> {
+  const lastTaxed = new Map<number, string>();
+  for (const e of events) if (e.date <= to && e.date > (lastTaxed.get(e.doc.id) ?? "")) lastTaxed.set(e.doc.id, e.date);
+  return new Set(
+    docs.filter((d) => d.ref.type === "credit_note" && d.parentId != null && (lastTaxed.get(d.parentId) ?? from) < from).map((d) => d.ref.id),
+  );
+}
+
 export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = {}): UvaReport {
   const s = getSettings(db);
   const status = loadTaxStatus(db);
@@ -662,14 +777,29 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
   const kz = (k: string) => acc.get(k)!;
   const info = { eu_services: new Acc(), third_country: new Acc(), unassigned: new Acc() };
   const warnings: string[] = [];
+  const adjustments: UvaAdjustment[] = [];
+  const moved = (kz: string, amountCents: number, reason: UvaAdjustment["reason"]) => {
+    if (amountCents) adjustments.push({ kz, amountCents, reason });
+  };
 
-  const revenue = uvaRevenueEvents(db, status).filter((e) => inRange(e.date, period));
+  const docs = loadDocs(db);
+  const allRevenue = uvaRevenueEvents(db, status, docs);
+  const revenue = allRevenue.filter((e) => inRange(e.date, period));
+  const priorCredits = options.annual ? priorYearCredits(docs, allRevenue, period) : new Set<number>();
   for (const e of revenue) {
     const src = docSource(e);
+    const prior = priorCredits.has(e.doc.id);
     switch (e.doc.taxMode) {
       case "AT_DOMESTIC":
         for (const g of e.groups) {
           const rateKz = REVENUE_RATE_KZ[g.rateBp];
+          if (rateKz && prior) {
+            kz("090").add(g.taxCents, 0, src, g.netCents, g.taxCents);
+            moved("000", -g.netCents, "prior_year");
+            moved(rateKz, -g.netCents, "prior_year");
+            moved("090", g.taxCents, "prior_year");
+            continue;
+          }
           if (!rateKz) {
             info.unassigned.add(g.netCents, g.taxCents, src);
             continue;
@@ -690,6 +820,11 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
         info.third_country.add(e.netCents, 0, src);
         break;
       case "SMALL_BUSINESS":
+        if (prior) {
+          moved("000", -e.netCents, "prior_year");
+          moved("016", -e.netCents, "prior_year");
+          break;
+        }
         kz("000").add(e.netCents, 0, src);
         kz("016").add(e.netCents, 0, src);
         break;
@@ -712,8 +847,10 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
       kz(rateKz).add(s.proceedsCents, s.taxCents, src);
     } else info.unassigned.add(s.proceedsCents, 0, src);
   }
-  const incomplete = sales.filter((s) => s.incomplete && inRange(s.disposalDate, period));
+  // the day it will count on; without a payment date the disposal is the best guess
+  const incomplete = sales.filter((s) => s.incomplete && inRange(manualSaleVatDate(s, status.vatBasisAt(s.disposalDate)) ?? s.disposalDate, period));
   warnings.push(...incomplete.map(incompleteSaleWarning));
+  warnings.push(...basisChangeWarnings(status, docs, allRevenue, sales, period));
 
   for (const e of uvaExpenseEvents(db, status).filter((x) => inRange(x.date, period))) {
     const src = expenseSource(e);
@@ -751,7 +888,8 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
     const computed = roundHalfAwayFromZero((a.amount * meta.rateBp) / BP_SCALE);
     const diff = a.tax - computed;
     a.tax = computed;
-    if (Math.abs(diff) > 2) {
+    // a year has more documents: up to half a cent of rounding each
+    if (Math.abs(diff) > (options.annual ? Math.max(2, a.sources.size / 2) : 2)) {
       warnings.push(`KZ ${meta.kz}: Belege weisen ${(diff / 100).toFixed(2).replace(".", ",")} € ${diff > 0 ? "mehr" : "weniger"} USt aus als Bemessungsgrundlage × Satz — prüfen (zu viel ausgewiesene USt wird nach § 11 Abs. 12 geschuldet, KZ 056).`);
     }
   }
@@ -768,21 +906,30 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
   const PARENT_KZ: Record<string, string> = { "021": "000", "011": "000", "017": "000", "016": "000", "071": "070" };
   for (const k of Object.values(REVENUE_RATE_KZ)) PARENT_KZ[k] = "000";
   for (const k of Object.values(ACQUISITION_RATE_KZ)) PARENT_KZ[k] = "070";
-  const zeroNegative = (meta: (typeof UVA_KZ)[number]) => {
+  const zeroNegative = (meta: KzMeta) => {
     const a = kz(meta.kz);
     if (meta.section === "berichtigung" || meta.section === "ergebnis") return; // signed by nature
     if (meta.section === "vorsteuer") {
       if (a.amount < 0) {
         kz("067").amount += a.amount;
+        moved("067", a.amount, "negative");
+        moved(meta.kz, -a.amount, "negative");
         warnings.push(`KZ ${meta.kz} wäre negativ — als Berichtigung in KZ 067 erfasst.`);
         a.amount = 0;
       }
       return;
     }
     if (KZ_TAX_ONLY.has(meta.kz) ? a.tax < 0 : a.amount < 0) {
-      if (KZ_TAX_COLUMN.has(meta.kz) && a.tax < 0) kz("090").amount += a.tax;
+      if (KZ_TAX_COLUMN.has(meta.kz) && a.tax < 0) {
+        kz("090").amount += a.tax;
+        moved("090", a.tax, "negative");
+      }
+      moved(meta.kz, -(KZ_TAX_ONLY.has(meta.kz) ? a.tax : a.amount), "negative");
       const parent = PARENT_KZ[meta.kz];
-      if (parent) kz(parent).amount -= a.amount;
+      if (parent) {
+        kz(parent).amount -= a.amount;
+        moved(parent, -a.amount, "negative");
+      }
       const parts = [KZ_TAX_COLUMN.has(meta.kz) ? "Steuer in KZ 090 berichtigt" : "", parent ? `KZ ${parent} entsprechend angepasst` : ""].filter(Boolean);
       warnings.push(`KZ ${meta.kz} wäre negativ (Gutschriften > Umsätze) — 0 eingetragen${parts.length ? `, ${parts.join(", ")}` : ""}.`);
       a.amount = 0;
@@ -790,8 +937,21 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
     }
   };
   // parts first, then the totals they belong to (000 / 070 can only stay negative through unassigned parts)
-  for (const meta of UVA_KZ) if (PARENT_KZ[meta.kz]) zeroNegative(meta);
-  for (const meta of UVA_KZ) if (!PARENT_KZ[meta.kz]) zeroNegative(meta);
+  if (options.annual) {
+    // U1: a negative Kennzahl stays as it is, unless the BMF rules for the form refuse it; then that group is treated as
+    // in the UVA. Turnover: 000 ≥ 0 and exempt turnover ≤ 000 − 021. Acquisitions: 071 ≤ 070, no 065 without 070.
+    // Reverse charge: 066 ≤ 057.
+    const zeroGroup = (total: string, ...more: string[]) => {
+      for (const meta of UVA_KZ) if (PARENT_KZ[meta.kz] === total || more.includes(meta.kz)) zeroNegative(meta);
+    };
+    const taxable = Object.values(REVENUE_RATE_KZ).reduce((t, k) => t + kz(k).amount, 0);
+    if (taxable < 0 || kz("000").amount < 0) zeroGroup("000");
+    if (kz("070").amount < Math.max(0, kz("071").amount)) zeroGroup("070", "065");
+    if (kz("057").tax < 0) zeroGroup("", "057", "066");
+  } else {
+    for (const meta of UVA_KZ) if (PARENT_KZ[meta.kz]) zeroNegative(meta);
+    for (const meta of UVA_KZ) if (!PARENT_KZ[meta.kz]) zeroNegative(meta);
+  }
 
   const sumTax = (ks: string[]) => ks.reduce((t, k) => t + kz(k).tax, 0);
   const vatCents = sumTax(["022", "029", "006", "037", "056", "057", "072", "073", "008", "088"]) + kz("090").amount;
@@ -839,11 +999,13 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
     },
   ];
 
+  const smallBusiness = status.smallBusinessThroughout(period.from, period.to);
   return {
     period,
     basis,
     vatPeriod: s.vatPeriod,
-    smallBusiness: status.smallBusinessThroughout(period.from, period.to),
+    smallBusiness,
+    required: !smallBusiness || lines.some((l) => l.amountCents !== 0 && !["000", "021", "016"].includes(l.kz)),
     euServicesIn021: euIn021,
     dueDate: uvaDueDate(period),
     lines,
@@ -853,6 +1015,7 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
     resultCents,
     warnings: [...new Set([...warnings, ...incompleteExpenseWarning(db, period.from, period.to)])],
     incompleteSales: incomplete.map(toIncomplete),
+    adjustments,
     empty: lines.every((l) => l.sources.length === 0 && l.amountCents === 0) && infoLines.every((i) => i.sources.length === 0),
   };
 }
@@ -934,6 +1097,13 @@ export interface EarCategoryRow {
   amountCents: number;
   /** AfA rows: the assets behind the amount */
   assets?: EarAssetSource[];
+  /** the payments behind an expense category; only with EarOptions.sources */
+  expenses?: EarPrivateSource[];
+}
+
+export interface EarOptions {
+  /** list the expenses behind each category (the forms' drill-down); off by default to keep the EAR response small */
+  sources?: boolean;
 }
 
 export interface EarGroup {
@@ -942,6 +1112,7 @@ export interface EarGroup {
   categories: EarCategoryRow[];
 }
 
+/** An expense payment behind a Privatanteil or (EarCategoryRow.expenses) a category. */
 export interface EarPrivateSource {
   /** expense id */
   id: number;
@@ -1005,11 +1176,13 @@ export interface EarReport {
   warnings: string[];
   /** asset sales of the year without VAT rate / payment date (each also a warning) */
   incompleteSales: IncompleteSale[];
+  /** expenses of the year booked as GWG above the limit (each line also a warning) */
+  gwgOverLimit: { id: number; number: string }[];
 }
 
 export { E1A_LABELS };
 
-export function computeEar(db: DbOrTx, year: number): EarReport {
+export function computeEar(db: DbOrTx, year: number, options: EarOptions = {}): EarReport {
   const status = loadTaxStatus(db);
   const from = `${year}-01-01`;
   const to = `${year}-12-31`;
@@ -1039,7 +1212,6 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
     checkShare(s);
     return isBusinessProperty(s.businessShareBp) ? note : `${note} · Privatvermögen, ${formatCents(full)} zählen nicht`;
   };
-  const received = new Map<number, number>();
   const docById = new Map(docs.map((d) => [d.ref.id, d]));
   const events = revenueEvents(db, "cash", docs).map((e) => {
     // issued as Kleinunternehmer (credit notes: their invoice): gross; otherwise the VAT is owed → net
@@ -1057,7 +1229,6 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
     (id) => docById.get(id)?.totals.groups.reduce((t, g) => t + g.netCents, 0) ?? 0,
   );
   for (const [i, e] of events.entries()) {
-    if (e.doc.type === "invoice" && e.date <= to) received.set(e.doc.id, (received.get(e.doc.id) ?? 0) + e.amountCents);
     if (e.date < from || e.date > to) continue;
     const parts = assetParts[i]!;
     const month = monthly[monthOf(e.date)]!;
@@ -1083,6 +1254,13 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
   warnings.push(...incomplete.map(incompleteSaleWarning));
 
   const catAmounts = new Map<string, number>();
+  const catSources = new Map<string, EarPrivateSource[]>();
+  /** adds to the expense's payment of that day, or lists it */
+  const addSource = (list: EarPrivateSource[], e: ExpenseEvent, amountCents: number) => {
+    const prev = list.find((x) => x.id === e.expense.id && x.date === e.date);
+    if (prev) prev.amountCents += amountCents;
+    else list.push({ id: e.expense.id, number: e.expense.number, date: e.date, party: e.expense.supplierName, amountCents });
+  };
   const privateBy = new Map<string, EarPrivateRow>();
   const expenseList = loadExpenses(db);
   const gwgInYear = new Set<number>();
@@ -1095,13 +1273,15 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
     const amount = expenseCostCents(e, e.expense.vatTreatment, status.smallBusinessAt(e.expense.issueDate));
     catAmounts.set(e.category, (catAmounts.get(e.category) ?? 0) + amount);
     monthly[monthOf(e.date)]!.expensesCents += amount;
+    if (options.sources) {
+      if (!catSources.has(e.category)) catSources.set(e.category, []);
+      addSource(catSources.get(e.category)!, e, amount);
+    }
     if (e.privateCents) {
       let row = privateBy.get(e.category);
       if (!row) privateBy.set(e.category, (row = { key: e.category, label: categoryLabel(e.category), amountCents: 0, sources: [] }));
       row.amountCents += e.privateCents;
-      const prev = row.sources.find((x) => x.id === e.expense.id && x.date === e.date);
-      if (prev) prev.amountCents += e.privateCents;
-      else row.sources.push({ id: e.expense.id, number: e.expense.number, date: e.date, party: e.expense.supplierName, amountCents: e.privateCents });
+      addSource(row.sources, e, e.privateCents);
     }
   }
   const privateRows = [...privateBy.values()].filter((r) => r.amountCents !== 0);
@@ -1132,7 +1312,7 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
     let g = groups.find((x) => x.group === groupName);
     if (!g) groups.push((g = { group: groupName, amountCents: 0, categories: [] }));
     g.amountCents += amount;
-    g.categories.push({ key, label: categoryLabel(key), e1aKz: cat?.e1aKz ?? "9230", hint: cat?.hint ?? "", amountCents: amount });
+    g.categories.push({ key, label: categoryLabel(key), e1aKz: cat?.e1aKz ?? "9230", hint: cat?.hint ?? "", amountCents: amount, ...(options.sources ? { expenses: catSources.get(key)!.sort((a, b) => a.date.localeCompare(b.date) || a.number.localeCompare(b.number)) } : {}) });
   }
   // Betriebsausgabe = business share of the AfA, write-off by predominant use (businessDisposalOf); the private part is listed under privateShares
   const shareNote = (a: (typeof afa)[number], full: number, business: number) =>
@@ -1192,6 +1372,7 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
   }
   // GWG lines above the limit are expensed in full like the user booked them, but they should be capitalized
   // (§ 13 EStG: Anschaffungskosten = net + non-deductible VAT; Kleinunternehmer: gross).
+  const gwgOverLimit = new Map<number, string>();
   for (const e of expenseList) {
     if (!gwgInYear.has(e.ref.id)) continue;
     for (const l of e.lines) {
@@ -1200,6 +1381,7 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
       // Anschaffungskosten of the whole item (a Privatanteil doesn't lower them); Kleinunternehmer: gross
       const cost = ku ? expenseFullCents(l, e.ref.vatTreatment) : l.acquisitionCents;
       if (cost <= GWG_LIMIT_CENTS) continue;
+      gwgOverLimit.set(e.ref.id, e.ref.number || e.ref.supplierName);
       warnings.push(
         `${e.ref.number || e.ref.supplierName}: Geringwertiges Wirtschaftsgut mit ${formatCents(cost)} ${ku ? "brutto" : "netto"} über der GWG-Grenze von ${formatCents(GWG_LIMIT_CENTS)} — voll als Ausgabe enthalten; als Anlagegut (Kategorie „Anlagegüter“) erfassen und abschreiben, sofern es kein Sammelposten mehrerer Geräte ist.`,
       );
@@ -1237,21 +1419,12 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([kz, amountCents]) => ({ kz, label: E1A_LABELS[kz] ?? kz, amountCents }));
 
-  // Items of the year still open at year end (not part of this year's EAR). Open as of 31.12. like
-  // invoicePaymentState (services/bank.ts): gross − credit notes − payments + refunds on its credit notes, each
-  // counted only up to that date; payments include a hand-marked paidAt (the cash events above).
+  // Items of the year still open at year end (not part of this year's EAR)
   const unpaid: EarOpenItem[] = [];
-  /** invoice id → credit notes issued by year end − refunds on them booked by year end */
-  const creditedNet = new Map<number, number>();
-  for (const c of docs) {
-    if (c.ref.type !== "credit_note" || c.parentId == null) continue;
-    const credited = c.ref.issueDate <= to ? c.totals.grossCents : 0;
-    const refunded = c.payments.filter((p) => p.date <= to).reduce((t, p) => t + p.amountCents, 0);
-    creditedNet.set(c.parentId, (creditedNet.get(c.parentId) ?? 0) + credited - refunded);
-  }
+  const openInvoices = openInvoicesAt(docs, events, to);
   for (const d of docs) {
     if (d.ref.type !== "invoice" || d.ref.issueDate < from || d.ref.issueDate > to) continue;
-    const open = d.totals.grossCents - (creditedNet.get(d.ref.id) ?? 0) - (received.get(d.ref.id) ?? 0);
+    const open = openInvoices.get(d.ref.id)!;
     if (open > 0) unpaid.push({ kind: "document", id: d.ref.id, docType: "invoice", number: d.ref.number, date: d.ref.issueDate, party: d.ref.clientName, openCents: open });
   }
   for (const e of expenseList) {
@@ -1287,6 +1460,7 @@ export function computeEar(db: DbOrTx, year: number): EarReport {
     unpaid,
     warnings: [...warnings, ...incompleteExpenseWarning(db, from, to)],
     incompleteSales: incomplete.map(toIncomplete),
+    gwgOverLimit: [...gwgOverLimit].map(([id, number]) => ({ id, number })),
   };
 }
 
@@ -1329,7 +1503,7 @@ export function inputVatOfYear(db: DbOrTx, year: number, directShare: number): {
 
 const BASIS_LABEL: Record<VatBasis, string> = { accrual: "Sollbesteuerung", cash: "Istbesteuerung" };
 
-function sourceRow(prefix: string[], s: UvaSource): string[] {
+export function uvaSourceRow(prefix: string[], s: UvaSource): string[] {
   const type = s.kind === "asset" ? "Anlagenverkauf" : s.kind === "expense" ? "Ausgabe" : s.docType ? DOCUMENT_TYPE_LABELS[s.docType] : "";
   return [...prefix, type, s.number, formatDate(s.date), s.party, csvAmount(s.netCents), csvAmount(s.taxCents), s.note];
 }
@@ -1343,8 +1517,8 @@ export function uvaCsv(r: UvaReport): string {
   rows.push([], ["Zeitraum", r.period.label, "", ""], ["Besteuerung", BASIS_LABEL[r.basis], "", ""], ["Fällig", formatDate(r.dueDate), "", ""]);
   for (const i of r.info) if (i.sources.length) rows.push([i.label, i.hint, csvAmount(i.netCents), ""]);
   rows.push([], ["Kennzahl", "Typ", "Beleg", "Datum", "Partner", "Netto", "Steuer", "Hinweis"]);
-  for (const l of r.lines) for (const s of l.sources) rows.push(sourceRow([l.kz], s));
-  for (const i of r.info) for (const s of i.sources) rows.push(sourceRow([i.label], s));
+  for (const l of r.lines) for (const s of l.sources) rows.push(uvaSourceRow([l.kz], s));
+  for (const i of r.info) for (const s of i.sources) rows.push(uvaSourceRow([i.label], s));
   return toCsv(["Kennzahl", "Bezeichnung", "Betrag", "Steuer"], rows);
 }
 

@@ -41,7 +41,7 @@ export function UvaSection({
     </div>
   );
 
-  if (data.smallBusiness && !showAnyway) {
+  if (!data.required && !showAnyway) {
     return (
       <div className="space-y-6">
         <div className="flex justify-end">{nav}</div>
@@ -78,7 +78,7 @@ export function UvaSection({
       {data.period.kind !== "year" && <FilingPanel kind="uva" period={data.period.key} warnings={data.warnings} euIn021={data.euServicesIn021} figures={uvaFigures(data)} />}
       <Summary data={data} />
       <Warnings items={data.warnings} assets={data.incompleteSales} />
-      <KzTable data={data} />
+      <KzTable data={data} title="Kennzahlen U 30" hint="Beträge in FinanzOnline je Kennzahl eintragen; die Steuer berechnet FinanzOnline aus der Bemessungsgrundlage." />
       <NotTaxable data={data} euIn021={euIn021} setEu={(eu) => setSearch({ eu: eu || undefined })} />
     </div>
   );
@@ -127,7 +127,8 @@ function Summary({ data }: { data: UvaReport }) {
   );
 }
 
-function KzTable({ data }: { data: UvaReport }) {
+/** Kennzahlen with copy buttons and the documents behind them (UVA and U 1). */
+export function KzTable({ data, title, hint }: { data: Pick<UvaReport, "lines" | "empty">; title: string; hint: string }) {
   const [all, setAll] = useState(false);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const toggle = (kz: string) =>
@@ -143,7 +144,7 @@ function KzTable({ data }: { data: UvaReport }) {
 
   return (
     <section>
-      <SectionHeader title="Kennzahlen U 30" hint="Beträge in FinanzOnline je Kennzahl eintragen; die Steuer berechnet FinanzOnline aus der Bemessungsgrundlage.">
+      <SectionHeader title={title} hint={hint}>
         <div className="flex items-center gap-2">
           <Switch id="all-kz" size="sm" checked={all} onCheckedChange={setAll} />
           <Label htmlFor="all-kz" className="text-xs font-normal text-muted-foreground">
@@ -230,8 +231,6 @@ function KzRow({ line, open, onToggle }: { line: UvaLine; open: boolean; onToggl
 }
 
 function NotTaxable({ data, euIn021, setEu }: { data: UvaReport; euIn021: boolean; setEu: (v: boolean) => void }) {
-  const [open, setOpen] = useState<string | null>(null);
-  const rows = data.info.filter((i) => i.sources.length > 0);
   return (
     <section>
       <SectionHeader title="Nicht in der UVA" hint="Umsätze mit Leistungsort im Ausland bzw. ohne Zuordnung — zur Kontrolle.">
@@ -242,26 +241,35 @@ function NotTaxable({ data, euIn021, setEu }: { data: UvaReport; euIn021: boolea
           </Label>
         </div>
       </SectionHeader>
-      <div className="divide-y rounded-lg border">
-        {rows.length === 0 && <p className="px-4 py-6 text-center text-sm text-muted-foreground">Keine.</p>}
-        {rows.map((i) => (
-          <div key={i.key}>
-            <button type="button" className="flex w-full items-start gap-3 px-4 py-3 text-left hover:bg-muted/30" onClick={() => setOpen(open === i.key ? null : i.key)} aria-expanded={open === i.key}>
-              <ChevronRight className={cn("mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform", open === i.key && "rotate-90")} />
-              <div className="min-w-0 flex-1">
-                <div className="text-sm">{i.label}</div>
-                <div className="text-xs text-muted-foreground">{i.hint}</div>
-              </div>
-              <span className="text-sm tabular">{formatCents(i.netCents)}</span>
-            </button>
-            {open === i.key && (
-              <div className="bg-muted/20 px-6 pb-2">
-                <SourcesTable sources={i.sources} showTax={i.key === "unassigned"} />
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
+      <InfoRows info={data.info} />
     </section>
+  );
+}
+
+/** Turnover that isn't in the form, with its documents. */
+export function InfoRows({ info }: { info: UvaReport["info"] }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const rows = info.filter((i) => i.sources.length > 0);
+  return (
+    <div className="divide-y rounded-lg border">
+      {rows.length === 0 && <p className="px-4 py-6 text-center text-sm text-muted-foreground">Keine.</p>}
+      {rows.map((i) => (
+        <div key={i.key}>
+          <button type="button" className="flex w-full items-start gap-3 px-4 py-3 text-left hover:bg-muted/30" onClick={() => setOpen(open === i.key ? null : i.key)} aria-expanded={open === i.key}>
+            <ChevronRight className={cn("mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform", open === i.key && "rotate-90")} />
+            <div className="min-w-0 flex-1">
+              <div className="text-sm">{i.label}</div>
+              <div className="text-xs text-muted-foreground">{i.hint}</div>
+            </div>
+            <span className="text-sm tabular">{formatCents(i.netCents)}</span>
+          </button>
+          {open === i.key && (
+            <div className="bg-muted/20 px-6 pb-2">
+              <SourcesTable sources={i.sources} showTax={i.key === "unassigned"} />
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
   );
 }

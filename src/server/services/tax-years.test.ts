@@ -13,6 +13,7 @@ import { createTaxFiling, FilingLockError, guardFilings, reopenTaxFiling, taxFil
 import { setTaxStatus } from "./tax-status";
 import { computeYearEnd, getAnswers, patchAnswers, registerAllowances, taxYearView } from "./tax-years";
 import { seedSeller } from "./test-seller";
+import { computeU1 } from "./u1";
 
 function setup(smallBusiness = false) {
   const db = createTestDb();
@@ -250,7 +251,7 @@ describe("answers and the lock", () => {
     t.income(100, "2024-05-05");
     const view = taxYearView(t.db, 2024);
     expect(view.report.supported).toBe(false);
-    expect(view.figures).toEqual(yearFigures(computeEar(t.db, 2024), view.report, {}));
-    expect(Object.keys(view.figures.sections)).toEqual(["summary", "e1a", "corrections", "categories"]);
+    expect(view.figures).toEqual(yearFigures(computeEar(t.db, 2024), view.report, {}, computeU1(t.db, 2024)));
+    expect(Object.keys(view.figures.sections)).toEqual(["summary", "e1a", "corrections", "categories", "u1"]);
   });
 });

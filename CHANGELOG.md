@@ -18,6 +18,13 @@ they are called out here, and database migrations always run automatically on st
   Investitionsfreibetrag, Gewinnfreibetrag (incl. recapture when an asset is sold within four years) and the taxable
   profit with its E1a Kennzahlen, for 2025 and 2026. Compares actual costs with the Basispauschalierung and the
   Kleinunternehmerpauschalierung. Assets can be marked as used and carry an allowance.
+- **U1 (annual VAT return):** all Kennzahlen for the year, compared with the filed UVAs (Restschuld or Gutschrift, and
+  why a figure differs), plus the XML file for FinanzOnline. VAT of credit notes for earlier years goes to KZ 090.
+- **E1a:** the form in its official order with a copy button per Kennzahl, as CSV and with the records behind each
+  figure. FinanzOnline takes it only as part of the E1, so there is no E1a file.
+- **Year-end checklist:** missing UVAs and ZMs, receipts, unmatched bank transactions, drafts, payments around New Year.
+- Switching from Ist to Soll with open invoices now warns: nesev doesn't move their VAT to the first period after the
+  change (§ 17 Abs. 4 UStG).
 - Category „Bewirtung (100 %)“ for meals that are fully deductible (e.g. working meals with own employees).
 
 ### Changed
@@ -32,6 +39,7 @@ they are called out here, and database migrations always run automatically on st
 ### Fixed
 
 - Istbesteuerung: a later credit note no longer changes how earlier part payments were split between VAT rates.
+- Kleinunternehmer who owe VAT anyway (e.g. reverse charge) no longer read „keine UVA erforderlich“.
 
 ## [0.1.5] – 2026-11-29
 

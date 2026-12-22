@@ -1,6 +1,7 @@
 /** Kennzahlen of the form E 1a (2025) that nesev fills, with short labels. */
 export const E1A_LABELS: Record<string, string> = {
   "9040": "Erlöse (Betriebseinnahmen)",
+  "9050": "Erlöse laut Mitteilung gemäß § 109a",
   "9060": "Anlagenerträge (Verkauf von Anlagen)",
   "9100": "Waren, Rohstoffe, Hilfsstoffe",
   "9110": "Beigestelltes Personal und Fremdleistungen",

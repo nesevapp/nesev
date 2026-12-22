@@ -10,6 +10,7 @@ import type { DbOrTx } from "../db/client";
 import { documents, expenses, type FixedAsset, fixedAssets, taxFilings, taxYears } from "../db/schema";
 import { smallBusinessNetTurnover } from "./small-business";
 import { computeEar, type EarReport, inputVatOfYear } from "./tax";
+import { computeU1 } from "./u1";
 
 // Year-end answers (tax_years) and the calculation built on them. The rules are in src/shared/year-end.ts; this file
 // loads what they need. Writing answers can change a filed year: callers go through guardFilings (routes/tax-years.ts;
@@ -161,7 +162,7 @@ export function taxYearView(db: DbOrTx, year: number): TaxYearView {
       report,
       ear: { profitCents: ear.profitCents, warnings: ear.warnings, incompleteSales: ear.incompleteSales },
       inputVat: p && vat ? compareInputVat(p, vat) : null,
-      figures: yearFigures(ear, report, answers),
+      figures: yearFigures(ear, report, answers, computeU1(tx, year)),
     };
   });
 }

@@ -175,6 +175,12 @@ export const keys = {
     finanzOnline: (kind: "uva" | "zm", period: string, euIn021: boolean) => ["tax", "finanzonline", kind, period, euIn021] as const,
     /** Jahresabschluss: answers and result */
     yearEnd: (year: number) => ["tax", "year-end", year] as const,
+    /** Beilage E 1a and „Bereit für den Jahresabschluss?“ */
+    e1a: (year: number) => ["tax", "e1a", year] as const,
+    checklist: (year: number) => ["tax", "checklist", year] as const,
+    /** Umsatzsteuererklärung */
+    u1: (year: number) => ["tax", "u1", year] as const,
+    u1FinanzOnline: (year: number) => ["tax", "u1", year, "finanzonline"] as const,
     filings: (year: number | undefined) => ["tax", "filings", year ?? "current"] as const,
     filingStatus: (kind: string, period: string) => ["tax", "filing-status", kind, period] as const,
   },

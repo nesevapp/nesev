@@ -26,6 +26,7 @@ import type { DbOrTx } from "../db/client";
 import { type TaxFilingRow, taxFilings } from "../db/schema";
 import { computeEar, computeUva, computeZm } from "./tax";
 import { computeYearEnd, getAnswers } from "./tax-years";
+import { computeU1 } from "./u1";
 
 // Filed tax reports and the lock on them.
 //
@@ -81,7 +82,7 @@ function liveFigures(db: DbOrTx, kind: TaxFilingKind, period: TaxPeriod, euServi
   if (kind === "uva") return uvaFigures(computeUva(db, period, { euServicesIn021 }));
   if (kind === "zm") return zmFigures(computeZm(db, period));
   const ear = computeEar(db, period.year);
-  return yearFigures(ear, computeYearEnd(db, period.year, { ear, figuresOnly: true }), getAnswers(db, period.year));
+  return yearFigures(ear, computeYearEnd(db, period.year, { ear, figuresOnly: true }), getAnswers(db, period.year), computeU1(db, period.year));
 }
 
 /** Today's figures for a filing's period, computed the way it was filed. */

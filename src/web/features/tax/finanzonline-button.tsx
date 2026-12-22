@@ -1,19 +1,53 @@
-import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useState } from "react";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { AlertCircle, FileCode2, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { apiErrorMessage, finanzOnlineCheckQuery, taxXmlUrls } from "@/sdk";
+import { apiErrorMessage, type FinanzOnlineCheck, finanzOnlineCheckQuery, taxXmlUrls } from "@/sdk";
 
-/** "XML für FinanzOnline": checks the period first, then offers the upload file with a hint. */
+/** "XML für FinanzOnline" for a UVA or ZM period. */
 export function FinanzOnlineButton({ kind, period, euIn021 = false }: { kind: "uva" | "zm"; period: string; euIn021?: boolean }) {
   const [open, setOpen] = useState(false);
   const check = useQuery({ ...finanzOnlineCheckQuery(kind, period, euIn021), enabled: open });
-  const href = kind === "uva" ? taxXmlUrls.uva(period, euIn021) : taxXmlUrls.zm(period);
-  const data = check.data;
-  const label = kind === "uva" ? "UVA" : "ZM";
+  return (
+    <FinanzOnlinePopover
+      label={kind === "uva" ? "UVA" : "ZM"}
+      href={kind === "uva" ? taxXmlUrls.uva(period, euIn021) : taxXmlUrls.zm(period)}
+      check={check}
+      open={open}
+      setOpen={setOpen}
+    >
+      {(fastnr) => (
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          In FinanzOnline unter <span className="text-foreground">Eingaben → Übermittlungen → Datei-Upload</span> selbst
+          hochladen (Steuernummer {fastnr}). Vor dem Absenden die Werte im Protokoll mit dieser Seite vergleichen — die
+          Datei ist eine Hilfe, keine Steuerberatung.
+          {kind === "uva" && " Die Steuer je Kennzahl und die Zahllast berechnet FinanzOnline selbst."}
+          {kind === "zm" && " Beträge in ganzen Euro (kaufmännisch gerundet)."}
+        </p>
+      )}
+    </FinanzOnlinePopover>
+  );
+}
 
+/** Button with the pre-check (run it while `open`), then the file with upload instructions (`children`). */
+export function FinanzOnlinePopover({
+  label,
+  href,
+  check,
+  open,
+  setOpen,
+  children,
+}: {
+  label: string;
+  href: string;
+  check: Pick<UseQueryResult<FinanzOnlineCheck>, "data" | "isPending" | "isError" | "error">;
+  open: boolean;
+  setOpen: (open: boolean) => void;
+  children: (fastnr: string | null) => ReactNode;
+}) {
+  const data = check.data;
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -49,13 +83,7 @@ export function FinanzOnlineButton({ kind, period, euIn021 = false }: { kind: "u
         ) : (
           data && (
             <div className="space-y-3">
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                In FinanzOnline unter <span className="text-foreground">Eingaben → Übermittlungen → Datei-Upload</span> selbst
-                hochladen (Steuernummer {data.fastnr}). Vor dem Absenden die Werte im Protokoll mit dieser Seite vergleichen — die
-                Datei ist eine Hilfe, keine Steuerberatung.
-                {kind === "uva" && " Die Steuer je Kennzahl und die Zahllast berechnet FinanzOnline selbst."}
-                {kind === "zm" && " Beträge in ganzen Euro (kaufmännisch gerundet)."}
-              </p>
+              {children(data.fastnr)}
               {data.warnings.length > 0 && (
                 <ul className="space-y-1 text-xs text-warning">
                   {data.warnings.map((w) => (

@@ -30,11 +30,22 @@ If you know the answer to one of these, or find a rule nesev gets wrong, please 
 ## Steuerstatus (Kleinunternehmer, Ist/Soll)
 
 6. **Ist- vs. Sollbesteuerung and the UVA period** are set per date in Einstellungen → Belege → Umsatzsteuer
-   (Steuerstatus with valid-from dates). nesev only checks that a Soll/Ist change starts on the first day of a UVA
-   period; the other switch rules of § 17 UStG are not checked.
+   (Steuerstatus with valid-from dates). nesev only refuses a Soll/Ist change that doesn't start on the first day of a
+   UVA period. By § 17 Abs 4 UStG it is only possible at the start of a year: UVA and U 1 warn otherwise. The
+   conditions of § 17 Abs 1–3 (who may or must use which) are not checked.
 7. **Reference dates for the dated status:** issue date for revenue, Belegdatum for expenses, credit notes follow
-   their invoice. Also to confirm: the treatment of invoices issued under Istbesteuerung and paid after a switch to
-   Sollbesteuerung (currently counted at their payment).
+   their invoice.
+   - **Gap, Ist → Soll.** § 17 Abs 4 UStG: turnover „bereits früher bewirkt“ whose payment hasn't come in yet is taxed
+     in the first Voranmeldungszeitraum after the change. nesev doesn't do this: the invoice still counts at its payment,
+     so the first UVA (and the U 1, if it isn't paid within the year) is too low. The UVA and the U 1 name the invoices
+     and amounts, which have to be added by hand, and warn again in the period of the payment, where they would then
+     count twice. nesev takes the invoice date as the date of supply.
+   - **Soll → Ist** needs no transition by the text of § 17 Abs 4 (nothing twice, nothing untaxed): an invoice taxed at
+     issue isn't taxed again when paid. Open: work supplied in the last month under Soll but only invoiced under Ist;
+     nesev counts it at its payment, although the tax may already have arisen under Soll (§ 19 Abs 2 Z 1 lit a).
+   - **Vorsteuer after a change:** an unpaid domestic expense from the time of Istbesteuerung stays deductible at its
+     payment. § 12 Abs 1 Z 1 lit a ties the payment condition to someone who „besteuert“ on payments, so after Ist → Soll it
+     may be deductible earlier; § 17 Abs 4 only speaks of turnover. To confirm.
 8. **Kleinunternehmergrenze** is counted by the time of supply (end of the service period, else its start, else the
    invoice date), regardless of Ist/Soll; credit notes subtract by their issue date. Sales of fixed assets
    (Hilfsgeschäfte) recorded in the asset register don't count (§ 6 Abs 1 Z 27 UStG); other turnover that doesn't
@@ -191,3 +202,49 @@ and § 17 no longer names the Pauschale). The page says so.
 26. **Steuer- & Rechtsberatung** is one category. Next to a flat rate only the Steuerberatung is a Sonderausgabe, so
     nesev asks for that part. For the Kleinunternehmerpauschalierung the same is assumed (§ 17 Abs 3a Z 3 lit. b: no
     other Betriebsausgaben).
+
+## Annual VAT return (U 1)
+
+Sources: form U 1 2025, Ausfüllhilfe U 1a 2025 (3.10.2025), BMF schema and „Prüfungen Jahreserklärung“ for 2025
+(24.4.2026) and 2026 (4.12.2026), § 21 Abs 4/6 UStG, § 134 Abs 1 BAO (30 June, electronic). The steps for the upload
+and the Testübermittlung come from the BMF page „Informationen für die Datenstromübermittlung“; no real upload was tried.
+
+27. **Credit notes for turnover of an earlier year.** U 1a note 35 wants only their tax, in KZ 090. The UVA subtracts
+    their net amount from KZ 000 instead; whether it should use KZ 090 too is open (the tax is the same). An invoice
+    counts as an earlier year's only if everything taxed by the end of the year was taxed before it (later payments
+    are ignored, they must not change a finished year); with Istbesteuerung and part payments in both years the credit
+    note stays in the base. A credit note without an invoice in nesev also does, with a warning.
+28. **Supplier credit notes for earlier years** stay in KZ 060. nesev can't tell them from other negative expense lines,
+    so a correction under § 16 UStG that belongs in KZ 067 has to be moved by hand.
+29. **Kleinunternehmer for a part of the year.** The BMF rules for 2025 refuse KZ 016 together with KZ 060, the ones for
+    2026 don't. nesev then creates no file for 2025 and asks to clarify the return with the tax office.
+30. **Not covered:** Eigenverbrauch (KZ 001), 4,9 % (KZ 124/125, from 7/2026), Kammerumlage, a differing business year,
+    tax invoiced by mistake (KZ 056, only a warning).
+
+## Beilage E 1a
+
+Sources: form E 1a 2025 with its Ausfüllhilfe E 2, BMF schema and „Prüfungen Jahreserklärung“ 2025, § 19 EStG.
+
+31. **Regular payments around New Year** (§ 19 Abs 1 Z 1 and Abs 2 EStG) count in the year they belong to if paid
+    shortly before or after. The checklist lists candidates between 17 December and 15 January and moves nothing; the
+    payment date in nesev has to be decided by hand. The 15 days come from EStR 2000 Rz 4629–4632, which was only seen in
+    a search summary, not in the original; the same summary says the VwGH accepts at most 10 days.
+32. **§ 109a income (KZ 9050):** whether the amount of the notice includes VAT is open. nesev takes the entered amount as
+    it is and only checks that it isn't above the revenue.
+33. **Kleinunternehmer for a part of the year:** the form has one box for the USt system (Netto or Brutto) and E 2 says
+    nothing about a change during the year. nesev shows a warning.
+34. **Form version:** field order and checks are those of 2025. The 2026 form has to be compared once it is out.
+35. **File inside an E 1:** the BMF rules want a country code for the business address even for Austria („A“) and allow
+    37 characters for the street. To be observed when the E 1 file is built.
+
+## UVA: open questions
+
+36. **KZ 066 above KZ 057.** If the credit note for a reverse-charge service has another business or deductible share than
+    the invoice, more Vorsteuer than tax is left. The BMF rules refuse 066 > 057, so nesev creates no file (UVA and U 1)
+    and says what to check. Open: whether the difference is a correction under § 16 UStG for KZ 067, or the Kennzahlen
+    have to be entered in another way. Nothing is moved automatically unless KZ 057 itself is negative.
+37. **UVA for a period without turnover.** § 21 Abs 1 UStG asks for one for every Voranmeldungszeitraum and lets a
+    regulation waive it „in bestimmten Fällen“. That regulation (conditions, turnover limit, whether it covers periods
+    without any figures) hasn't been read, so nesev names no limit: the checklist shows such a period as a hint. For a
+    Kleinunternehmer nesev takes a UVA as needed once anything but exempt turnover is in the period, also if the result
+    is 0; not verified either.

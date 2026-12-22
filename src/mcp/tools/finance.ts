@@ -279,7 +279,7 @@ export function registerFinanceTools(server: McpServer, ctx: ToolContext) {
           { label: r.resultCents >= 0 ? "Zahllast (KZ 095)" : "Gutschrift (KZ 095)", amount: money(r.resultCents) },
         ];
         const breakdown = r.info.filter((i) => i.netCents !== 0).map((i) => ({ group: "Info", label: `${i.label} – ${i.hint}`, code: i.key, amount: money(i.netCents) }));
-        const warnings = [...(r.empty ? ["Keine Umsätze oder Ausgaben im Zeitraum."] : []), ...(r.smallBusiness ? ["Kleinunternehmer: keine UVA nötig."] : []), ...r.warnings];
+        const warnings = [...(r.empty ? ["Keine Umsätze oder Ausgaben im Zeitraum."] : []), ...(!r.required ? ["Kleinunternehmer: keine UVA nötig."] : []), ...r.warnings];
         const text = [
           `UVA ${r.period.label} · ${VAT_BASIS_LABELS[r.basis]} · fällig ${deDate(r.dueDate)}:`,
           bullets(lines.map((l) => join(`KZ ${l.code} ${l.label}`, l.amount.formatted, l.tax && `USt ${l.tax.formatted}`))),

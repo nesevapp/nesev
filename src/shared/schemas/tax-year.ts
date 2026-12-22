@@ -62,6 +62,8 @@ const shape = {
   /** full price of a personal weekly, monthly or yearly public transport pass also used for the business */
   transitPassCents: cents(),
   waiveBasicAllowance: z.boolean(),
+  /** part of the revenue a client reported in a Mitteilung § 109a EStG: KZ 9050 instead of 9040 */
+  noticeIncomeCents: cents(),
   /** flat rate: the part of „Steuer- & Rechtsberatung“ that is Steuerberatung (Sonderausgabe, § 18 Abs 1 Z 6 EStG) */
   taxAdviceCents: cents(),
 

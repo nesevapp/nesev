@@ -3,7 +3,9 @@ import { formatDate } from "./dates";
 import type { TaxYearAnswers } from "./schemas/tax-year";
 import { z } from "./schemas/zod";
 import { ALLOWANCE_LABELS } from "./allowances";
+import { formatCents } from "./money";
 import { parsePeriod, UVA_KZ } from "./tax-report";
+import { u1Rows } from "./u1";
 import type { YearEndReport, YearEndResult, YearEndRow } from "./year-end";
 
 // Filed tax reports ("Als abgegeben markieren"): the figures frozen per filing and how they are compared. The lock
@@ -49,7 +51,7 @@ export const zmFiguresSchema = z.object({
 });
 export type ZmFigures = z.infer<typeof zmFiguresSchema>;
 
-/** Sections of kind "year"; add new ones (U1, E1) here and in yearFigures(). */
+/** Sections of kind "year"; add new ones (E1) here and in yearFigures(). */
 export const YEAR_SECTION_LABELS: Record<string, string> = {
   summary: "Ergebnis",
   e1a: "E1a",
@@ -61,6 +63,7 @@ export const YEAR_SECTION_LABELS: Record<string, string> = {
   yearCorrections: "E1a Korrekturen laut Jahresabschluss",
   yearAllowances: "Gewinnfreibetrag",
   yearAssets: "Freibetrag je Anlage",
+  u1: "U1",
   answers: "Angaben",
 };
 
@@ -99,7 +102,7 @@ export function zmFigures(r: { rows: { uid: string; clientNames: string[]; amoun
   };
 }
 
-/** A new section (U1, E1) is added here: older filings don't have it and are compared without it. */
+/** A new section (E1) is added here: older filings don't have it and are compared without it. */
 export function yearFigures(
   r: {
     incomeCents: number;
@@ -112,6 +115,7 @@ export function yearFigures(
   },
   yearEnd: YearEndResult,
   answers: TaxYearAnswers,
+  u1: Parameters<typeof u1Rows>[0],
 ): YearFigures {
   const kzEntry = (k: KzRow) => ({ key: k.kz, label: `KZ ${k.kz} ${k.label}`, amountCents: k.amountCents });
   // the form E 1a-K (kz null) has no Kennzahlen here: its lines are told apart by their label
@@ -129,6 +133,7 @@ export function yearFigures(
       corrections: r.corrections.map(kzEntry),
       categories: r.groups.flatMap((g) => g.categories.map((c) => ({ key: c.key, label: c.label, amountCents: c.amountCents }))),
       ...(yearEnd.supported ? yearEndSections(yearEnd, rowEntry) : {}),
+      u1: u1Rows(u1).map(kzEntry),
     },
     ...(yearEnd.supported ? { answers: yearAnswers(yearEnd, answers) } : {}),
   };
@@ -154,6 +159,7 @@ function yearAnswers(r: YearEndReport, a: TaxYearAnswers): FilingAnswer[] {
     { key: "period", label: "Wirtschaftsjahr", value: `${r.businessFrom}/${r.businessTo}`, text: `${formatDate(r.businessFrom)} – ${formatDate(r.businessTo)}` },
     { key: "profitMethod", label: "Gewinnermittlung", value: method, text: r.result.label },
     { key: "waiveBasicAllowance", label: "Verzicht auf den Grundfreibetrag", ...yesNo(a.waiveBasicAllowance) },
+    { key: "noticeIncome", label: "Einnahmen laut Mitteilung § 109a (KZ 9050)", value: String(a.noticeIncomeCents ?? 0), text: formatCents(a.noticeIncomeCents ?? 0) },
     { key: "claimsStudy", label: "Arbeitszimmer", ...yesNo(a.claimsStudy && a.worksAtHome !== false) },
   ];
 }
