@@ -20,9 +20,13 @@ export function plainAmount(cents: number): string {
   return `${sign}${Math.floor(abs / 100)},${String(abs % 100).padStart(2, "0")}`;
 }
 
+/** Amount with a copy button in the format FinanzOnline takes. */
 export function CopyButton({ cents, label, className }: { cents: number; label: string; className?: string }) {
+  return <CopyText value={plainAmount(cents)} label={label} className={className} />;
+}
+
+export function CopyText({ value, label, className }: { value: string; label: string; className?: string }) {
   const [done, setDone] = useState(false);
-  const value = plainAmount(cents);
   return (
     <Button
       type="button"
@@ -126,6 +130,23 @@ export function PeriodNav({
   );
 }
 
+/** ‹ 2026 › */
+export function YearNav({ year, setYear }: { year: number; setYear: (y: number) => void }) {
+  return (
+    <div className="flex items-center rounded-md border">
+      <Button variant="ghost" size="icon" className="size-8 rounded-r-none" onClick={() => setYear(year - 1)} aria-label="Vorjahr">
+        <ChevronLeft />
+      </Button>
+      <span className="w-14 text-center text-sm font-medium tabular" aria-live="polite">
+        {year}
+      </span>
+      <Button variant="ghost" size="icon" className="size-8 rounded-l-none" onClick={() => setYear(year + 1)} aria-label="Nächstes Jahr">
+        <ChevronRight />
+      </Button>
+    </div>
+  );
+}
+
 export function SourceLink({ s }: { s: Pick<UvaSource, "kind" | "id" | "docType" | "number" | "party"> }) {
   const text = s.number || s.party || "–";
   if (s.kind === "document" && s.docType) {
@@ -138,6 +159,13 @@ export function SourceLink({ s }: { s: Pick<UvaSource, "kind" | "id" | "docType"
   if (s.kind === "expense") {
     return (
       <Link to="/expenses/$id" params={{ id: s.id }} className="font-medium tabular hover:underline">
+        {text}
+      </Link>
+    );
+  }
+  if (s.kind === "asset") {
+    return (
+      <Link to="/assets/$id" params={{ id: s.id }} className="font-medium tabular hover:underline">
         {text}
       </Link>
     );
@@ -178,14 +206,28 @@ export function SourcesTable({ sources, showTax = true }: { sources: UvaSource[]
   );
 }
 
-export function Warnings({ items }: { items: string[] }) {
+/** `assets`: asset sales to complete; their warnings get a link. */
+export function Warnings({ items, assets = [] }: { items: string[]; assets?: { id: number; number: string; warning: string }[] }) {
   if (items.length === 0) return null;
   return (
     <div className="rounded-lg border border-warning-border bg-warning-muted px-4 py-3 text-sm text-warning">
       <ul className="list-disc space-y-0.5 pl-4">
-        {items.map((w) => (
-          <li key={w}>{w}</li>
-        ))}
+        {items.map((w) => {
+          const asset = assets.find((a) => a.warning === w);
+          return (
+            <li key={w}>
+              {w}
+              {asset && (
+                <>
+                  {" "}
+                  <Link to="/assets/$id" params={{ id: asset.id }} className="font-medium underline underline-offset-2">
+                    {asset.number} öffnen
+                  </Link>
+                </>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </div>
   );

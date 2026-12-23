@@ -218,6 +218,7 @@ function Review({ d }: { d: DocumentImportDetail }) {
               description: parent ? `Gutschrift zu Rechnung ${parent.number}` : refNumber ? `Eigenständige Gutschrift (Rechnung ${refNumber} ist nicht in nesev)` : undefined,
               action: { label: "Öffnen", onClick: () => void navigate({ to: "/credit-notes/$id", params: { id: res.documentId } }) },
             });
+            for (const w of res.warnings) toast.warning(`${res.number}: ${w}`, { duration: 15_000 });
             void goNext();
           },
           onError: (err) => {
@@ -241,6 +242,7 @@ function Review({ d }: { d: DocumentImportDetail }) {
             description: res.createdClient ? "Kunde wurde neu angelegt." : undefined,
             action: { label: "Öffnen", onClick: () => void navigate({ to: "/invoices/$id", params: { id: res.documentId } }) },
           });
+          for (const w of res.warnings) toast.warning(`${res.number}: ${w}`, { duration: 15_000 });
           void goNext();
         },
         onError: (err) => {

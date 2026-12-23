@@ -22,7 +22,8 @@ import { changeStatus, createCreditNote, createDocument, finalizeDocument, getDo
 import { getDashboard } from "./dashboard";
 import { buildForecast } from "./forecast";
 import { createReminder, listDueInvoices } from "./reminders";
-import { updateNumbering, updateSettings } from "./settings";
+import { updateNumbering } from "./settings";
+import { updateSettings } from "./settings-write";
 import { seedSeller } from "./test-seller";
 
 const fixture = (name: string) => new Uint8Array(readFileSync(join(import.meta.dir, "../lib/bank-parsers/fixtures", name)));
@@ -273,13 +274,13 @@ describe("matching", () => {
     const anna = client("Anna Beispiel");
     const inv = invoice(db, anna.id, 24000); // RE-2026-0001
     const t = tx(db, account.id, { amountCents: 10000, counterpartyName: "Anna Beispiel", purpose: "RE-2026-0001 Teilzahlung" });
-    expect(autoMatch(db, { mode: "safe" })).toBe(0);
+    expect(autoMatch(db, { mode: "safe" }).matched).toBe(0);
     const [row] = withSuggestions(db, [getTransaction(db, t.id)]);
     const s = row!.suggestions[0]!;
     expect(s).toMatchObject({ kind: "document", id: inv.id, amountCents: 10000, auto: false, openCents: 24000 });
     expect(s.reasons.map((r) => r.label)).toEqual(["Rechnungsnummer im Verwendungszweck", "Teilzahlung", "Name stimmt überein"]);
     // aggressive mode takes number + partial
-    expect(autoMatch(db, { mode: "aggressive" })).toBe(1);
+    expect(autoMatch(db, { mode: "aggressive" }).matched).toBe(1);
     expect(getDocument(db, inv.id).status).toBe("final");
   });
 
@@ -379,7 +380,7 @@ describe("matching", () => {
 
     const second = invoice(db, c.id, 9000);
     const t2 = tx(db, account.id, { amountCents: 9000, counterpartyIban: "AT48 3200 0000 1234 5864", purpose: "Danke" });
-    expect(autoMatch(db, { mode: "safe" })).toBe(1);
+    expect(autoMatch(db, { mode: "safe" }).matched).toBe(1);
     expect(getDocument(db, second.id).status).toBe("paid");
     expect(getTransaction(db, t2.id).matches[0]!.source).toBe("auto");
 
@@ -387,7 +388,7 @@ describe("matching", () => {
     invoice(db, c.id, 3600);
     invoice(db, c.id, 3600);
     const t3 = tx(db, account.id, { amountCents: 3600, counterpartyIban: "AT483200000012345864" });
-    expect(autoMatch(db, { mode: "safe" })).toBe(0);
+    expect(autoMatch(db, { mode: "safe" }).matched).toBe(0);
     expect(withSuggestions(db, [getTransaction(db, t3.id)])[0]!.suggestions).toHaveLength(2);
   });
 
@@ -396,7 +397,7 @@ describe("matching", () => {
     invoice(db, client("X").id, 12000);
     tx(db, account.id, { amountCents: 12000, purpose: "RE-2026-0001" });
     tx(db, account.id, { amountCents: 12000, purpose: "RE-2026-0001 nochmal" });
-    expect(autoMatch(db, { mode: "safe" })).toBe(0);
+    expect(autoMatch(db, { mode: "safe" }).matched).toBe(0);
   });
 
   test("reminder total (invoice + fee) counts as a match", () => {
@@ -407,7 +408,7 @@ describe("matching", () => {
        values (${inv.id}, 2, 'final', 'MA-2026-0004', '2026-03-20', '2026-03-27', 12000, 1000, 0, '', '')`,
     );
     tx(db, account.id, { amountCents: 13000, purpose: "MA-2026-0004", bookingDate: "2026-03-25" });
-    expect(autoMatch(db, { mode: "safe" })).toBe(1);
+    expect(autoMatch(db, { mode: "safe" }).matched).toBe(1);
     expect(getDocument(db, inv.id).status).toBe("paid");
     expect(documentPayments(db, inv.id).openCents).toBe(-1000);
   });
@@ -416,7 +417,7 @@ describe("matching", () => {
     const { db, account, client } = setup();
     invoice(db, client("X").id, 12000, "2026-04-01");
     const t = tx(db, account.id, { amountCents: 12000, purpose: "RE-2026-0001", bookingDate: "2026-03-01" });
-    expect(autoMatch(db, { mode: "aggressive" })).toBe(0);
+    expect(autoMatch(db, { mode: "aggressive" }).matched).toBe(0);
     const s = withSuggestions(db, [getTransaction(db, t.id)])[0]!.suggestions[0]!;
     expect(s.reasons.map((r) => r.code)).toContain("before_issue");
   });
@@ -439,7 +440,7 @@ describe("matching", () => {
     const { db, account } = setup();
     const e = expense(db, { supplierName: "Wiener Stadtwerke", grossCents: 0 });
     const t = tx(db, account.id, { amountCents: -8850, counterpartyName: "WIENER STADTWERKE GMBH", purpose: "Strom" });
-    expect(autoMatch(db, { mode: "aggressive" })).toBe(0);
+    expect(autoMatch(db, { mode: "aggressive" }).matched).toBe(0);
     const s = withSuggestions(db, [getTransaction(db, t.id)])[0]!.suggestions[0]!;
     expect(s).toMatchObject({ kind: "expense", id: e.id, amountCents: 8850, auto: false });
     expect(s.reasons.map((r) => r.code)).toEqual(["no_amount", "name"]);

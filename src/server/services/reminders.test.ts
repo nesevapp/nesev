@@ -28,7 +28,7 @@ import {
   updateReminder,
   updateReminderSettings,
 } from "./reminders";
-import { updateSettings } from "./settings";
+import { updateSettings } from "./settings-write";
 import { seedSeller } from "./test-seller";
 
 const TODAY = "2026-10-14";

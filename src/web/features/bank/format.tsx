@@ -50,3 +50,7 @@ export function Amount({ cents, className }: { cents: number; className?: string
     </span>
   );
 }
+
+/** Auto-match left these as suggestions: assigning them would change a tax period already filed. */
+export const lockedMatchesText = (n: number) =>
+  `${n} Treffer nicht zugeordnet (betrifft eine abgegebene Steuermeldung)`;

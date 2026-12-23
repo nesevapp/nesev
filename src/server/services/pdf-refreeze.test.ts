@@ -9,7 +9,7 @@ import { createDocument, finalizeDocument, setPdfPath } from "./documents";
 import { ensureDefaultTemplates } from "./pdf";
 import { refreezeMissingPdfs } from "./pdf-refreeze";
 import { createReminder, finalizeReminder } from "./reminders";
-import { updateSettings } from "./settings";
+import { updateSettings } from "./settings-write";
 import { seedSeller } from "./test-seller";
 
 function setup() {

@@ -2,6 +2,8 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
   categoryLabel,
+  deductedTwice,
+  deductedTwiceText,
   EXPENSE_CATEGORY_KEYS,
   splitExpenseLine,
   splitExpenseLines,
@@ -9,6 +11,8 @@ import {
   VAT_TREATMENT_SHORT_LABELS,
   VAT_TREATMENTS,
 } from "../../shared/expenses";
+import { formatAssetNumber } from "../../shared/assets";
+import { ACQUISITION_THRESHOLD_HINT } from "../../shared/small-business";
 import { TaxStatusTimeline } from "../../shared/tax-status";
 import { intervalLabel } from "../../shared/recurring";
 import { EXPENSE_ATTACHMENT_FILTERS, EXPENSE_STATUS_FILTERS } from "../../shared/schemas/expense";
@@ -113,15 +117,18 @@ export const ExpenseDetail = z.object({
   }),
   fixedCost: z.object({ id: z.number().int(), name: z.string(), scheduledDate: z.string(), link: z.string() }).nullable(),
   receipt: z.object({ path: z.string().describe("absolute file path"), fileName: z.string(), url: z.string() }).nullable(),
+  assets: z.array(z.object({ id: z.number().int(), number: z.string(), name: z.string() })).describe("Anlagen made from this expense; their cost counts through the AfA"),
+  warning: z.string().nullable().describe("tell the user: the cost is deducted twice, as an expense and through the AfA of its asset"),
 });
 
 /** Expense with lines, payments, Fixkosten link and receipt as text + structured data. */
 export async function expenseDetail(ctx: ToolContext, id: number): Promise<ToolOutput<z.input<typeof ExpenseDetail>>> {
   const e = await call(ctx.api.expenses[":id"].$get({ param: idParam(id) }));
-  const [payments, link, status] = await Promise.all([
+  const [payments, link, status, assetLinks] = await Promise.all([
     call(ctx.api.bank.expenses[":id"].payments.$get({ param: idParam(id) })),
     call(ctx.api.recurringExpenses.link.$get({ query: { expenseId: String(id) } })),
     call(ctx.api.taxStatus.index.$get()),
+    call(ctx.api.assets.links.$get()),
   ]);
   // Kleinunternehmer at the Belegdatum: no Vorsteuer (like the UVA/EAR)
   const smallBusiness = new TaxStatusTimeline(status.periods).smallBusinessAt(e.issueDate);
@@ -142,8 +149,14 @@ export async function expenseDetail(ctx: ToolContext, id: number): Promise<ToolO
     };
   });
   const totals = splitExpenseLines(e.lines, e.vatTreatment, smallBusiness);
+  const linked = assetLinks.filter((a) => a.expenseId === id);
+  const assets = linked.map((a) => ({ id: a.id, number: formatAssetNumber(a.number), name: a.name }));
+  const twice = deductedTwice(e.lines, e.vatTreatment, smallBusiness, linked);
+  const warning = twice && deductedTwiceText(twice, assets.map((a) => `${a.number} ${a.name}`));
   const data = {
     ...expenseRow(ctx, e),
+    assets,
+    warning,
     vatTreatmentDescription: VAT_TREATMENT_LABELS[e.vatTreatment],
     notes: e.notes,
     lines,
@@ -164,6 +177,8 @@ export async function expenseDetail(ctx: ToolContext, id: number): Promise<ToolO
       : null,
   };
   const text = [
+    warning && `Achtung: ${warning}`,
+    smallBusiness && e.vatTreatment === "ig_acquisition" && `Hinweis: ${ACQUISITION_THRESHOLD_HINT}`,
     `Ausgabe ${e.number ?? ""} (expense id ${e.id}) · ${data.statusLabel}`,
     join(`Lieferant: ${e.supplierName || "(leer)"}`, e.supplierCountry, e.supplierUid && `UID ${e.supplierUid}`, e.supplierInvoiceNumber && `Rechnungsnr. ${e.supplierInvoiceNumber}`),
     join(`Datum ${deDate(e.issueDate)}`, e.dueDate && `fällig ${deDate(e.dueDate)}`, e.paidAt && `bezahlt ${deDate(e.paidAt)}`),
@@ -187,6 +202,7 @@ export async function expenseDetail(ctx: ToolContext, id: number): Promise<ToolO
     e.lines.length > 0 &&
       join(`Betriebsausgabe ${eur(totals.costCents)}`, `Vorsteuer ${eur(totals.deductibleCents)}`, totals.privateCents !== 0 && `Privatanteil ${eur(totals.privateCents)} (keine Betriebsausgabe)`),
     payments.payments.length ? `Bank: bezahlt ${eur(payments.paidCents)}, offen ${eur(payments.openCents)}` : null,
+    assets.length > 0 && `Anlagen: ${assets.map((a) => `${a.number} ${a.name} (asset id ${a.id})`).join(", ")}`,
     link && `Fixkosten: ${link.name} · ${deDate(link.scheduledDate)}`,
     e.notes && `Notizen: ${e.notes}`,
     data.receipt ? `Beleg: ${data.receipt.path}` : "Kein Beleg angehängt",

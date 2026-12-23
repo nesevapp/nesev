@@ -19,6 +19,8 @@ import { existingArticleIds } from "./articles";
 import { getClient } from "./clients";
 import { createDocument, finalizeDocument, setPdfPath } from "./documents";
 import { freezeDocumentPdf } from "./pdf";
+import { serviceDateOf } from "./tax";
+import { openZmWarning } from "./tax-filings";
 
 // Recurring invoices (Serienrechnungen).
 // - A recurring invoice is a template (client, items, texts, tax mode) plus a schedule. `nextRunDate` is the
@@ -51,6 +53,8 @@ export interface GeneratedInvoiceRef {
   grossCents: number;
   paidAt: string | null;
   overdue: boolean;
+  /** made after the UVA of its period was filed, and no ZM is marked as filed (openZmWarning) */
+  zmWarning: string | null;
 }
 
 export type RecurringDetail = RecurringInvoice & {
@@ -66,6 +70,8 @@ export interface GeneratedInvoice {
   finalized: boolean;
   /** set when autoFinalize failed and the invoice stayed a draft */
   error?: string;
+  /** finalized, but the ZM of its period may have been handed in already (openZmWarning) */
+  warning?: string;
 }
 
 const notFound = () => new HTTPException(404, { message: "Serienrechnung nicht gefunden" });
@@ -128,12 +134,14 @@ export function getRecurring(db: DbOrTx, id: number): RecurringDetail {
       servicePeriodEnd: documents.servicePeriodEnd,
       grossCents: documents.grossCents,
       paidAt: documents.paidAt,
+      taxMode: documents.taxMode,
+      finalizedAt: documents.finalizedAt,
     })
     .from(documents)
     .where(and(eq(documents.recurringInvoiceId, id), eq(documents.type, "invoice")))
     .orderBy(desc(documents.issueDate), desc(documents.id))
     .all()
-    .map(({ type, ...d }) => ({ ...d, overdue: isOverdue({ type, ...d }, today) }));
+    .map(({ type, taxMode, finalizedAt, ...d }) => ({ ...d, overdue: isOverdue({ type, ...d }, today), zmWarning: finalizedAt ? zmWarning(db, { type, taxMode, ...d }, finalizedAt) : null }));
   return {
     ...row,
     clientName: getClient(db, row.clientId)?.name ?? "",
@@ -228,6 +236,10 @@ export function deleteRecurring(db: DbOrTx, id: number): void {
  * Create one invoice for the period starting at `runDate`, issued on `issueDate`. Runs inside `tx`.
  * A catch-up (`runDate` before `issueDate`) without a service period gets the run date as Leistungsdatum.
  */
+/** openZmWarning for a reverse-charge invoice; the scheduler finalizes without the dialog that shows it. */
+const zmWarning = (db: DbOrTx, d: Parameters<typeof serviceDateOf>[0] & { taxMode: string }, finalizedAt?: string | null) =>
+  d.taxMode === "EU_REVERSE_CHARGE" ? openZmWarning(db, serviceDateOf(d), finalizedAt) : null;
+
 function generateOne(tx: DbOrTx, r: RecurringInvoice, runDate: string, issueDate: string): GeneratedInvoice {
   const items = getItems(tx, r.id).map(
     ({ id: _id, recurringInvoiceId: _r, position: _p, ...item }) => item,
@@ -258,6 +270,7 @@ function generateOne(tx: DbOrTx, r: RecurringInvoice, runDate: string, issueDate
       // nested transaction = savepoint: a validation error rolls back only the finalize
       finalizeDocument(tx, doc.id);
       result.finalized = true;
+      result.warning = zmWarning(tx, doc) ?? undefined;
     } catch (err) {
       result.error = err instanceof Error ? err.message : String(err);
     }

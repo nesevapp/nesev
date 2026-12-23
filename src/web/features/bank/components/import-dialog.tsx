@@ -28,7 +28,7 @@ import {
   usePreviewBankImport,
   useUndoBankImport,
 } from "@/sdk";
-import { Amount } from "../format";
+import { Amount, lockedMatchesText } from "../format";
 
 const FORMAT_LABELS: Record<string, string> = {
   camt053: "camt.053 (ISO 20022)",
@@ -130,6 +130,7 @@ export function ImportDialog({
           }
           const parts = [`${r.importedCount} ${r.importedCount === 1 ? "Buchung" : "Buchungen"} importiert`];
           if (r.autoMatched) parts.push(`${r.autoMatched} automatisch zugeordnet`);
+          if (r.lockedMatches) parts.push(lockedMatchesText(r.lockedMatches));
           if (r.skippedCount) parts.push(`${r.skippedCount} übersprungen`);
           toast.success(parts.join(" · "), {
             duration: 10_000,

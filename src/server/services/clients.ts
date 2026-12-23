@@ -3,7 +3,6 @@ import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import { HTTPException } from "hono/http-exception";
 import {
   type ClientCreate,
-  type ClientUpdate,
   CLIENT_ARCHIVED_FILTERS,
   formatClientNumber,
   parseClientNumber,
@@ -72,7 +71,7 @@ export function nextClientNumber(db: DbOrTx): number {
   return (row?.last ?? 0) + 1;
 }
 
-function assertNumberFree(db: DbOrTx, number: number, exceptId?: number) {
+export function assertClientNumberFree(db: DbOrTx, number: number, exceptId?: number) {
   const taken = db
     .select({ id: clients.id })
     .from(clients)
@@ -84,21 +83,12 @@ function assertNumberFree(db: DbOrTx, number: number, exceptId?: number) {
 export function createClient(db: DbOrTx, data: ClientCreate): Client {
   return db.transaction((tx) => {
     const { number, ...rest } = data;
-    if (number !== undefined) assertNumberFree(tx, number);
+    if (number !== undefined) assertClientNumberFree(tx, number);
     return tx
       .insert(clients)
       .values({ ...rest, number: number ?? nextClientNumber(tx) })
       .returning()
       .get();
-  });
-}
-
-export function updateClient(db: DbOrTx, id: number, data: ClientUpdate): Client {
-  return db.transaction((tx) => {
-    requireClient(tx, id);
-    if (data.number !== undefined) assertNumberFree(tx, data.number, id);
-    if (Object.keys(data).length === 0) return requireClient(tx, id);
-    return tx.update(clients).set(data).where(eq(clients.id, id)).returning().get();
   });
 }
 

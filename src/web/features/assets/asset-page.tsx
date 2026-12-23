@@ -1,8 +1,10 @@
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, Ban, Pencil, RotateCcw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { formatAssetNumber, GWG_LIMIT_CENTS, isFirstHalf } from "@shared/assets";
+import { ALLOWANCE_LABELS, retentionEnd } from "@shared/allowances";
+import { DISPOSAL_KIND_LABELS, formatAssetNumber, GWG_LIMIT_CENTS, isFirstHalf } from "@shared/assets";
 import { formatDate, todayIso } from "@shared/dates";
 import { formatBp, formatCents } from "@shared/money";
 import { Page } from "@/components/page";
@@ -17,7 +19,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { apiErrorMessage, type Asset, useDeleteAsset, useUndoAssetDisposal } from "@/sdk";
+import { apiErrorMessage, type Asset, assetAllowanceQuery, useDeleteAsset, useUndoAssetDisposal } from "@/sdk";
 import { AssetFormDialog } from "./components/asset-form-dialog";
 import { DisposalDialog } from "./components/disposal-dialog";
 import { ScheduleTable } from "./components/schedule-table";
@@ -26,8 +28,10 @@ import { ScheduleTable } from "./components/schedule-table";
 export function AssetPage({ asset }: { asset: Asset }) {
   const navigate = useNavigate();
   const [dialog, setDialog] = useState<"edit" | "dispose" | "delete" | null>(null);
-  const undo = useUndoAssetDisposal();
-  const remove = useDeleteAsset();
+  const allowance = useQuery({ ...assetAllowanceQuery(asset.id), enabled: asset.allowance !== "none" });
+  const showError = (err: Error) => toast.error(apiErrorMessage(err));
+  const undo = useUndoAssetDisposal(showError);
+  const remove = useDeleteAsset(showError);
   const thisYear = Number(todayIso().slice(0, 4));
   const close = (open: boolean) => !open && setDialog(null);
 
@@ -37,7 +41,6 @@ export function AssetPage({ asset }: { asset: Asset }) {
         toast.success(`Anlage ${formatAssetNumber(asset.number)} gelöscht`);
         void navigate({ to: "/assets" });
       },
-      onError: (err) => toast.error(apiErrorMessage(err)),
     });
 
   return (
@@ -59,14 +62,19 @@ export function AssetPage({ asset }: { asset: Asset }) {
             <Trash2 /> Löschen
           </Button>
           {asset.disposalDate ? (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={undo.isPending}
-              onClick={() => undo.mutate(asset.id, { onSuccess: () => toast.success("Ausscheiden rückgängig gemacht"), onError: (err) => toast.error(apiErrorMessage(err)) })}
-            >
-              <RotateCcw /> Ausscheiden rückgängig
-            </Button>
+            <>
+              <Button variant="outline" size="sm" onClick={() => setDialog("dispose")}>
+                <Ban /> Ausscheiden bearbeiten
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={undo.isPending}
+                onClick={() => undo.mutate(asset.id, { onSuccess: () => toast.success("Ausscheiden rückgängig gemacht") })}
+              >
+                <RotateCcw /> Ausscheiden rückgängig
+              </Button>
+            </>
           ) : (
             <Button variant="outline" size="sm" onClick={() => setDialog("dispose")}>
               <Ban /> Ausscheiden
@@ -101,6 +109,24 @@ export function AssetPage({ asset }: { asset: Asset }) {
               </span>
             )}
           </Item>
+          {asset.isUsed && <Item label="Zustand">gebraucht gekauft</Item>}
+          {asset.allowance !== "none" && (
+            <Item label="Freibetrag">
+              {ALLOWANCE_LABELS[asset.allowance]}
+              {allowance.data?.amountCents != null && (
+                <>
+                  : <span className="tabular">{formatCents(allowance.data.amountCents)}</span> im Jahr {asset.acquisitionDate.slice(0, 4)}
+                  {allowance.data.preliminary && " (vorläufig)"}
+                </>
+              )}
+              {allowance.data?.preliminary && (
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  Endgültig erst, wenn der Jahresabschluss {asset.acquisitionDate.slice(0, 4)} fertig ist.
+                </span>
+              )}
+              <span className="mt-0.5 block text-xs text-muted-foreground">Bis {formatDate(retentionEnd(asset.acquisitionDate))} im Betrieb behalten.</span>
+            </Item>
+          )}
           <Item label="Ausgabe">
             {asset.expense ? (
               <Link to="/expenses/$id" params={{ id: asset.expense.id }} className="font-medium hover:underline">
@@ -112,13 +138,34 @@ export function AssetPage({ asset }: { asset: Asset }) {
           </Item>
           {asset.disposalDate && (
             <>
-              <Item label="Ausgeschieden am">{formatDate(asset.disposalDate)}</Item>
-              <Item label="Erlös">
-                <span className="tabular">{formatCents(asset.disposalProceedsCents ?? 0)}</span>
-                {(asset.disposalProceedsCents ?? 0) > 0 && (
-                  <span className="ml-2 text-xs text-muted-foreground">Erlös aus Anlagenverkauf — als Einnahme erfassen</span>
-                )}
+              <Item label="Ausgeschieden am">
+                {formatDate(asset.disposalDate)}
+                {asset.disposalKind && <span className="ml-2 text-xs text-muted-foreground">{DISPOSAL_KIND_LABELS[asset.disposalKind]}</span>}
               </Item>
+              {asset.disposalKind === "sold" && (
+                <Item label="Erlös">
+                  <span className="tabular">{formatCents(asset.disposalProceedsCents ?? 0)}</span> netto
+                  {asset.disposalDocument ? (
+                    <span className="ml-2 text-xs text-muted-foreground">
+                      Rechnung{" "}
+                      <Link to="/invoices/$id" params={{ id: asset.disposalDocument.id }} className="font-medium text-foreground tabular hover:underline">
+                        {asset.disposalDocument.number}
+                      </Link>
+                    </span>
+                  ) : asset.disposalIncomplete ? (
+                    <span className="mt-1 block text-xs text-warning">
+                      Zahlungsdatum/USt-Satz fehlt: der Erlös ist in EAR und UVA nicht enthalten.{" "}
+                      <button type="button" className="underline underline-offset-2" onClick={() => setDialog("dispose")}>
+                        Ergänzen
+                      </button>
+                    </span>
+                  ) : (
+                    <span className="ml-2 text-xs text-muted-foreground">
+                      {formatBp(asset.disposalTaxRateBp ?? 0)} USt · {asset.disposalPaidAt ? `bezahlt am ${formatDate(asset.disposalPaidAt)}` : "noch nicht bezahlt"}
+                    </span>
+                  )}
+                </Item>
+              )}
             </>
           )}
           {asset.notes && <Item label="Notizen"><span className="whitespace-pre-wrap">{asset.notes}</span></Item>}

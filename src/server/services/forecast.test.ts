@@ -7,8 +7,8 @@ import { clients, documentItems, documents, expenseLines, expenses, type NewClie
 import { buildForecast, paymentDelays, updateForecastSettings } from "./forecast";
 import { createRecurringExpense, linkExpense, unlinkExpense, updateRecurringExpense } from "./recurring-expenses";
 import { createRecurring } from "./recurring";
-import { updateSettings } from "./settings";
-import { setTaxStatus } from "./tax-status";
+import { updateSettings } from "./settings-write";
+import { setTaxStatus } from "./tax-status-write";
 
 const TODAY = "2026-10-13";
 let clientNo = 0;
@@ -268,6 +268,15 @@ describe("unpaid expenses", () => {
     expect(f.overdueBucket.outCents).toBe(12000);
     expect(f.kpis.outOverdue).toBe(12000);
     expect(f.monthly[0]!.outCents).toBe(12000 * 2 + 10000);
+  });
+
+  test("a supplier's credit comes in, its VAT is paid back", () => {
+    const db = setup();
+    setTaxStatus(db, { smallBusiness: true });
+    addExpense(db, { netCents: -10000, taxCents: -2000, grossCents: -12000 }, [{ netCents: -10000, taxCents: -2000 }]);
+    const f = buildForecast(db, out);
+    expect(f.entries).toMatchObject([{ source: "expense", direction: "in", expectedDate: "2026-10-30", grossCents: 12000, taxCents: 2000 }]);
+    expect(f.monthly[0]).toMatchObject({ inCents: 12000, outCents: 0 });
   });
 });
 

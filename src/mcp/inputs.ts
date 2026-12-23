@@ -99,3 +99,8 @@ export async function buildItems(ctx: ToolContext, items: ItemInput[]): Promise<
   }
   return out;
 }
+
+/** Category description: meals with clients are the default, the fully deductible category only when the user says so; car leasing isn't rent (VAT). */
+export const CATEGORY_HINT =
+  "Restaurant/meals: bewirtung (50 % deductible); bewirtung_voll only when the user says it was a working meal with own employees or part of a service sold. " +
+  "Car: kfz (fuel, service, insurance), kfz_leasing (leasing instalments); leased or rented devices and rooms: miete";

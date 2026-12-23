@@ -18,7 +18,7 @@ import {
   listInboxItems,
   recoverStaleConverting,
 } from "./receipt-inbox";
-import { updateSettings } from "./settings";
+import { updateSettings } from "./settings-write";
 
 const root = mkdtempSync(join(tmpdir(), "nesev-inbox-test-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));

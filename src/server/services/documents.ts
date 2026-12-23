@@ -26,6 +26,8 @@ import { bumpArticleUsage, existingArticleIds } from "./articles";
 import { creditedCentsByInvoice, invoicePaymentState, invoicePaymentStates, lastPaymentDate, paidCentsForDocument } from "./bank";
 import { clientSnapshot, getClient } from "./clients";
 import { getSettings, sellerSnapshot } from "./settings";
+import { serviceDateOf } from "./tax";
+import { guardFilings, openZmWarning } from "./tax-filings";
 import { taxStatusAt } from "./tax-status";
 
 // Business rules for offers, invoices and credit notes.
@@ -296,7 +298,7 @@ export function deleteDocument(db: DbOrTx, id: number): void {
  * Rendering the frozen PDF happens afterwards (see routes/documents.ts) and never rolls this back.
  */
 export function finalizeDocument(db: DbOrTx, id: number): DocumentDetail {
-  db.transaction((tx) => {
+  guardFilings(db, (tx) => {
     const doc = getRow(tx, id);
     if (doc.status !== "draft") throw conflict("Beleg ist bereits finalisiert");
     const client = getClient(tx, doc.clientId);
@@ -384,7 +386,12 @@ export const SMALL_INVOICE_MAX_CENTS = 40_000;
 export function finalizeWarnings(db: DbOrTx, id: number): string[] {
   const doc = getRow(db, id);
   const warnings: string[] = [];
-  if (doc.status !== "draft" || doc.type === "credit_note") return warnings;
+  if (doc.status !== "draft") return warnings;
+  if (doc.taxMode === "EU_REVERSE_CHARGE" && doc.type !== "offer") {
+    const zm = openZmWarning(db, serviceDateOf(doc, doc.parentId == null ? null : getRow(db, doc.parentId)));
+    if (zm) warnings.push(zm);
+  }
+  if (doc.type === "credit_note") return warnings;
   const client = getClient(db, doc.clientId);
   if (!client) return warnings;
   const s = getSettings(db);
@@ -467,7 +474,7 @@ export function changeStatus(db: DbOrTx, id: number, { action, paidAt }: Omit<Do
         return { status: doc.sentAt ? "sent" : "final", paidAt: null };
     }
   })();
-  db.update(documents).set(set).where(eq(documents.id, id)).run();
+  guardFilings(db, (tx) => tx.update(documents).set(set).where(eq(documents.id, id)).run());
   return getDocument(db, id);
 }
 
