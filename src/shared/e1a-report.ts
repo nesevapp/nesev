@@ -112,7 +112,7 @@ export interface E1aInput {
   sources: ReadonlyMap<string, E1aSource[]>;
   /** one text per asset sale of the year whose proceeds are missing in the EAR (isDisposalIncomplete) */
   incompleteSales: readonly string[];
-  /** one text per expense that also counts through the AfA of its asset (EarReport.deductedTwice) */
+  /** one text per expense that certainly also counts through the AfA of its asset (EarReport.deductedTwice) */
   deductedTwice: readonly string[];
   today: string;
 }

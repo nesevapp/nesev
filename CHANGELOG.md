@@ -28,7 +28,7 @@ they are called out here, and database migrations always run automatically on st
 - **Year-end checklist:** missing UVAs and ZMs, receipts, unmatched bank transactions, drafts, payments around New Year.
 - **Warning when an asset is deducted twice:** if you change an expense from „Anlagegüter“ to another category while its
   asset still exists, the cost counted at once and through the AfA. The editor, EAR, checklist and assistant now say so, and
-  the E1 file is blocked until it is fixed.
+  the E1 file is blocked until it is fixed. If only part of a receipt seems affected, it is just a warning.
 - Filing or reopening a year shows which other filed returns change with it, before you confirm.
 - Kleinunternehmer: hint on the Erwerbsschwelle (11.000 €) for goods from other EU countries.
 - Switching from Ist to Soll with open invoices now warns: nesev doesn't move their VAT to the first period after the

@@ -60,7 +60,7 @@ export function computeE1a(db: DbOrTx, year: number, today = todayIso(), known?:
       smallBusiness: status.smallBusinessThroughout(from, to) ? "all" : status.smallBusinessSometime(from, to) ? "part" : "none",
       sources: sourcesByKz(ear, report),
       incompleteSales: incompleteSaleErrors(ear.incompleteSales, "E 1a (KZ 9060)"),
-      deductedTwice: ear.deductedTwice.map((e) => e.warning),
+      deductedTwice: ear.deductedTwice.filter((e) => e.kind === "all").map((e) => e.warning),
       today,
     });
   });

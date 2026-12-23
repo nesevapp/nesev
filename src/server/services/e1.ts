@@ -35,7 +35,7 @@ export function computeE1(db: DbOrTx, year: number, today: string): E1View {
       empty: nothingRecorded(ear),
     });
     // errors of the E 1a already
-    const known = new Set([...ear.incompleteSales, ...ear.deductedTwice].map((x) => x.warning));
+    const known = new Set([...ear.incompleteSales, ...ear.deductedTwice.filter((e) => e.kind === "all")].map((x) => x.warning));
     const earWarnings = ear.warnings.filter((w) => !known.has(w));
     return { ...e1, dueDate: annualDueDate(year), recordWarnings: [...earWarnings, ...(report.supported ? report.warnings : [])] };
   });

@@ -85,7 +85,10 @@ describe("part of an expense", () => {
     t.asset(e.id, 260_000);
     expect(t.twice()).toEqual([]);
     t.change(e.id, [{ category: "anlagen", netCents: 150_000 }, { category: "hardware_gwg", netCents: 110_000 }]);
-    expect(t.twice()[0]!.warning).toContain("Ein Teil der Kosten zählt doppelt");
+    expect(t.twice()[0]!.warning).toContain("Ein Teil der Kosten zählt vermutlich doppelt");
+    const e1a = computeE1a(t.db, 2026, TODAY); // a guess: warned, not blocked
+    expect(e1a.supported && e1a.errors.some((x) => x.text.includes("doppelt"))).toBe(false);
+    expect(computeEar(t.db, 2026).warnings.join()).toContain("vermutlich doppelt");
   });
 
   test("two assets: the one of the moved line is left", () => {
@@ -105,6 +108,14 @@ describe("part of an expense", () => {
     const f = t.expense([{ category: "anlagen", netCents: 150_000 }, { category: "kfz", netCents: 60_000, deductibleBp: 0 }]);
     t.asset(f.id, 210_000);
     expect(t.twice()).toHaveLength(2);
+  });
+
+  test("a private asset on the same receipt doesn't hide it", () => {
+    const t = setup();
+    const e = t.expense([{ category: "anlagen", netCents: 150_000 }, { category: "hardware_gwg", netCents: 60_000 }]);
+    t.asset(e.id, 150_000, { businessShareBp: 0 });
+    t.asset(e.id, 60_000);
+    expect(t.twice()).toHaveLength(1);
   });
 
   test("no false alarm: other costs on the receipt, incidental costs, a credit taken off, VAT that isn't deductible", () => {

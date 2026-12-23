@@ -598,6 +598,8 @@ export interface DeductedTwice {
   id: number;
   number: string;
   assets: { id: number; number: string; name: string }[];
+  /** "part" is a guess from the amounts (deductedTwice in shared/expenses.ts) */
+  kind: "all" | "part";
   /** German, with both ways out */
   warning: string;
 }
@@ -620,7 +622,7 @@ export function expensesDeductedTwice(db: DbOrTx, status: TaxStatusTimeline = lo
       if (!kind) return [];
       const number = e.number || e.supplierName || "Ausgabe";
       const assets = links.map((a) => ({ id: a.id, number: formatAssetNumber(a.number), name: a.name }));
-      return [{ id: e.id, number, assets, warning: `${number}: ${deductedTwiceText(kind, assets.map((a) => `${a.number} ${a.name}`))}` }];
+      return [{ id: e.id, number, assets, kind, warning: `${number}: ${deductedTwiceText(kind, assets.map((a) => `${a.number} ${a.name}`))}` }];
     });
 }
 

@@ -170,7 +170,7 @@ function build(data: TaxData, year: number, today: string, lastBackup: string | 
   if (ear.incompleteSales.length)
     add("disposals", "todo", count(ear.incompleteSales.length, "Anlagenverkauf ist unvollständig", "Anlagenverkäufe sind unvollständig"), "Zahlungsdatum oder USt-Satz fehlt, der Erlös zählt deshalb noch nicht.", ear.incompleteSales.map((a) => ({ label: `${a.number} ${a.name}`, target: { kind: "asset", id: a.id } })));
   for (const e of ear.deductedTwice)
-    add(`deducted-twice-${e.id}`, "todo", "Eine Ausgabe zählt doppelt", e.warning, [
+    add(`deducted-twice-${e.id}`, e.kind === "all" ? "todo" : "info", e.kind === "all" ? "Eine Ausgabe zählt doppelt" : "Eine Ausgabe zählt vielleicht doppelt", e.warning, [
       { label: e.number, target: { kind: "expense", id: e.id } },
       ...e.assets.map((a): ChecklistLink => ({ label: `${a.number} ${a.name}`, target: { kind: "asset", id: a.id } })),
     ]);

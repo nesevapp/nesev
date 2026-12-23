@@ -385,13 +385,14 @@ type CostLine = { netCents: number; taxCents: number; deductibleBp: number; busi
  * after the asset was made): the AfA then deducts it a second time.
  * - "all": there are assets, but no line is capitalized (anlagen) any more.
  * - "part": some lines still are, and what the assets cost beyond them is exactly the cost of one or more other lines
- *   (net or gross: the new category may change what is deductible). Any other difference proves nothing (incidental costs from another receipt, a credit taken off the asset,
- *   costs rounded or changed by hand), so it isn't reported.
+ *   (as booked or net: anlagen deducts all of the VAT, the new category maybe not). It can still be chance, so this one
+ *   only warns and doesn't block the E 1a. Any other difference proves nothing (incidental costs from another receipt, a
+ *   credit taken off the asset, costs rounded or changed by hand), so it isn't reported.
  * Null: nothing is deducted twice. An expense without lines or with nothing deducted is in no report.
  */
 export function deductedTwice(lines: readonly CostLine[], treatment: VatTreatment, smallBusiness: boolean, assets: readonly { costCents: number; businessShareBp: number }[]): "all" | "part" | null {
-  // a private asset has no AfA to deduct
-  const assetCents = assets.filter((a) => a.businessShareBp > 0).reduce((t, a) => t + a.costCents, 0);
+  if (!assets.some((a) => a.businessShareBp > 0)) return null; // private: no AfA to deduct
+  const assetCents = assets.reduce((t, a) => t + a.costCents, 0);
   const expensed = lines.filter((l) => !isCapitalized(l.category) && splitExpenseLine(l, treatment, smallBusiness).costCents > 0);
   if (assetCents <= 0 || !expensed.length) return null;
   const cost = (l: CostLine) => acquisitionCostCents(l, treatment, smallBusiness);
@@ -399,7 +400,7 @@ export function deductedTwice(lines: readonly CostLine[], treatment: VatTreatmen
   if (!capitalized.length) return "all";
   const beyond = assetCents - capitalized.reduce((t, l) => t + cost(l), 0);
   if (beyond <= 0) return null;
-  const costs = expensed.map((l) => [...new Set([cost(l), cost({ ...l, deductibleBp: 0 }), cost({ ...l, deductibleBp: BP_SCALE })])]);
+  const costs = expensed.map((l) => [...new Set([cost(l), cost({ ...l, deductibleBp: BP_SCALE })])]);
   // on a long receipt some combination would fit by chance: only single lines, or all of them as booked
   if (costs.length > MAX_COMBINED_LINES) return costs.some((c) => c.includes(beyond)) || costs.reduce((t, c) => t + c[0]!, 0) === beyond ? "part" : null;
   let sums = new Set([0]);
@@ -415,7 +416,7 @@ export function deductedTwiceText(kind: "all" | "part", assets: readonly string[
   const many = assets.length > 1;
   return kind === "all"
     ? `Die Kosten zählen doppelt: sofort als Ausgabe und noch einmal über die Abschreibung von ${list}. Stell die Kategorie der Ausgabe wieder auf „${categoryLabel(CAPITALIZED_CATEGORY)}“, oder lösche ${many ? "die Anlagen" : "die Anlage"} im Anlagenverzeichnis.`
-    : `Ein Teil der Kosten zählt doppelt: Eine Position ist sofort als Ausgabe gebucht und steckt auch in den Anschaffungskosten von ${list}. Stell die Kategorie der Position auf „${categoryLabel(CAPITALIZED_CATEGORY)}“, oder zieh ihren Betrag bei der Anlage ab. Gibt es für die Position eine eigene Anlage, lösche sie.`;
+    : `Ein Teil der Kosten zählt vermutlich doppelt: sofort als Ausgabe und noch einmal in den Anschaffungskosten von ${list}. Bitte prüfen. Wenn ja, stell die Kategorie der Position auf „${categoryLabel(CAPITALIZED_CATEGORY)}“, oder zieh ihren Betrag bei der Anlage ab. Gibt es für die Position eine eigene Anlage, lösche sie.`;
 }
 
 /** Back-calculate net and tax from a gross amount ("Brutto-Eingabe"): gross 1200 @ 20 % → { net 1000, tax 200 }. */
