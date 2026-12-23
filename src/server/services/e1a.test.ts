@@ -175,15 +175,16 @@ describe("Beilage E 1a", () => {
     expect(computeE1a(t.db, 2024, TODAY)).toMatchObject({ supported: false });
   });
 
-  test("Betriebskosten and repairs in 9230, only rent in 9180", () => {
+  test("Betriebskosten and repairs in 9230, only rent and leasing in 9180, commissions in 9190", () => {
     const t = setup();
     t.invoice(t.at, 5000, "2025-02-10", "2025-02-20");
     t.cost("Vermieter", "miete", 600, "2025-03-01");
     t.cost("Energie AG", "betriebskosten", 200, "2025-03-01");
     t.cost("Tischler", "instandhaltung", 100, "2025-03-01");
+    t.cost("Plattform", "provisionen", 100, "2025-03-01");
     t.answer(BASE);
-    // 5,000 − 600 − 300 = 4,100; 15 % = 615
-    expect(amounts(t.e1a())).toMatchObject({ "9180": 600, "9230": 300, "9221": 615 });
+    // 5,000 − 600 − 300 − 100 = 4,000; 15 % = 600
+    expect(amounts(t.e1a())).toMatchObject({ "9180": 600, "9190": 100, "9230": 300, "9221": 600 });
     expect(amounts(t.e1a())).not.toHaveProperty("9150");
   });
 

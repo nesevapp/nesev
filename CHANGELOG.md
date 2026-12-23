@@ -39,7 +39,8 @@ they are called out here, and database migrations always run automatically on st
 - With mixed use, sold and scrapped assets are treated differently than before. **Compare the EAR of years you already
   filed**, especially with sold or scrapped assets, Bewirtung or supplier credits.
 - „Instandhaltung & Reparaturen“ goes to KZ 9230 (9150 is for buildings only). New category „Betriebskosten & Energie“;
-  „Miete“ is only the rent itself. The profit stays the same.
+  „Miete, Pacht & Leasing“ no longer includes them. New category „Provisionen & Lizenzgebühren“ (KZ 9190); car leasing
+  goes to „Miete, Pacht & Leasing“ (KZ 9180). The profit stays the same.
 - Marking a partly paid invoice as paid shows the rest that then counts as received.
 - New warnings: foreign VAT booked as Vorsteuer, Vorsteuer correction when the Kleinunternehmer status changes, credit
   notes without a refund, home furniture next to the Arbeitsplatzpauschale.

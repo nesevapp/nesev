@@ -280,10 +280,12 @@ Sources: form E 1a 2025 with its Ausfüllhilfe E 2, BMF schema and „Prüfungen
     interest income are „übrige Erträge“ (E 2 2025 Anm. 23). nesev can't record them, so profit, Gewinnfreibetrag and the
     E 1 file would be too low; the E1a card says so and that the return then has to be typed in by hand.
 47. **Kennzahlen nesev doesn't separate.** Interest on business loans belongs in KZ 9220 (Anm. 45), maintenance of an
-    own business building in 9150 (Anm. 33.1, buildings only); both end up in 9230 (Anm. 53). „Miete & Pacht“ is KZ 9180,
+    own business building in 9150 (Anm. 33.1, buildings only); both end up in 9230 (Anm. 53). „Miete, Pacht & Leasing“ is KZ 9180,
     which is rent, lease and leasing without heating, electricity, cleaning and Betriebskosten (Anm. 37): those have the
     category „Betriebskosten & Energie“ (9230). Costs booked under the category when it was still called „Miete &
-    Betriebskosten“ stay in 9180 until they are moved. The profit is the same either way.
+    Betriebskosten“ stay in 9180 until they are moved. „Provisionen & Lizenzgebühren“ is
+    KZ 9190 (Anm. 38). Open: whether software subscriptions are Lizenzgebühren (9190) or other costs; nesev has them in
+    9230. The profit is the same either way.
 
 ## UVA: open questions
 

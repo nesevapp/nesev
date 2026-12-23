@@ -125,14 +125,24 @@ export const EXPENSE_CATEGORIES = [
   { key: "buero", label: "Büromaterial", group: "Betrieb", e1aKz: "9230", defaultDeductibleBp: 10000 },
   { key: "telefon_internet", label: "Telefon & Internet", group: "Betrieb", e1aKz: "9230", defaultDeductibleBp: 10000 },
   {
+    // E 2 2025 Anm. 38: commissions to third parties and licence fees. Whether software subscriptions are licence fees
+    // isn't said there; they stay in software_abos (9230)
+    key: "provisionen",
+    label: "Provisionen & Lizenzgebühren",
+    group: "Betrieb",
+    e1aKz: "9190",
+    defaultDeductibleBp: 10000,
+    hint: "Provisionen an Vermittler oder Plattformen, Gebühren für Rechte und Patente. Software und Abos haben eine eigene Kategorie",
+  },
+  {
     // KZ 9180 is rent, lease and leasing only; heating, electricity, cleaning and Betriebskosten belong in 9230 (E 2
     // 2025 Anm. 37 and 53)
     key: "miete",
-    label: "Miete & Pacht",
+    label: "Miete, Pacht & Leasing",
     group: "Betrieb",
     e1aKz: "9180",
     defaultDeductibleBp: 10000,
-    hint: "Geschäftsräume, Coworking oder gemietete Geräte. Betriebskosten, Strom und Heizung haben eine eigene Kategorie. Nicht für die eigene Wohnung",
+    hint: "Geschäftsräume, Coworking oder gemietete Geräte. Auch Auto-Leasing (beim PKW ohne Vorsteuerabzug, außer E-Auto / Fiskal-LKW). Betriebskosten, Strom und Heizung haben eine eigene Kategorie. Nicht für die eigene Wohnung",
   },
   {
     key: "betriebskosten",
@@ -158,7 +168,7 @@ export const EXPENSE_CATEGORIES = [
     group: "Reise & Fahrzeug",
     e1aKz: "9170",
     defaultDeductibleBp: 0,
-    hint: "PKW: kein Vorsteuerabzug (außer E-Auto / Fiskal-LKW)",
+    hint: "Treibstoff, Service, Versicherung. PKW: kein Vorsteuerabzug (außer E-Auto / Fiskal-LKW). Leasingraten gehören zu „Miete, Pacht & Leasing“",
   },
   {
     key: "bewirtung",

@@ -318,7 +318,7 @@ describe("no file, or a warning", () => {
     t.answer(2025, { ...BASE, ...SIMPLE, employers: 0, worksAtHome: true, claimsStudy: false, otherBusinessRoom: "no", otherJobWorkplace: false });
     expect(t.errors()).toEqual([]);
     const w = t.warnings();
-    for (const text of ["unvollständige Ausgabe", "Miete & Pacht", "von Hand kürzen"]) expect(w.filter((x) => x.includes(text))).toHaveLength(1);
+    for (const text of ["unvollständige Ausgabe", "Miete, Pacht & Leasing", "von Hand kürzen"]) expect(w.filter((x) => x.includes(text))).toHaveLength(1);
     expect(new Set(w).size).toBe(w.length);
     // not on the card: the page shows them at the top
     expect(t.e1().warnings).toEqual([]);

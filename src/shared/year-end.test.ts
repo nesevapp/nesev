@@ -106,8 +106,8 @@ describe("Arbeitsplatzpauschale", () => {
   });
   test("booked rent next to it warns", () => {
     const a = { ...NO_PLACE, ...home, otherJobWorkplace: false };
-    expect(run(ear(2026, { "9040": 100, "9180": 50 }, { miete: 50 }), a).warnings.join()).toMatch(/„Miete & Pacht“ sind \D*50,00/);
-    expect(run(ear(2026, { "9040": 100, "9180": 50, "9230": 20 }, { miete: 50, betriebskosten: 20 }), a).warnings.join()).toMatch(/„Miete & Pacht“ und „Betriebskosten & Energie“ sind \D*70,00/);
+    expect(run(ear(2026, { "9040": 100, "9180": 50 }, { miete: 50 }), a).warnings.join()).toMatch(/„Miete, Pacht & Leasing“ sind \D*50,00/);
+    expect(run(ear(2026, { "9040": 100, "9180": 50, "9230": 20 }, { miete: 50, betriebskosten: 20 }), a).warnings.join()).toMatch(/„Miete, Pacht & Leasing“ und „Betriebskosten & Energie“ sind \D*70,00/);
   });
 });
 

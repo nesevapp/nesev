@@ -233,6 +233,8 @@ describe("category rules", () => {
     ["Softwarewartung Jahreslizenz ERP", "software_abos"],
     ["Mustermann Steuerberatung GmbH\nJahresabschluss 2025", "beratung"],
     ["Gasthaus Zur Post\n2x Getränke", "bewirtung"],
+    ["Freelancer-Plattform\nVermittlungsprovision Oktober", "provisionen"],
+    ["Autobank\nLeasingrate November", "miete"],
     ["Hausverwaltung Berger\nMiete Lokal 3 inkl. Betriebskosten", "miete"],
     ["Hausverwaltung Berger\nAbrechnung der Betriebskosten 2025", "betriebskosten"],
   ];
