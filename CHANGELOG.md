@@ -7,6 +7,11 @@ they are called out here, and database migrations always run automatically on st
 
 ## [Unreleased]
 
+## [0.2.0] – 2026-12-24
+
+Year-end tax returns and a lock for filed periods. **Some figures of past periods change** (see Changed and Fixed): make
+a backup before updating, then compare the years and UVAs you already filed.
+
 ### Added
 
 - **Abgegebene Zeiträume sperren:** mark a UVA, ZM or year as filed; the reported figures are frozen. Any change that
@@ -218,7 +223,8 @@ user interface is German.
   security headers and a Content Security Policy for the web app; uploaded files typed by content. See
   [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/nesevapp/nesev/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/nesevapp/nesev/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/nesevapp/nesev/compare/v0.1.5...v0.2.0
 [0.1.5]: https://github.com/nesevapp/nesev/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/nesevapp/nesev/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/nesevapp/nesev/compare/v0.1.2...v0.1.3
