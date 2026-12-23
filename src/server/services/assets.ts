@@ -461,12 +461,13 @@ export interface AssetLink {
   name: string;
   expenseId: number;
   costCents: number;
+  businessShareBp: number;
 }
 
 /** Assets bought with an expense (for the hints in the expense editor and list). */
 export function assetLinks(db: DbOrTx): AssetLink[] {
   return db
-    .select({ id: fixedAssets.id, number: fixedAssets.number, name: fixedAssets.name, expenseId: fixedAssets.expenseId, costCents: fixedAssets.costCents })
+    .select({ id: fixedAssets.id, number: fixedAssets.number, name: fixedAssets.name, expenseId: fixedAssets.expenseId, costCents: fixedAssets.costCents, businessShareBp: fixedAssets.businessShareBp })
     .from(fixedAssets)
     .where(sql`${fixedAssets.expenseId} is not null`)
     .orderBy(asc(fixedAssets.number))

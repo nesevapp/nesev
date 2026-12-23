@@ -207,7 +207,7 @@ function build(data: TaxData, year: number, today: string, lastBackup: string | 
 
   // ── VAT ──
   statusItem(db, from, to, add);
-  if (data.status.smallBusinessSometime(from, to)) acquisitionThreshold(db, from, to, add);
+  if (data.status.smallBusinessSometime(from, to)) acquisitionThreshold(db, year, add);
   returnsItem(data, year, "uva", today, add);
   returnsItem(data, year, "zm", today, add);
 
@@ -233,23 +233,33 @@ function formErrors(e1a: E1aResult, add: Add) {
  * Kleinunternehmer near the Erwerbsschwelle (ACQUISITION_THRESHOLD_CENTS): what was bought from suppliers in other EU
  * countries, without reverse charge (services). Which of it was goods isn't known, so this only points at the limit.
  */
-function acquisitionThreshold(db: DbOrTx, from: string, to: string, add: Add) {
-  const rows = db
+function acquisitionThreshold(db: DbOrTx, year: number, add: Add) {
+  const bought = (y: number) => euPurchases(db, `${y}-01-01`, `${y}-12-31`);
+  const rows = bought(year);
+  const sum = (list: typeof rows) => list.reduce((t, e) => t + e.netCents, 0);
+  const cents = sum(rows);
+  // above it last year: every purchase of this year is taxed, however small
+  const before = rows.length ? sum(bought(year - 1)) : 0;
+  const overBefore = before > ACQUISITION_THRESHOLD_CENTS;
+  if (!overBefore && cents < ACQUISITION_THRESHOLD_CENTS * SMALL_BUSINESS_WARN_RATIO) return;
+  add(
+    "acquisition-threshold",
+    "info",
+    `Einkäufe aus anderen EU-Ländern: ${formatCents(cents)}${overBefore ? `, im Vorjahr ${formatCents(before)}` : ""}`,
+    `Als Kleinunternehmer musst du Waren aus anderen EU-Ländern selbst versteuern, sobald sie im Vorjahr oder in diesem Jahr zusammen ${formatCents(ACQUISITION_THRESHOLD_CENTS)} netto überschreiten (Erwerbsschwelle, Art. 1 Abs. 4 UStG). Dienstleistungen, neue Fahrzeuge und verbrauchsteuerpflichtige Waren zählen dafür nicht. nesev weiß nicht, was davon Waren waren: Bitte prüfen. ${overBefore ? "Waren es im Vorjahr mehr, ist heuer jeder Wareneinkauf" : "Ab dem Einkauf, mit dem du darüber kommst, ist es"} ein innergemeinschaftlicher Erwerb.`,
+    rows.map((e) => ({ label: `${e.number || e.supplier}, ${formatCents(e.netCents)}`, target: { kind: "expense", id: e.id } })),
+  );
+}
+
+/** Expenses from other EU countries without reverse charge. */
+function euPurchases(db: DbOrTx, from: string, to: string) {
+  return db
     .select({ id: expenses.id, number: expenses.number, supplier: expenses.supplierName, country: expenses.supplierCountry, netCents: expenses.netCents })
     .from(expenses)
     .where(and(between(expenses.issueDate, from, to), ne(expenses.vatTreatment, "reverse_charge")))
     .orderBy(asc(expenses.issueDate), asc(expenses.id))
     .all()
     .filter((e) => e.country.toUpperCase() !== "AT" && isEuCountry(e.country) && e.netCents !== 0);
-  const cents = rows.reduce((t, e) => t + e.netCents, 0);
-  if (cents < ACQUISITION_THRESHOLD_CENTS * SMALL_BUSINESS_WARN_RATIO) return;
-  add(
-    "acquisition-threshold",
-    "info",
-    `Einkäufe aus anderen EU-Ländern: ${formatCents(cents)}`,
-    `Als Kleinunternehmer musst du Waren aus anderen EU-Ländern selbst versteuern, sobald sie im Vorjahr oder in diesem Jahr zusammen ${formatCents(ACQUISITION_THRESHOLD_CENTS)} netto überschreiten (Erwerbsschwelle, Art. 1 Abs. 4 UStG). Dienstleistungen, neue Fahrzeuge und verbrauchsteuerpflichtige Waren zählen dafür nicht. nesev weiß nicht, was davon Waren waren: Bitte prüfen. Ab dem Einkauf, mit dem du darüber kommst, ist es ein innergemeinschaftlicher Erwerb.`,
-    rows.map((e) => ({ label: `${e.number || e.supplier}, ${formatCents(e.netCents)}`, target: { kind: "expense", id: e.id } })),
-  );
 }
 
 const FURNITURE_RE = /möbel|moebel|\bmöbl|schreibtisch|arbeitstisch|bürotisch|\btisch\b|stuhl|sessel|hocker|\bregal|kommode|schrank|lampe|leuchte|beleuchtung|einrichtungsgegenst|büroeinrichtung|teppich|ikea|xxxlutz|kika\b/i;

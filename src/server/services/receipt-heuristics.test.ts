@@ -240,6 +240,8 @@ describe("category rules", () => {
     ["Mobility GmbH\nFahrzeugleasing Dezember", "kfz_leasing"],
     ["Autohaus Wiesinger\nKFZ-Service, Leasingvertrag 4711", "kfz"],
     ["Autohaus Wiesinger\nReparatur Bremsen\nKauf, Leasing, Versicherung", "kfz"],
+    ["LeasePlan\nLeasingrate Mai", "kfz_leasing"],
+    ["Arval Austria\nFull-Service-Leasing Rate Mai, Kia EV6", "kfz_leasing"],
     ["Technikleasing GmbH\nLeasingrate Notebook 3/36, automatische Abbuchung", "miete"],
     ["Bürotechnik Huber\nLeasingvertrag Kopierer", "miete"],
     ["Hausverwaltung Berger\nMiete Lokal 3 inkl. Betriebskosten", "miete"],

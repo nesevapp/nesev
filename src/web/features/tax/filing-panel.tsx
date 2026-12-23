@@ -380,7 +380,7 @@ function ReopenDialog({ filing, name, onClose }: { filing: TaxFiling; name: stri
   const confirmed = isEmptyZm(filing.kind, filing.figures);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    reopen.mutate({ id: filing.id, reason }, { onSuccess: onClose });
+    reopen.mutate({ id: filing.id, reason }, { onSuccess: onClose, onError: (err) => isConflict(err) && onClose() });
   };
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>

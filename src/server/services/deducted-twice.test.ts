@@ -97,6 +97,16 @@ describe("part of an expense", () => {
     expect(t.twice()).toHaveLength(1);
   });
 
+  test("two of three lines are moved; the new category changes what is deductible", () => {
+    const t = setup();
+    const e = t.expense([{ category: "anlagen", netCents: 150_000 }, { category: "hardware_gwg", netCents: 60_000 }, { category: "hardware_gwg", netCents: 70_000 }, { category: "buero", netCents: 2_000 }]);
+    for (const c of [150_000, 60_000, 70_000]) t.asset(e.id, c);
+    expect(t.twice()).toHaveLength(1);
+    const f = t.expense([{ category: "anlagen", netCents: 150_000 }, { category: "kfz", netCents: 60_000, deductibleBp: 0 }]);
+    t.asset(f.id, 210_000);
+    expect(t.twice()).toHaveLength(2);
+  });
+
   test("no false alarm: other costs on the receipt, incidental costs, a credit taken off, VAT that isn't deductible", () => {
     for (const [smallBusiness, deductibleBp, unit] of [[false, 10000, 150_000], [false, 0, 180_000], [true, 10000, 180_000]] as const) {
       const t = setup(smallBusiness);
@@ -124,11 +134,12 @@ describe("part of an expense", () => {
 
 test("nothing deducted at once: no lines yet, or fully private", () => {
   const line = { netCents: 80_000, taxCents: 16_000, deductibleBp: 10000, category: "hardware_gwg" };
-  const asset = [{ costCents: 80_000 }];
+  const asset = [{ costCents: 80_000, businessShareBp: 10000 }];
   expect(deductedTwice([], "domestic", false, asset)).toBeNull();
   expect(deductedTwice([{ ...line, businessShareBp: 0 }], "domestic", false, asset)).toBeNull();
   expect(deductedTwice([{ ...line, businessShareBp: 6000 }], "domestic", false, asset)).toBe("all");
   expect(deductedTwice([{ ...line, businessShareBp: 10000 }], "domestic", false, [])).toBeNull();
+  expect(deductedTwice([{ ...line, businessShareBp: 10000 }], "domestic", false, [{ costCents: 80_000, businessShareBp: 0 }])).toBeNull(); // no AfA
 });
 
 test("Kleinunternehmer near the Erwerbsschwelle: a hint from 8,800 on, not for services or Austrian purchases", () => {
@@ -147,4 +158,31 @@ test("Kleinunternehmer near the Erwerbsschwelle: a hint from 8,800 on, not for s
     if (smallBusiness) expect(item()).toMatchObject({ state: "info", title: expect.stringMatching(/8\.800,00/), links: { length: 3 } });
     else expect(item()).toBeUndefined();
   }
+});
+
+test("Basispauschalierung: the AfA doesn't count, so the E 1a isn't blocked", () => {
+  const t = setup();
+  const e = t.expense([{ category: "anlagen", netCents: 150_000 }]);
+  t.asset(e.id, 150_000);
+  t.change(e.id, [{ category: "hardware_gwg", netCents: 150_000 }]);
+  const blocked = () => {
+    const r = computeE1a(t.db, 2026, TODAY);
+    if (!r.supported) throw new Error(r.reason);
+    return r.errors.some((x) => x.text.includes("zählen doppelt"));
+  };
+  expect(blocked()).toBe(true);
+  patchAnswers(t.db, 2026, { profitMethod: "basis" });
+  expect(blocked()).toBe(false);
+  expect(t.twice()).toHaveLength(1);
+});
+
+test("Erwerbsschwelle exceeded last year: any purchase of this year gets the hint", () => {
+  const t = setup(true);
+  const buy = (netCents: number, issueDate: string) =>
+    createExpense(t.db, { supplierName: "Lieferant", supplierCountry: "DE", vatTreatment: "none", issueDate, lines: [{ category: "wareneinkauf", description: "", netCents, taxRateBp: 0, taxCents: 0, deductibleBp: 10000 }] } as never);
+  const item = () => yearChecklist(t.db, 2026, { today: TODAY }).items.find((i) => i.key === "acquisition-threshold");
+  buy(1_500_000, "2025-05-01");
+  expect(item()).toBeUndefined();
+  buy(10_000, "2026-03-01");
+  expect(item()).toMatchObject({ title: expect.stringContaining("im Vorjahr"), links: { length: 1 } });
 });

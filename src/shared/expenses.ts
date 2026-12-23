@@ -384,22 +384,30 @@ type CostLine = { netCents: number; taxCents: number; deductibleBp: number; busi
  * Assets bought with an expense whose cost the expense also deducts at once (its lines were moved to another category
  * after the asset was made): the AfA then deducts it a second time.
  * - "all": there are assets, but no line is capitalized (anlagen) any more.
- * - "part": some lines still are, and what the assets cost beyond them is exactly the cost of one other line, or of all
- *   of them. Any other difference proves nothing (incidental costs from another receipt, a credit taken off the asset,
+ * - "part": some lines still are, and what the assets cost beyond them is exactly the cost of one or more other lines
+ *   (net or gross: the new category may change what is deductible). Any other difference proves nothing (incidental costs from another receipt, a credit taken off the asset,
  *   costs rounded or changed by hand), so it isn't reported.
  * Null: nothing is deducted twice. An expense without lines or with nothing deducted is in no report.
  */
-export function deductedTwice(lines: readonly CostLine[], treatment: VatTreatment, smallBusiness: boolean, assets: readonly { costCents: number }[]): "all" | "part" | null {
-  const assetCents = assets.reduce((t, a) => t + a.costCents, 0);
+export function deductedTwice(lines: readonly CostLine[], treatment: VatTreatment, smallBusiness: boolean, assets: readonly { costCents: number; businessShareBp: number }[]): "all" | "part" | null {
+  // a private asset has no AfA to deduct
+  const assetCents = assets.filter((a) => a.businessShareBp > 0).reduce((t, a) => t + a.costCents, 0);
   const expensed = lines.filter((l) => !isCapitalized(l.category) && splitExpenseLine(l, treatment, smallBusiness).costCents > 0);
   if (assetCents <= 0 || !expensed.length) return null;
   const cost = (l: CostLine) => acquisitionCostCents(l, treatment, smallBusiness);
   const capitalized = lines.filter((l) => isCapitalized(l.category));
   if (!capitalized.length) return "all";
   const beyond = assetCents - capitalized.reduce((t, l) => t + cost(l), 0);
-  const costs = expensed.map(cost);
-  return beyond > 0 && [...costs, costs.reduce((t, c) => t + c, 0)].includes(beyond) ? "part" : null;
+  if (beyond <= 0) return null;
+  const costs = expensed.map((l) => [...new Set([cost(l), cost({ ...l, deductibleBp: 0 }), cost({ ...l, deductibleBp: BP_SCALE })])]);
+  // on a long receipt some combination would fit by chance: only single lines, or all of them as booked
+  if (costs.length > MAX_COMBINED_LINES) return costs.some((c) => c.includes(beyond)) || costs.reduce((t, c) => t + c[0]!, 0) === beyond ? "part" : null;
+  let sums = new Set([0]);
+  for (const c of costs) sums = new Set([...sums, ...[...sums].flatMap((s) => c.map((x) => s + x))]);
+  return sums.has(beyond) ? "part" : null;
 }
+
+const MAX_COMBINED_LINES = 6;
 
 /** What is wrong and both ways out (German). `assets`: "AV-0001 Laptop". */
 export function deductedTwiceText(kind: "all" | "part", assets: readonly string[]): string {

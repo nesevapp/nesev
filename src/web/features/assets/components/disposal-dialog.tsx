@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useEffect, useState } from "react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { afaForYear, afaShare, bookValueAtYearEnd, businessDisposalOf, DISPOSAL_TAX_RATES_BP, type DisposalKind, disposalBookValueKz, formatAssetNumber, HALF_BUSINESS_SHARE_BP, isBusinessProperty, usedMoreThanSixMonths } from "@shared/assets";
@@ -35,8 +35,10 @@ export function DisposalDialog({ asset, open, onOpenChange }: { asset: Asset; op
   const [rate, setRate] = useState<Rate | null>(null);
   const [paidAt, setPaidAt] = useState("");
   // Reset only when the dialog opens: a refetched asset must not throw away what is being typed.
+  const opened = useRef(0);
   useEffect(() => {
     if (!open) return;
+    opened.current++;
     setKind(asset.disposalKind ?? "sold");
     setDate(asset.disposalDate ?? todayIso());
     setSource(asset.disposalDocument ? "invoice" : "manual");
@@ -82,16 +84,19 @@ export function DisposalDialog({ asset, open, onOpenChange }: { asset: Asset; op
     setProceeds(cents);
     setOwnProceeds(true);
   };
-  const submit = () =>
+  const submit = () => {
+    const openedAt = opened.current;
     dispose.mutate(
       { id: asset.id, json },
       {
         onSuccess: () => {
           toast.success(`Anlage ${formatAssetNumber(asset.number)} als ${sold ? "verkauft" : "ausgeschieden"} erfasst`);
-          onOpenChange(false);
+          // a late answer must not close the dialog if it was opened again meanwhile
+          if (opened.current === openedAt) onOpenChange(false);
         },
       },
     );
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

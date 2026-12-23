@@ -727,6 +727,8 @@ describe("record tools (updates, fixed costs, assets)", () => {
     // the deductible share follows the category: no input VAT on car leasing
     const car = await callTool("create_expense", { supplierName: "Autobank", issueDate: `${year}-03-02`, lines: [{ category: "kfz_leasing", net: 100 }] });
     expect(car.data.lines[0]).toMatchObject({ deductiblePercent: 0, deductibleVat: { cents: 0 }, businessExpense: { cents: 12000 } });
+    const electric = await callTool("update_expense", { id: car.data.id, category: "kfz_leasing", lines: [{ category: "kfz_leasing", net: 100, deductiblePercent: 100 }] });
+    expect(electric.data.lines[0]).toMatchObject({ deductiblePercent: 100, deductibleVat: { cents: 2000 } });
 
     const cat = await callTool("update_expense", { id, supplierInvoiceNumber: "R-1", category: "werbung" });
     expect(cat.isError).toBeFalsy();

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
@@ -19,13 +19,15 @@ import { DraftContext, SavingContext } from "./fields";
 import { ResultCard } from "./result-card";
 import { U1Card } from "./u1-card";
 
+/** Outside the page, so a refused entry is still there after a look at another tab. */
+const drafts = createDraftStore();
+
 /**
  * Jahresabschluss: questions, allowances, comparison, result. Each part is its own component and gets the same
  * response (`answers`, `report`), so a further part only needs a line here.
  */
 export function YearSection({ year, setYear }: { year: number; setYear: (y: number) => void }) {
   const { data, isPlaceholderData, error } = useQuery(taxYearQuery(year));
-  const [drafts] = useState(createDraftStore);
   const shownYear = useRef<number | null>(null);
   useEffect(() => {
     shownYear.current = year;

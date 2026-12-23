@@ -65,7 +65,7 @@ they are called out here, and database migrations always run automatically on st
   A cancelled and reissued invoice across two periods gets a warning. The hint „ZM noch nicht abgegeben“ also appears for
   imported and recurring invoices and in the assistant.
 - Undoing an invoice import says when an asset sale loses its proceeds with it.
-- Car costs entered through the assistant or MCP no longer deduct Vorsteuer by default.
+- Car costs entered through the assistant, MCP or „Ausgabe erfassen“ in Fixkosten no longer deduct Vorsteuer by default.
 - Under Istbesteuerung, Vorsteuer paid before the invoice date counts from the invoice date.
 - The Kleinunternehmer limit on the dashboard is measured net.
 - Kleinunternehmer who owe VAT anyway (e.g. reverse charge) no longer read „keine UVA erforderlich“.

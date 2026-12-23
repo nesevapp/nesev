@@ -283,10 +283,11 @@ const STRONG_CATEGORY_KEYWORDS: [ExpenseCategoryKey, RegExp][] = [
 
 // Leasing: a car has its own category (no input VAT), anything else is rent. An instalment is checked before the other
 // terms (the receipt may also say KFZ-Service or Notebook); a contract number alone isn't, workshops print it too.
-const LEASING_RATE = /leasing[\s-]?(raten?|entgelt|gebühr|zahlung|rechnung)|(monats)?rate\s[^\n]{0,30}leasing/i;
+const LEASING_RATE = /leasing[\s-]?(raten?|entgelt|gebühr|zahlung|rechnung)|\b(monats)?rate\s[^\n]{0,30}leasing/i;
 const LEASING = /leasing[\s-]?vertrag|(kfz|auto|pkw|fahrzeug|firmenwagen)[\s-]?leasing/i;
-const CAR = /\b(kfz|pkw|lkw|autos?|autobank|autohaus|autoleasing|motorrad|kombi|firmenwagen|e-auto|kennzeichen|fahrgestell\p{L}*)(?!\p{L})|fahrzeug|volkswagen|[sš]koda|porsche|mercedes|toyota|\b(bmw|audi|tesla|vw)\b|kilometer(leistung|stand)/iu;
-const leasingCategory = (text: string): ExpenseCategoryKey => (CAR.test(text) ? "kfz_leasing" : "miete");
+const CAR = /\b(kfz|pkw|lkw|autos?|autobank|autohaus|autoleasing|motorrad|kombi|firmenwagen|e-auto|kennzeichen|fahrgestell\p{L}*)(?!\p{L})|fahrzeug|volkswagen|[sš]koda|porsche|mercedes|toyota|\b(bmw|audi|tesla|vw|kia|hyundai|renault|dacia|opel|ford|peugeot|cupra|volvo|mazda|nissan|leaseplan|arval|ayvens)\b|kilometer(leistung|stand)/iu;
+// Without a word for a car it may still be one ("Leasingrate Mai"): too weak to override the model.
+const leasing = (text: string) => (CAR.test(text) ? rules<ExpenseCategoryKey>("kfz_leasing", 0.7) : rules<ExpenseCategoryKey>("miete", 0.45));
 
 const CATEGORY_KEYWORDS: [ExpenseCategoryKey, RegExp][] = [
   ["bewirtung", /gasthaus|gasthof|restaurant|wirtshaus|café|cafe|kaffeehaus|pizzeria|bistro|heuriger|trattoria|tisch\s*\d|bewirtung|speisen|getränke/i],
@@ -310,9 +311,9 @@ const CATEGORY_KEYWORDS: [ExpenseCategoryKey, RegExp][] = [
 ];
 
 export function findCategory(text: string): FieldSuggestion<ExpenseCategoryKey> | undefined {
-  if (LEASING_RATE.test(text)) return rules(leasingCategory(text), 0.7);
+  if (LEASING_RATE.test(text)) return leasing(text);
   for (const [key, re] of STRONG_CATEGORY_KEYWORDS) if (re.test(text)) return rules(key, 0.7);
-  if (LEASING.test(text)) return rules(leasingCategory(text), 0.7);
+  if (LEASING.test(text)) return leasing(text);
   for (const [key, re] of CATEGORY_KEYWORDS) if (re.test(text)) return rules(key, 0.45);
   return undefined;
 }

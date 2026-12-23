@@ -311,7 +311,11 @@ export function registerRecordWriteTools(server: McpServer, ctx: ToolContext) {
       const before = await call(ctx.api.expenses[":id"].$get({ param: idParam(id) }));
       const treatment = fields.vatTreatment ?? before.vatTreatment;
       let next: ApiLine[] | undefined = lines ? buildLines(lines, treatment, toApiLines(before)) : treatment !== before.vatTreatment ? adaptLines(toApiLines(before), before.vatTreatment, treatment) : undefined;
-      if (category) next = withCategory(next ?? toApiLines(before), category);
+      if (category) {
+        const given = next;
+        // a share given for a line stays
+        next = withCategory(next ?? toApiLines(before), category).map((l, i) => (lines?.[i]?.deductiblePercent !== undefined ? { ...l, deductibleBp: given![i]!.deductibleBp } : l));
+      }
       const after = await call(ctx.api.expenses[":id"].$put({ param: idParam(id), json: { ...given, ...(next && { lines: next }) } }));
       const changes = expenseChanges(before, after);
       const hint =

@@ -53,6 +53,9 @@ export function useReopenTaxFiling(on: FilingCallbacks = {}) {
       await invalidate("taxFilings");
       on.onSuccess?.(result);
     },
-    onError: on.onError,
+    onError: (err) => {
+      if (isConflict(err)) void invalidate("taxFilings"); // reopened elsewhere
+      on.onError?.(err);
+    },
   });
 }

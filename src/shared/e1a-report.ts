@@ -208,7 +208,8 @@ export function buildE1a({ report: r, answers: a, address, smallBusiness, source
       ...r.questions.filter((q) => q.scope === "e1a").map((q) => ({ kind: "open" as const, text: q.text, field: q.field })),
       // the book value is deducted (KZ 9210), the proceeds are missing
       ...incompleteSales.map((text) => ({ kind: "open" as const, text })),
-      ...deductedTwice.map((text) => ({ kind: "open" as const, text })),
+      // the flat rate covers the AfA, so nothing counts twice in this return
+      ...(r.method === "basis" ? [] : deductedTwice).map((text) => ({ kind: "open" as const, text })),
     ],
     warnings: [],
   };
