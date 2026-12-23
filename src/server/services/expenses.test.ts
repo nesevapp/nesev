@@ -263,8 +263,11 @@ describe("expenses service", () => {
     expect(readdirSync(join(dir, "receipts", "2026")).map((f) => `receipts/2026/${f}`)).toEqual([row.attachmentPath!]);
     // removed meanwhile: the new file is dropped and the upload fails with 404
     const pending = setExpenseAttachment(db, e.id, pdf("spät.pdf"), dir);
+    // caught before the delete: it may fail while that is still running (unhandled rejection otherwise).
+    // Not expect().rejects: Bun waits for the promise right there, before the delete.
+    const refused = pending.catch((err: Error) => err);
     await deleteExpense(db, e.id, dir);
-    await expect(pending).rejects.toThrow("Ausgabe nicht gefunden");
+    expect(String(await refused)).toContain("Ausgabe nicht gefunden");
     expect(readdirSync(join(dir, "receipts", "2026"))).toEqual([]);
     rmSync(dir, { recursive: true, force: true });
   });
