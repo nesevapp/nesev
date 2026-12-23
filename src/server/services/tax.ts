@@ -37,7 +37,7 @@ import type { DbOrTx } from "../db/client";
 import { bankMatches, bankTransactions, clients, documentItems, documents, expenseLines, expenses } from "../db/schema";
 import { businessDisposalOf, disposalBookValueKz, formatAssetNumber, GWG_LIMIT_CENTS, HALF_BUSINESS_SHARE_BP, isBusinessProperty } from "../../shared/assets";
 import { type AssetSale, type IncompleteSale, loadAssetSales, manualSales, manualSaleVatDate, splitAssetParts, toIncompleteSale } from "./asset-sales";
-import { afaEntries, ASSET_CATEGORY, expensesWithoutAsset, monthlyAfa } from "./assets";
+import { afaEntries, ASSET_CATEGORY, assetCreditText, expensesWithoutAsset, monthlyAfa } from "./assets";
 import { csvAmount, toCsv } from "./export";
 import { getSettings } from "./settings";
 import { smallBusinessChangeNote, type TaxStatusTimeline } from "../../shared/tax-status";
@@ -61,7 +61,8 @@ import { loadTaxStatus } from "./tax-status";
 // - ZM: EU reverse-charge invoices in the period of the service (end of the service period, else its start, else the
 //   issue date), independent of the basis: "Eine spätere Rechnungsausstellung hat keine Auswirkung auf den
 //   maßgeblichen Meldezeitraum" (BMF U 13a, 27.02.2020). Credit notes by their own date: later changes are reported for
-//   the period in which they happen (same source).
+//   the period in which they happen (same source), but never before the service itself. A storno with a new invoice for
+//   the same service isn't such a change; nesev can't tell it from a refund for sure, so computeZm warns.
 // - EAR: expense lines with category "anlagen" are capitalized, not expensed. Instead the AfA of the year from
 //   the Anlagenverzeichnis (fixed_assets, services/assets.ts) counts under E1a KZ 9130 (row "afa"), plus the
 //   remaining book value of assets disposed in the year: scrapped → 9130 ("afa_abgang"), sold → 9210
@@ -167,7 +168,7 @@ export interface DocRef {
   type: "invoice" | "credit_note";
   number: string;
   issueDate: string;
-  /** time of the service: end of the service period, else its start, else the issue date; a credit note's own date */
+  /** the document's date for the ZM, see serviceDateOf */
   serviceDate: string;
   clientName: string;
   clientCountry: string;
@@ -198,9 +199,16 @@ interface LoadedDoc {
   payments: Payment[];
 }
 
-/** The date that puts a document into a ZM period (see header). */
-export function serviceDateOf(d: { type: string; issueDate: string; servicePeriodStart: string | null; servicePeriodEnd: string | null }): string {
-  return d.type === "credit_note" ? d.issueDate : (d.servicePeriodEnd ?? d.servicePeriodStart ?? d.issueDate);
+type ServiceDates = { type: string; issueDate: string; servicePeriodStart: string | null; servicePeriodEnd: string | null };
+
+/**
+ * The date that puts a document into a ZM period (see header): end of the service period, else its start, else the issue
+ * date; a credit note's own date, but not before the service of its invoice (`parent`).
+ */
+export function serviceDateOf(d: ServiceDates, parent?: ServiceDates | null): string {
+  if (d.type !== "credit_note") return d.servicePeriodEnd ?? d.servicePeriodStart ?? d.issueDate;
+  const service = parent ? serviceDateOf(parent) : d.issueDate;
+  return service > d.issueDate ? service : d.issueDate;
 }
 
 function loadDocs(db: DbOrTx): LoadedDoc[] {
@@ -214,6 +222,7 @@ function loadDocs(db: DbOrTx): LoadedDoc[] {
   const items = db.select().from(documentItems).where(inArray(documentItems.documentId, ids)).all();
   const itemsByDoc = new Map<number, typeof items>();
   for (const i of items) itemsByDoc.set(i.documentId, [...(itemsByDoc.get(i.documentId) ?? []), i]);
+  const rowById = new Map(rows.map((d) => [d.id, d]));
   const liveClients = new Map(db.select().from(clients).all().map((c) => [c.id, c]));
 
   const matches = db
@@ -239,7 +248,7 @@ function loadDocs(db: DbOrTx): LoadedDoc[] {
         type: d.type as "invoice" | "credit_note",
         number: d.number ?? "",
         issueDate: d.issueDate,
-        serviceDate: serviceDateOf(d),
+        serviceDate: serviceDateOf(d, d.parentId == null ? null : rowById.get(d.parentId)),
         clientName: client.name,
         clientCountry: client.country.toUpperCase(),
         clientUid: client.uid,
@@ -1175,10 +1184,31 @@ export function normalizeUid(uid: string): string {
   return u.startsWith("GR") ? `EL${u.slice(2)}` : u;
 }
 
+/**
+ * An invoice cancelled in full and issued again for the same service: the new one counts in the period of the service, the
+ * storno at its own date, so one period has the service twice and the other a negative amount. It may also be a refund and
+ * a second service of the same day, so this only warns, in both periods.
+ */
+function replacedInvoiceWarnings(docs: readonly LoadedDoc[], period: TaxPeriod): string[] {
+  const invoices = docs.filter((d) => d.ref.type === "invoice" && d.ref.taxMode === "EU_REVERSE_CHARGE");
+  const byId = new Map(invoices.map((d) => [d.ref.id, d]));
+  const clientOf = (d: LoadedDoc) => normalizeUid(d.ref.clientUid) || d.ref.clientName;
+  return docs.flatMap((cn) => {
+    const old = cn.ref.type === "credit_note" && cn.parentId != null ? byId.get(cn.parentId) : undefined;
+    if (!old || cn.totals.grossCents !== old.totals.grossCents || inRange(cn.ref.serviceDate, period) === inRange(old.ref.serviceDate, period)) return [];
+    const again = invoices.find((d) => d.ref.id !== old.ref.id && d.ref.issueDate >= old.ref.issueDate && d.ref.serviceDate === old.ref.serviceDate && clientOf(d) === clientOf(old));
+    if (!again) return [];
+    return [
+      `${cn.ref.number} storniert ${old.ref.number}, und ${again.ref.number} hat dasselbe Leistungsdatum. Ist das nur eine korrigierte Rechnung für dieselbe Leistung, gehört die Gutschrift in den Zeitraum der Leistung (${formatDate(old.ref.serviceDate)}). nesev zählt sie am ${formatDate(cn.ref.serviceDate)}: Dann ist die Leistung in einem Zeitraum doppelt und im anderen abgezogen. Trag die Beträge in diesem Fall direkt in FinanzOnline richtig ein.`,
+    ];
+  });
+}
+
 export function computeZm(source: TaxSource, period: TaxPeriod): ZmReport {
+  const data = taxData(source);
   const rows = new Map<string, ZmRow>();
-  const warnings: string[] = [];
-  for (const e of revenueEvents(source, "accrual")) {
+  const warnings = replacedInvoiceWarnings(data.docs, period);
+  for (const e of revenueEvents(data, "accrual")) {
     if (e.doc.taxMode !== "EU_REVERSE_CHARGE" || !inRange(e.doc.serviceDate, period)) continue;
     const uid = normalizeUid(e.doc.clientUid);
     if (!uid) warnings.push(`${e.doc.number} (${e.doc.clientName}): keine UID — kann nicht in der ZM gemeldet werden.`);
@@ -1186,7 +1216,7 @@ export function computeZm(source: TaxSource, period: TaxPeriod): ZmReport {
     const row = rows.get(key) ?? { uid, country: e.doc.clientCountry, clientNames: [], amountCents: 0, triangular: false, services: true, documents: [] };
     if (!row.clientNames.includes(e.doc.clientName)) row.clientNames.push(e.doc.clientName);
     row.amountCents += e.netCents;
-    const note = e.doc.serviceDate === e.doc.issueDate ? e.note : `Leistung, Rechnung vom ${formatDate(e.doc.issueDate)}`;
+    const note = e.doc.serviceDate === e.doc.issueDate ? e.note : `Leistung, ${e.doc.type === "credit_note" ? "Gutschrift" : "Rechnung"} vom ${formatDate(e.doc.issueDate)}`;
     row.documents.push({ ...docSource(e), date: e.doc.serviceDate, note, netCents: e.netCents, taxCents: 0 });
     rows.set(key, row);
   }
@@ -1487,6 +1517,10 @@ export function computeEar(source: TaxSource, year: number, options: EarOptions 
     g.categories.push(...afaRows);
   }
   for (const e of expensesWithoutAsset(db, from, to)) {
+    if (e.netCents < 0) {
+      warnings.push(`${e.number || e.supplierName}: ${assetCreditText(e.netCents)}`);
+      continue;
+    }
     warnings.push(`${e.number || e.supplierName}: Anlagegut (${formatCents(e.netCents)} netto) nicht als Ausgabe enthalten, aber noch nicht im Anlagenverzeichnis — im Anlagenverzeichnis anlegen, damit die AfA berücksichtigt wird.`);
   }
   // GWG lines above the limit are expensed in full like the user booked them, but they should be capitalized

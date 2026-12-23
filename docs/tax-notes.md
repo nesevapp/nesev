@@ -27,7 +27,9 @@ If you know the answer to one of these, or find a rule nesev gets wrong, please 
    - **ZM: by the service.** BMF U 13a (27.2.2020): services belong to the Meldezeitraum „in dem die Leistung erfolgt ist.
      Eine spätere Rechnungsausstellung hat keine Auswirkung“. nesev takes the end of the service period, else its start,
      else the invoice date. Credit notes count by their own date: later changes are reported „für den Meldezeitraum, in
-     dem sie eingetreten sind“. The EU services listed next to the UVA (or in 000/021 by choice) keep the UVA's date, as
+     dem sie eingetreten sind“, but not before the service. A storno plus a new invoice for the same service is a
+     correction, not a later change, and belongs to the period of the service; nesev can't tell the two apart for sure
+     and warns in both periods. The EU services listed next to the UVA (or in 000/021 by choice) keep the UVA's date, as
      nothing is owed on them there; so both can differ for one period.
    - **Reverse charge received:** the tax arises at the end of the month of the service, without the shift by a late
      invoice (§ 19 Abs 2 Z 1 UStG; the extra month doesn't apply to § 19 Abs 1 second sentence). nesev only knows the

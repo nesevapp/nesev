@@ -56,6 +56,7 @@ they are called out here, and database migrations always run automatically on st
 - **Supplier credits and refunds** (expenses with a negative amount) were ignored in the EAR, and in the UVA under
   Istbesteuerung.
 - **ZM:** the period follows the date of the service, not the invoice date. Check ZMs around the turn of a quarter.
+  A cancelled and reissued invoice across two periods gets a warning.
 - Under Istbesteuerung, Vorsteuer paid before the invoice date counts from the invoice date.
 - The Kleinunternehmer limit on the dashboard is measured net.
 - Kleinunternehmer who owe VAT anyway (e.g. reverse charge) no longer read „keine UVA erforderlich“.

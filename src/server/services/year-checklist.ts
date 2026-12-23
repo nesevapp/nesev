@@ -12,7 +12,7 @@ import { taxParams } from "../../shared/tax-params";
 import type { YearEndQuestion } from "../../shared/year-end";
 import type { DbOrTx } from "../db/client";
 import { bankTransactions, clients, documents, expenseLines, expenses, fixedAssets, recurringExpensePayments, taxFilings, taxStatusPeriods } from "../db/schema";
-import { assetInput, expensesWithoutAsset } from "./assets";
+import { assetCreditText, assetInput, expensesWithoutAsset } from "./assets";
 import { computeE1a } from "./e1a";
 import { computeEar, computeZm, type EarReport, TaxData } from "./tax";
 import { taxFilingStatus } from "./tax-filings";
@@ -157,7 +157,12 @@ function build(data: TaxData, year: number, today: string, lastBackup: string | 
   if (incomplete.length)
     add("incomplete-expenses", "todo", count(incomplete.length, "Ausgabe ist unvollständig", "Ausgaben sind unvollständig"), "Lieferant oder Beträge fehlen. Belege ohne Positionen zählen nirgends mit.", incomplete.map((e) => ({ label: e.number || e.supplierName || "Beleg", target: { kind: "expense", id: e.id } })));
   else if (ofYear.length) add("incomplete-expenses", "ok", "Alle Ausgaben haben Beträge");
-  const unlinked = expensesWithoutAsset(db, from, to);
+  const withoutAsset = expensesWithoutAsset(db, from, to);
+  const unlinked = withoutAsset.filter((e) => e.netCents >= 0);
+  for (const e of withoutAsset) {
+    // can't be confirmed anywhere, so not a todo
+    if (e.netCents < 0) add(`asset-credit-${e.id}`, "info", "Gutschrift zu einem Anlagegut", assetCreditText(e.netCents), [{ label: e.number || e.supplierName, target: { kind: "expense", id: e.id } }]);
+  }
   if (unlinked.length)
     add("assets", "todo", count(unlinked.length, "Anlagegut fehlt im Anlagenverzeichnis", "Anlagegüter fehlen im Anlagenverzeichnis"), "Ohne Eintrag gibt es keine Abschreibung.", unlinked.map((e) => ({ label: `${e.number || e.supplierName}, ${formatCents(e.netCents)}`, target: { kind: "expense", id: e.id } })));
   if (ear.incompleteSales.length)
@@ -242,11 +247,11 @@ function homeFurniture(db: DbOrTx, year: number, ear: EarReport, place: "big" | 
     const afa = afaForYear(assetInput(a), year);
     return afa.afaCents + afa.disposalCents > 0;
   });
-  if (!gwg.size && !assets.length) return;
   const links: ChecklistLink[] = [
     ...rows.filter((e) => FURNITURE_RE.test(`${e.supplier} ${e.text} ${e.notes}`)).map((e): ChecklistLink => ({ label: [e.supplier, e.number].filter(Boolean).join(", ") || "Beleg", target: { kind: "expense", id: e.id } })),
     ...assets.filter((a) => FURNITURE_RE.test(a.name)).map((a): ChecklistLink => ({ label: `${formatAssetNumber(a.number)} ${a.name}`, target: { kind: "asset", id: a.id } })),
   ];
+  if (!links.length && !gwg.size && !assets.length) return;
   add(
     "home-furniture",
     "info",

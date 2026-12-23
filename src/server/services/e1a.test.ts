@@ -263,6 +263,24 @@ describe("year-end checklist", () => {
     }
   });
 
+  test("furniture booked as Büromaterial is found without any GWG or asset", () => {
+    const t = setup();
+    t.invoice(t.at, 1000, "2025-02-10", "2025-02-20");
+    t.answer({ ...BASE, worksAtHome: true, claimsStudy: false, otherBusinessRoom: "no", otherJobWorkplace: false });
+    t.cost("Papierladen", "buero", 20, "2025-03-01");
+    expect(list(t).item("home-furniture")).toBeUndefined();
+    const desk = t.cost("Möbelhaus", "buero", 150, "2025-03-02");
+    expect(list(t).item("home-furniture")).toMatchObject({ links: [{ target: { kind: "expense", id: desk } }] });
+  });
+
+  test("a supplier's credit for an asset isn't a missing asset", () => {
+    const t = setup();
+    t.cost("Notebookshop", "anlagen", -500, "2025-03-01");
+    const c = list(t);
+    expect(c.item("assets")).toBeUndefined();
+    expect(c.items.find((i) => i.key.startsWith("asset-credit-"))).toMatchObject({ state: "info", detail: expect.stringContaining("Kürze die Anschaffungskosten") });
+  });
+
   test("a year without amounts in nesev is never done", () => {
     const t = setup();
     for (const year of [2024, 2027]) {

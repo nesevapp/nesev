@@ -591,6 +591,10 @@ export interface UnlinkedAssetExpense {
   netCents: number;
 }
 
+/** What to do with a supplier's credit booked as "anlagen": it lowers the cost of the asset, it isn't a new one. */
+export const assetCreditText = (netCents: number) =>
+  `Gutschrift über ${formatCents(-netCents)} netto zu einem Anlagegut: Kürze die Anschaffungskosten der Anlage um diesen Betrag. Von selbst ändert sich die Abschreibung nicht.`;
+
 /** Expenses issued in [from, to] with "anlagen" lines but no linked asset (their AfA is missing). */
 export function expensesWithoutAsset(db: DbOrTx, from: string, to: string): UnlinkedAssetExpense[] {
   return db

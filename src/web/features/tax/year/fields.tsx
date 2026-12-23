@@ -116,7 +116,7 @@ function CommitInput<T>({
   const commit = (input: HTMLInputElement) => {
     // a half-typed date reads as "" but isn't meant to clear the answer
     const incomplete = input.validity.badInput;
-    if (text === null && !incomplete) return;
+    if (text === null && !incomplete) return setRefused(false);
     const entered = (text ?? "").trim();
     const next = entered === "" ? null : parse(entered);
     if (incomplete || (entered !== "" && next === null)) return setRefused(true);

@@ -388,7 +388,7 @@ export function finalizeWarnings(db: DbOrTx, id: number): string[] {
   const warnings: string[] = [];
   if (doc.status !== "draft") return warnings;
   if (doc.taxMode === "EU_REVERSE_CHARGE" && doc.type !== "offer") {
-    const zm = openZmWarning(db, serviceDateOf(doc));
+    const zm = openZmWarning(db, serviceDateOf(doc, doc.parentId == null ? null : getRow(db, doc.parentId)));
     if (zm) warnings.push(zm);
   }
   if (doc.type === "credit_note") return warnings;

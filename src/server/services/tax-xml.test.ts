@@ -31,7 +31,8 @@ async function fetchXsds(): Promise<boolean> {
     for (const [name, url] of Object.entries(XSD_URLS)) {
       const file = join(XSD_DIR, name);
       if (existsSync(file)) continue;
-      const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+      const get = () => fetch(url, { signal: AbortSignal.timeout(10_000) });
+      const res = await get().catch(get); // one retry: a failed download fails CI
       const bytes = new Uint8Array(await res.arrayBuffer());
       if (!res.ok || !new TextDecoder().decode(bytes.subarray(0, 200)).includes("<xs:schema")) throw new Error(`${url}: HTTP ${res.status}`);
       writeFileSync(file, bytes);

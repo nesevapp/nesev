@@ -489,6 +489,30 @@ describe("ZM period", () => {
   });
 });
 
+describe("ZM and cancelled invoices", () => {
+  const eu = (clientId: number) => ({ clientId, taxMode: "EU_REVERSE_CHARGE" as const });
+  const total = (db: Parameters<typeof computeZm>[0], key: string) => computeZm(db, parsePeriod(key)!).totalCents;
+
+  test("a storno before the end of the service counts with the service: nothing left in either quarter", () => {
+    const { db, de, doc } = setup();
+    const inv = doc([{ net: 100000 }], { ...eu(de.id), issueDate: "2026-03-10", servicePeriodStart: "2026-03-10", servicePeriodEnd: "2026-06-09" });
+    doc([{ net: 100000 }], { ...eu(de.id), type: "credit_note", number: "GS-1", parentId: inv.id, issueDate: "2026-03-12" });
+    expect([total(db, "2026-Q1"), total(db, "2026-Q2")]).toEqual([0, 0]);
+  });
+
+  test("storno and a new invoice for the same service: a warning in both quarters, none for a plain refund", () => {
+    const { db, de, doc } = setup();
+    const march = { ...eu(de.id), servicePeriodStart: "2026-03-01", servicePeriodEnd: "2026-03-31" };
+    const inv = doc([{ net: 100000 }], { ...march, issueDate: "2026-04-02" });
+    doc([{ net: 100000 }], { ...eu(de.id), type: "credit_note", number: "GS-1", parentId: inv.id, issueDate: "2026-04-03" });
+    const warned = (key: string) => computeZm(db, parsePeriod(key)!).warnings.filter((w) => w.includes("GS-1 storniert")).length;
+    expect([warned("2026-Q1"), warned("2026-Q2")]).toEqual([0, 0]);
+    doc([{ net: 100000 }], { ...march, issueDate: "2026-04-03" });
+    expect([total(db, "2026-Q1"), total(db, "2026-Q2")]).toEqual([200000, -100000]);
+    expect([warned("2026-Q1"), warned("2026-Q2"), warned("2026-Q3")]).toEqual([1, 1, 0]);
+  });
+});
+
 describe("EAR", () => {
   test("cash basis by payment date, net expenses by category, unpaid excluded", () => {
     const { db, doc, expense, pay } = setup({ vatBasis: "accrual" });
