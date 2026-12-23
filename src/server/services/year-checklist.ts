@@ -14,11 +14,11 @@ import type { DbOrTx } from "../db/client";
 import { bankTransactions, clients, documents, expenseLines, expenses, fixedAssets, recurringExpensePayments, taxFilings, taxStatusPeriods } from "../db/schema";
 import { assetInput, expensesWithoutAsset } from "./assets";
 import { computeE1a } from "./e1a";
-import { getSettings } from "./settings";
-import { computeEar, computeZm, type EarReport } from "./tax";
+import { computeEar, computeZm, type EarReport, TaxData } from "./tax";
 import { taxFilingStatus } from "./tax-filings";
 import { loadTaxStatus } from "./tax-status";
-import { computeYearEnd, getAnswers } from "./tax-years";
+import { computeYearEnd } from "./tax-years";
+import { getAnswers } from "./tax-answers";
 import { uvaPeriods } from "./u1";
 
 // „Bereit für den Jahresabschluss?“: what is still missing in the records of a year. Read-only, nothing is corrected
@@ -73,17 +73,18 @@ const sum = (list: readonly { amountCents: number }[]) => list.reduce((t, x) => 
 
 export function yearChecklist(db: DbOrTx, year: number, options: ChecklistOptions = {}): YearChecklist {
   const { today = todayIso(), lastBackup } = options;
-  return db.transaction((tx) => build(tx, year, today, lastBackup));
+  return db.transaction((tx) => build(new TaxData(tx), year, today, lastBackup));
 }
 
-function build(db: DbOrTx, year: number, today: string, lastBackup: string | null | undefined): YearChecklist {
+function build(data: TaxData, year: number, today: string, lastBackup: string | null | undefined): YearChecklist {
+  const { db } = data;
   const [from, to] = [`${year}-01-01`, `${year}-12-31`];
   const items: ChecklistItem[] = [];
   const add = (key: string, state: ChecklistState, title: string, detail = "", links: ChecklistLink[] = []) =>
     items.push({ key, state, title, detail, links: links.slice(0, MAX_LINKS), more: Math.max(0, links.length - MAX_LINKS) });
   const done = (): YearChecklist => ({ year, empty: false, items, todo: items.filter((i) => i.state === "todo").length });
 
-  const ear = computeEar(db, year, { sources: true });
+  const ear = computeEar(data, year, { sources: true });
   const expenseRows = db
     .select({ id: expenses.id, number: expenses.number, supplierName: expenses.supplierName, issueDate: expenses.issueDate, dueDate: expenses.dueDate, lineCount: sql<number>`count(${expenseLines.id})` })
     .from(expenses)
@@ -130,7 +131,7 @@ function build(db: DbOrTx, year: number, today: string, lastBackup: string | nul
     return { ...done(), empty: true };
   }
 
-  const report = computeYearEnd(db, year, { ear });
+  const report = computeYearEnd(data, year, { ear });
   const [businessFrom, businessTo] = report.supported ? [report.businessFrom, report.businessTo] : [from, to];
   if (today <= to) add("running", "info", `${year} ist noch nicht zu Ende`, "Alle Werte sind vorläufig. Die Liste zeigt den Stand von heute.");
 
@@ -187,15 +188,15 @@ function build(db: DbOrTx, year: number, today: string, lastBackup: string | nul
       })),
     );
   }
-  yearTurn(db, year, today, ear, expenseRows, docs, add);
+  yearTurn(data, year, today, ear, expenseRows, docs, add);
 
   const quiet = quietMonths(year, businessFrom, businessTo, today, [...activity, ...ofYear.map((e) => e.issueDate), ...docs.map((d) => d.issueDate)]);
   if (quiet.length) add("months", "info", `Keine Belege im ${quiet.join(", ")}`, "Das kann stimmen. Bei laufenden Kosten fehlt sonst vielleicht etwas.");
 
   // ── VAT ──
   statusItem(db, from, to, add);
-  returnsItem(db, year, "uva", today, add);
-  returnsItem(db, year, "zm", today, add);
+  returnsItem(data, year, "uva", today, add);
+  returnsItem(data, year, "zm", today, add);
 
   if (lastBackup !== undefined) {
     const age = lastBackup ? Math.round((Date.parse(today) - Date.parse(lastBackup)) / DAY_MS) : Infinity;
@@ -306,15 +307,15 @@ interface ReturnPeriod {
 }
 
 /** Finished periods that need a UVA (or already have one); states from uvaPeriods, the same as in the U 1. */
-function uvaReturns(db: DbOrTx, year: number, today: string): ReturnPeriod[] {
-  return uvaPeriods(db, year, today)
+function uvaReturns(data: TaxData, year: number, today: string): ReturnPeriod[] {
+  return uvaPeriods(data, year, today)
     .filter((p) => p.state !== "running" && p.state !== "not_needed")
     .map((p) => ({ period: p.period, due: p.live.dueDate, filed: p.state === "filed", empty: p.state === "open" && p.live.empty }));
 }
 
 /** Finished periods with a ZM filed or EU customers to report; without either none is due. */
-function zmReturns(db: DbOrTx, year: number, today: string, filings: TaxPeriod[]): ReturnPeriod[] {
-  const interval = periodKind(getSettings(db).vatPeriod);
+function zmReturns(data: TaxData, year: number, today: string, filings: TaxPeriod[]): ReturnPeriod[] {
+  const interval = periodKind(data.settings.vatPeriod);
   const periods = [...new Set(MONTHS.map((_, i) => periodKeyFor(`${year}-${String(i + 1).padStart(2, "0")}-01`, interval)))].map((k) => parsePeriod(k)!);
   // a quarter may have been filed month by month (or the interval changed since)
   const covered = (p: TaxPeriod) => monthsOf(p).every((m) => filings.some((f) => f.from <= `${m}-01` && f.to >= `${m}-01`));
@@ -322,26 +323,26 @@ function zmReturns(db: DbOrTx, year: number, today: string, filings: TaxPeriod[]
     .filter((p) => p.to < today)
     .flatMap((period) => {
       const filed = covered(period);
-      const r = computeZm(db, period);
+      const r = computeZm(data, period);
       return filed || r.rows.length ? [{ period, due: r.dueDate, filed, empty: false }] : [];
     });
 }
 
 /** UVA or ZM of the year's finished periods: marked as filed, and still the same figures? */
-function returnsItem(db: DbOrTx, year: number, kind: "uva" | "zm", today: string, add: Add) {
+function returnsItem(data: TaxData, year: number, kind: "uva" | "zm", today: string, add: Add) {
   const name = kind === "uva" ? "UVA" : "ZM";
-  const filings = db
+  const filings = data.db
     .select()
     .from(taxFilings)
     .where(and(eq(taxFilings.kind, kind), isNull(taxFilings.reopenedAt)))
     .all()
     .map((f) => parsePeriod(f.periodKey)!)
     .filter((p) => p.year === year);
-  const returns = kind === "uva" ? uvaReturns(db, year, today) : zmReturns(db, year, today, filings);
+  const returns = kind === "uva" ? uvaReturns(data, year, today) : zmReturns(data, year, today, filings);
   const missing = returns.filter((r) => !r.filed && !r.empty);
   const empty = returns.filter((r) => r.empty);
   const link = (p: TaxPeriod): ChecklistLink => ({ label: p.label, target: { kind, period: p.key } });
-  const changed = filings.filter((p) => taxFilingStatus(db, kind, p.key, today).changedCount > 0);
+  const changed = filings.filter((p) => taxFilingStatus(data, kind, p.key, today).changedCount > 0);
   if (changed.length) add(`${kind}-changed`, "todo", `${name} weicht von der Abgabe ab`, "Die Werte in nesev sind heute andere als bei der Abgabe. Falls die neuen stimmen, gib die Meldung berichtigt ab.", changed.map(link));
   const late = missing.filter((m) => m.due < today);
   const upcoming = missing.filter((m) => m.due >= today);
@@ -374,7 +375,7 @@ const REGULAR_CATEGORIES = ["svs", "miete", "betriebskosten", "versicherung", "t
  * (the date of the receipt is taken as a sign), and nothing is moved. See docs/tax-notes.md.
  */
 function yearTurn(
-  db: DbOrTx,
+  data: TaxData,
   year: number,
   today: string,
   ear: EarReport,
@@ -388,7 +389,7 @@ function yearTurn(
   const supplier = (name: string) => name.trim().toLowerCase();
   const perSupplier = new Map<string, number>();
   for (const e of expenseRows) perSupplier.set(supplier(e.supplierName), (perSupplier.get(supplier(e.supplierName)) ?? 0) + 1);
-  const planned = new Set(db.select({ id: recurringExpensePayments.expenseId }).from(recurringExpensePayments).all().map((r) => r.id));
+  const planned = new Set(data.db.select({ id: recurringExpensePayments.expenseId }).from(recurringExpensePayments).all().map((r) => r.id));
   const payments = (r: EarReport): Payment[] => [
     ...r.groups
       .flatMap((g) => g.categories)
@@ -413,10 +414,10 @@ function yearTurn(
   const late = (y: number) => (p: Payment) => p.date.startsWith(`${y - 1}-12`) && around(y, p.date) && [p.dueDate, p.issueDate].some((d) => d?.startsWith(`${y}-01`) && around(y, d));
   const own = payments(ear);
   const hits = [
-    ...payments(computeEar(db, year - 1, { sources: true })).filter(late(year)),
+    ...payments(computeEar(data, year - 1, { sources: true })).filter(late(year)),
     ...own.filter(early(year)),
     ...own.filter(late(year + 1)),
-    ...(today > `${year}-12-31` ? payments(computeEar(db, year + 1, { sources: true })).filter(early(year + 1)) : []),
+    ...(today > `${year}-12-31` ? payments(computeEar(data, year + 1, { sources: true })).filter(early(year + 1)) : []),
   ];
   if (!hits.length) return;
   add(

@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 // The lock on filed periods (tax-filings.ts) only works if every write that can move reported figures goes through
-// guardFilings(). This list classifies every mutating route; a new one fails the first test until it is added here.
-// "guarded" = the service function (or the route) runs in guardFilings; anything else = why it can't change figures.
+// guardFilings() or guardEach(). This list classifies every mutating route; a new one fails the first test until it is
+// added here. "guarded" = the route or the service function it calls runs in one of them (second test); anything else =
+// why it can't change figures.
 
 const G = "guarded";
 const DRAFTS = "drafts only (409 once finalized); drafts are in no report";
@@ -26,7 +27,7 @@ const CLASSIFIED: Record<string, Record<string, string>> = {
     "POST /accounts/:id/unarchive": APP,
     "DELETE /accounts/:id": "refused while bookings are allocated; unallocated bookings are in no report",
     "POST /accounts/:id/import/preview": "read only",
-    "POST /accounts/:id/import": "new bookings are unallocated; its auto-match is guarded per match (skipped, not failed)",
+    "POST /accounts/:id/import": "new bookings are unallocated; its auto-match leaves out what would change a filed period (guardEach)",
     "DELETE /imports/:id": "deletes unallocated bookings only",
     "POST /transactions/:id/match": G,
     "DELETE /transactions/:id/match": G,
@@ -74,7 +75,7 @@ const CLASSIFIED: Record<string, Record<string, string>> = {
   },
   expenses: {
     "POST /": G,
-    "POST /drafts": "expenses without lines are in no report (createExpense is guarded anyway)",
+    "POST /drafts": "expenses without lines are in no report",
     "PUT /:id": G,
     "POST /:id/paid": G,
     "POST /:id/attachment": "receipt file only",
@@ -96,7 +97,7 @@ const CLASSIFIED: Record<string, Record<string, string>> = {
     "POST /scan": APP,
     "PUT /folder": APP,
     "POST /upload": APP,
-    "POST /convert": "creates expenses without lines (createExpense is guarded anyway)",
+    "POST /convert": "creates expenses without lines, which are in no report",
     "POST /dismiss": APP,
   },
   receipts: {
@@ -149,16 +150,43 @@ const CLASSIFIED: Record<string, Record<string, string>> = {
 };
 
 const ROUTES_DIR = join(import.meta.dir, "../routes");
+/** start of a mutating route in a route file: method and path */
+const ROUTE_RE = /^\s*\.(post|put|patch|delete)\(\s*"([^"]+)"/gm;
+const routeKey = (m: RegExpMatchArray) => `${m[1]!.toUpperCase()} ${m[2]!.replaceAll("{[0-9]+}", "")}`;
 
 test("every mutating route is classified (guarded, or why it can't change reported figures)", () => {
   const found: Record<string, string[]> = {};
   for (const name of readdirSync(ROUTES_DIR).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))) {
     const source = readFileSync(join(ROUTES_DIR, name), "utf8");
-    const routes = [...source.matchAll(/^\s*\.(post|put|patch|delete)\(\s*"([^"]+)"/gm)].map((m) => `${m[1]!.toUpperCase()} ${m[2]!.replaceAll("{[0-9]+}", "")}`);
+    const routes = [...source.matchAll(ROUTE_RE)].map(routeKey);
     if (routes.length) found[name.replace(/\.ts$/, "")] = routes.sort();
   }
   const listed = Object.fromEntries(Object.entries(CLASSIFIED).map(([k, v]) => [k, Object.keys(v).sort()]));
   expect(found).toEqual(listed);
+});
+
+test("a route listed as guarded runs in a guard itself or calls a service function that does", () => {
+  const GUARD = /\b(guardFilings|guardEach)\(/;
+  const guardedFunctions = new Set<string>();
+  for (const name of readdirSync(import.meta.dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && f !== "tax-filings.ts")) {
+    const source = readFileSync(join(import.meta.dir, name), "utf8");
+    for (const m of source.matchAll(/^export (?:async )?function (\w+)\([\s\S]*?^\}/gm)) if (GUARD.test(m[0])) guardedFunctions.add(m[1]!);
+  }
+  const unguarded: string[] = [];
+  let checked = 0;
+  for (const [name, routes] of Object.entries(CLASSIFIED)) {
+    const source = readFileSync(join(ROUTES_DIR, `${name}.ts`), "utf8");
+    for (const m of source.matchAll(ROUTE_RE)) {
+      if (routes[routeKey(m)] !== G) continue;
+      checked++;
+      const rest = source.slice(m.index + m[0].length);
+      const handler = rest.slice(0, rest.search(/^\s*\.(get|post|put|patch|delete)\(|^export default/m));
+      const calls = [...handler.matchAll(/\b(\w+)\(/g)].map((c) => c[1]!);
+      if (!GUARD.test(handler) && !calls.some((c) => guardedFunctions.has(c))) unguarded.push(`${name}: ${routeKey(m)}`);
+    }
+  }
+  expect(unguarded).toEqual([]);
+  expect(checked).toBe(Object.values(CLASSIFIED).flatMap((r) => Object.values(r)).filter((v) => v === G).length);
 });
 
 // The guards that sit in routes, and the 409 as the client sees it. In a subprocess: importing app.ts opens the data dir.
@@ -167,7 +195,7 @@ import { app } from "./src/server/app";
 import { db } from "./src/server/db";
 import { bankAccounts, bankTransactions } from "./src/server/db/schema";
 import { seedSeller } from "./src/server/services/test-seller";
-import { setTaxStatus } from "./src/server/services/tax-status";
+import { setTaxStatus } from "./src/server/services/tax-status-write";
 seedSeller(db);
 setTaxStatus(db, { vatBasis: "cash" });
 const out = {};
@@ -206,6 +234,11 @@ await step("asset:update", "PUT", "/assets/" + a.id, { usefulLifeYears: 5 });
 await step("asset:notes", "PUT", "/assets/" + a.id, { notes: "ok" });
 await step("asset:dispose", "POST", "/assets/" + a.id + "/disposal", { disposalKind: "scrapped", disposalDate: year + "-12-30" });
 await step("asset:delete", "DELETE", "/assets/" + a.id);
+const status = { validFrom: year + "-01-01", smallBusiness: true, vatBasis: "cash", note: "" };
+await step("taxStatus:create", "POST", "/tax-status", status);
+const later = await step("taxStatusLater", "POST", "/tax-status", { ...status, validFrom: "2100-01-01" });
+await step("taxStatus:update", "PUT", "/tax-status/" + later.periods.at(-1).id, status);
+await step("taxStatus:first", "PUT", "/tax-status/" + later.periods[0].id, status);
 await step("answers:change", "PUT", "/tax-years/" + year, { transitPassCents: 40000 });
 await step("answers:noEffect", "PUT", "/tax-years/" + year, { hasRentalIncome: false });
 await step("answers:employers", "PUT", "/tax-years/" + year, { employers: 0 });
@@ -243,7 +276,7 @@ describe("over HTTP", () => {
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   test("asset and status routes are guarded, answers are 409 with the German reason", () => {
-    for (const name of ["status:unpaid", "status:unpaidBank", "asset:create", "asset:update", "asset:dispose", "asset:delete", "asset:undoDisposal", "answers:change", "answers:form", "answers:employers"]) {
+    for (const name of ["status:unpaid", "status:unpaidBank", "asset:create", "asset:update", "asset:dispose", "asset:delete", "asset:undoDisposal", "taxStatus:create", "taxStatus:update", "taxStatus:first", "answers:change", "answers:form", "answers:employers"]) {
       expect({ name, status: out[name]!.status }).toEqual({ name, status: 409 });
       expect(out[name]!.error).toContain("Jahreserklärung");
       expect(out[name]!.error).toContain("Korrigieren");
@@ -251,7 +284,7 @@ describe("over HTTP", () => {
     expect(out["answers:bad"]!.status).toBe(400);
     expect(out["answers:oldBranch"]!.status).toBe(400);
     expect(out["answers:form"]!.error).toContain("Art der Tätigkeit: nicht beantwortet → Gewerblich (§ 23)");
-    for (const name of ["asset:notes", "asset:disposeReopened", "answers:noEffect"]) expect({ name, status: out[name]!.status }).toEqual({ name, status: 200 });
+    for (const name of ["asset:notes", "asset:disposeReopened", "answers:noEffect", "taxStatusLater"]) expect({ name, status: out[name]!.status }).toEqual({ name, status: name === "taxStatusLater" ? 201 : 200 });
   });
 
   test("file, reopen with a reason, file again; no delete endpoint", () => {

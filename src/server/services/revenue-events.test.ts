@@ -5,7 +5,7 @@ import { calcTotals } from "../../shared/totals";
 import { createTestDb } from "../db/client";
 import { bankAccounts, bankMatches, bankTransactions, clients, documentItems, documents, type NewDocument } from "../db/schema";
 import { computeUva, type RevenueEvent, revenueEvents, uvaValues } from "./tax";
-import { setTaxStatus } from "./tax-status";
+import { setTaxStatus } from "./tax-status-write";
 
 // Cash basis: how payments, credit notes and refunds of one invoice split over the VAT rates. The rule behind it: an
 // event only depends on what is dated up to it, so a later credit note never changes a filed period.
@@ -48,7 +48,7 @@ function setup() {
 }
 
 /** non-zero net and tax per rate */
-function sums(events: RevenueEvent[]) {
+function sums(events: readonly RevenueEvent[]) {
   const out: Record<string, [number, number]> = {};
   for (const g of events.flatMap((e) => e.groups)) {
     const s = (out[g.rateBp] ??= [0, 0]);
@@ -58,7 +58,7 @@ function sums(events: RevenueEvent[]) {
   return Object.fromEntries(Object.entries(out).filter(([, [n, t]]) => n || t));
 }
 /** everything counted before a day, per document and date */
-function before(events: RevenueEvent[], day: string) {
+function before(events: readonly RevenueEvent[], day: string) {
   const out: Record<string, number> = {};
   for (const e of events.filter((x) => x.date < day)) {
     const key = `${e.date} ${e.doc.id}`;

@@ -15,8 +15,8 @@ import {
   nextClientNumber,
   requireClient,
   setClientArchived,
-  updateClient,
 } from "../services/clients";
+import { updateClient } from "../services/client-write";
 
 const idParam = validate("param", z.object({ id: z.coerce.number().int().positive() }));
 

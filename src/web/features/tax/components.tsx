@@ -206,14 +206,14 @@ export function SourcesTable({ sources, showTax = true }: { sources: UvaSource[]
   );
 }
 
-/** `assets`: asset sales to complete; their warnings (starting with the number) get a link. */
-export function Warnings({ items, assets = [] }: { items: string[]; assets?: { id: number; number: string }[] }) {
+/** `assets`: asset sales to complete; their warnings get a link. */
+export function Warnings({ items, assets = [] }: { items: string[]; assets?: { id: number; number: string; warning: string }[] }) {
   if (items.length === 0) return null;
   return (
     <div className="rounded-lg border border-warning-border bg-warning-muted px-4 py-3 text-sm text-warning">
       <ul className="list-disc space-y-0.5 pl-4">
         {items.map((w) => {
-          const asset = assets.find((a) => w.startsWith(`${a.number} `));
+          const asset = assets.find((a) => a.warning === w);
           return (
             <li key={w}>
               {w}

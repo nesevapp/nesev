@@ -15,7 +15,7 @@ import {
   undoDisposal,
   updateAsset,
 } from "./assets";
-import { setTaxStatus } from "./tax-status";
+import { setTaxStatus } from "./tax-status-write";
 
 const laptop = { name: "MacBook Pro", acquisitionDate: "2026-09-10", inServiceDate: "2026-09-15", costCents: 240000, usefulLifeYears: 3 };
 

@@ -18,7 +18,8 @@ import {
 } from "../db/schema";
 import { creditedCentsByInvoice, creditTotalsByInvoice, invoicePaymentStates, paidCentsByExpense } from "./bank";
 import { linkedSlotKeys } from "./recurring-expenses";
-import { getSettings, updateSettings } from "./settings";
+import { getSettings } from "./settings";
+import { updateSettings } from "./settings-write";
 import { computeUva } from "./tax";
 import { loadTaxStatus } from "./tax-status";
 import type { TaxStatusTimeline } from "../../shared/tax-status";

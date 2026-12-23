@@ -19,7 +19,7 @@ import { createAsset } from "./assets";
 import { createCreditNote, createDocument, finalizeDocument, getDocument } from "./documents";
 import { computeEar, computeUva, computeZm, earCsv, revenueEvents, uvaCsv, uvaValues } from "./tax";
 import { uvaXmlErrors } from "./tax-xml";
-import { setTaxStatus } from "./tax-status";
+import { setTaxStatus } from "./tax-status-write";
 import { seedSeller } from "./test-seller";
 
 const Q1 = parsePeriod("2026-Q1")!;

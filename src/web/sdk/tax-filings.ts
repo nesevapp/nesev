@@ -7,18 +7,14 @@ import { keys } from "./keys";
 
 /** Filed UVA / ZM / annual returns: a filing locks its period until it is reopened („Korrigieren“). */
 export const taxFilingsApi = {
-  list: (year?: number) => parseResponse(taxFilings.index.$get({ query: { year: year ? String(year) : undefined } })),
   status: (kind: TaxFilingKind, period: string) => parseResponse(taxFilings.status.$get({ query: { kind, period } })),
   create: (json: TaxFilingCreateInput) => parseResponse(taxFilings.index.$post({ json })),
   reopen: (id: number, reason: string) => parseResponse(taxFilings[":id"].reopen.$post({ param: idParam(id), json: { reason } })),
 };
 
-export type TaxFiling = Awaited<ReturnType<typeof taxFilingsApi.list>>[number];
 export type TaxFilingStatus = Awaited<ReturnType<typeof taxFilingsApi.status>>;
+export type TaxFiling = TaxFilingStatus["history"][number];
 export type { TaxFilingCreateInput, TaxFilingKind };
-
-export const taxFilingsQuery = (year?: number) =>
-  queryOptions({ queryKey: keys.tax.filings(year), queryFn: () => taxFilingsApi.list(year) });
 
 export const taxFilingStatusQuery = (kind: TaxFilingKind, period: string) =>
   queryOptions({ queryKey: keys.tax.filingStatus(kind, period), queryFn: () => taxFilingsApi.status(kind, period) });

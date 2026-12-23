@@ -5,7 +5,7 @@ import type { DbOrTx } from "../db/client";
 import { bankMatches, bankTransactions, type BankTransaction, clients, documents, expenses, reminders } from "../db/schema";
 import { getTransaction, invoicePaymentStates, lastPaymentDate, paidCentsByExpense, type TransactionRow } from "./bank";
 import { settleInvoice } from "./documents";
-import { FilingLockError, guardFilings } from "./tax-filings";
+import { guardEach, guardFilings } from "./tax-filings";
 
 // Payment matching: suggestions for open bank transactions, auto-apply, applying/reverting allocations.
 //
@@ -774,25 +774,10 @@ export function autoMatch(
   const key = (p: (typeof proposals)[number]) => `${p.s.candidate.kind}-${p.s.candidate.id}`;
   for (const p of proposals) claims.set(key(p), (claims.get(key(p)) ?? 0) + 1);
   const unique = proposals.filter((p) => claims.get(key(p)) === 1);
-  const apply = (batch: typeof proposals): number => {
-    if (batch.length === 0) return 0;
-    try {
-      guardFilings(db, (t) => {
-        for (const p of batch) {
-          const c = p.s.candidate;
-          applyMatch(t, p.tx.id, { allocations: [c.kind === "document" ? { documentId: c.id, amountCents: p.amount } : { expenseId: c.id, amountCents: p.amount }] }, "auto");
-        }
-      });
-      return batch.length;
-    } catch (err) {
-      // one of them touches a filed period: halve until only those are left out (each guard computes all filed figures)
-      if (!(err instanceof FilingLockError)) throw err;
-      if (batch.length === 1) return 0;
-      const half = Math.ceil(batch.length / 2);
-      return apply(batch.slice(0, half)) + apply(batch.slice(half));
-    }
-  };
-  const matched = apply(unique);
-  return { matched, locked: unique.length - matched };
+  const locked = guardEach(db, unique, (t, p) => {
+    const c = p.s.candidate;
+    applyMatch(t, p.tx.id, { allocations: [c.kind === "document" ? { documentId: c.id, amountCents: p.amount } : { expenseId: c.id, amountCents: p.amount }] }, "auto");
+  });
+  return { matched: unique.length - locked, locked };
 }
 

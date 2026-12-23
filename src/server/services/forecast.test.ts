@@ -7,8 +7,8 @@ import { clients, documentItems, documents, expenseLines, expenses, type NewClie
 import { buildForecast, paymentDelays, updateForecastSettings } from "./forecast";
 import { createRecurringExpense, linkExpense, unlinkExpense, updateRecurringExpense } from "./recurring-expenses";
 import { createRecurring } from "./recurring";
-import { updateSettings } from "./settings";
-import { setTaxStatus } from "./tax-status";
+import { updateSettings } from "./settings-write";
+import { setTaxStatus } from "./tax-status-write";
 
 const TODAY = "2026-10-13";
 let clientNo = 0;

@@ -202,6 +202,8 @@ export interface FilingFiguresByKind {
   year: YearFigures;
 }
 export type FilingFigures = FilingFiguresByKind[TaxFilingKind];
+/** A kind with its figures: checking `kind` narrows `figures`. */
+export type FiguresOfKind = { [K in TaxFilingKind]: { kind: K; figures: FilingFiguresByKind[K] } }[TaxFilingKind];
 
 const FIGURES_SCHEMAS = { uva: uvaFiguresSchema, zm: zmFiguresSchema, year: yearFiguresSchema } as const;
 

@@ -35,7 +35,6 @@ export type TaxFilingCreateInput = z.input<typeof taxFilingCreateSchema>;
 export const taxFilingReopenSchema = z.object({
   reason: z.string().trim().min(1, "Bitte einen Grund angeben").max(1000),
 });
-export type TaxFilingReopen = z.infer<typeof taxFilingReopenSchema>;
 
 export const taxFilingStatusQuerySchema = z.object({
   kind: z.enum(TAX_FILING_KINDS),

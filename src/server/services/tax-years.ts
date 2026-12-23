@@ -1,39 +1,20 @@
 import { and, asc, eq, isNotNull, isNull, lt, min, ne, or, sql } from "drizzle-orm";
-import { HTTPException } from "hono/http-exception";
 import { ifbAmount, ifbRate, recapturedIn } from "../../shared/allowances";
 import { todayIso } from "../../shared/dates";
 import { formatAssetNumber } from "../../shared/assets";
-import { mergeAnswers, type ProfitMethod, type TaxYearAnswers, taxYearDataSchema, type TaxYearPatch } from "../../shared/schemas/tax-year";
+import { type ProfitMethod, type TaxYearAnswers, taxYearDataSchema } from "../../shared/schemas/tax-year";
 import { taxParams, unsupportedYearMessage } from "../../shared/tax-params";
 import { compareInputVat, computeYearEnd as compute, type InputVatComparison, type YearEndAsset, type YearEndContext, type YearEndResult } from "../../shared/year-end";
 import { filedAllowance, parseFigures, type YearFigures, yearFigures } from "../../shared/tax-filings";
 import type { DbOrTx } from "../db/client";
 import { documents, expenses, type FixedAsset, fixedAssets, taxFilings, taxYears } from "../db/schema";
 import { smallBusinessNetTurnover } from "./small-business";
-import { computeEar, type EarReport, inputVatOfYear } from "./tax";
+import { computeEar, type EarReport, inputVatOfYear, taxData, TaxData, type TaxSource } from "./tax";
+import { getAnswers } from "./tax-answers";
 import { computeU1 } from "./u1";
 
-// Year-end answers (tax_years) and the calculation built on them. The rules are in src/shared/year-end.ts; this file
-// loads what they need. Writing answers can change a filed year: callers go through guardFilings (routes/tax-years.ts;
-// not imported here, because the lock itself computes these figures).
-
-export function getAnswers(db: DbOrTx, year: number): TaxYearAnswers {
-  const row = db.select().from(taxYears).where(eq(taxYears.year, year)).get();
-  return row ? taxYearDataSchema.parse(row.data) : {};
-}
-
-/** Applies a patch (null = back to unanswered) and returns the answers. Run it inside guardFilings. */
-export function patchAnswers(db: DbOrTx, year: number, patch: TaxYearPatch): TaxYearAnswers {
-  if (!taxParams(year)) throw new HTTPException(422, { message: unsupportedYearMessage(year) });
-  return db.transaction((tx) => {
-    const next = mergeAnswers({ ...getAnswers(tx, year), version: 1 as const }, patch);
-    if (next.businessFrom && Number(next.businessFrom.slice(0, 4)) !== year) throw new HTTPException(422, { message: `Der Beginn muss im Jahr ${year} liegen.` });
-    if (next.businessTo && Number(next.businessTo.slice(0, 4)) !== year) throw new HTTPException(422, { message: `Das Ende muss im Jahr ${year} liegen.` });
-    if (next.businessFrom && next.businessTo && next.businessTo < next.businessFrom) throw new HTTPException(422, { message: "Das Ende liegt vor dem Beginn." });
-    tx.insert(taxYears).values({ year, data: next }).onConflictDoUpdate({ target: taxYears.year, set: { data: next, updatedAt: new Date().toISOString() } }).run();
-    return next;
-  });
-}
+// The year-end calculation. The rules are in src/shared/year-end.ts; this file loads what they need. The answers behind
+// it are in tax-answers.ts.
 
 const toAsset = (a: FixedAsset): YearEndAsset => ({
   id: a.id,
@@ -81,19 +62,12 @@ export interface ClaimedAllowance {
   preliminary: boolean;
 }
 
-type YearLoader = (year: number) => { result: YearEndResult; revenue: boolean };
-
-/** Year-end result per year, computed once: several assets are usually from the same year. */
-function yearLoader(db: DbOrTx): YearLoader {
-  const years = new Map<number, ReturnType<YearLoader>>();
-  return (year) => {
-    if (!years.has(year)) {
-      const ear = computeEar(db, year);
-      years.set(year, { result: computeYearEnd(db, year, { ear, figuresOnly: true }), revenue: hasRevenue(ear) });
-    }
-    return years.get(year)!;
-  };
-}
+/** EAR and year-end amounts of a year, computed once per TaxData: for the lock and for assets acquired in that year. */
+export const yearAmounts = (data: TaxData, year: number): { ear: EarReport; result: YearEndResult } =>
+  data.once(`year:${year}`, () => {
+    const ear = computeEar(data, year);
+    return { ear, result: computeYearEnd(data, year, { ear, figuresOnly: true }) };
+  });
 
 /**
  * The one rule for what an asset's allowance is (recapture, Anlagenverzeichnis, asset page): as filed, else computed.
@@ -101,21 +75,22 @@ function yearLoader(db: DbOrTx): YearLoader {
  * a year done by a Steuerberater, with only the asset recorded here, would otherwise give 0. The IFB only depends on
  * cost and date, so it is known for years without parameters too.
  */
-function allowanceOf(db: DbOrTx, a: YearEndAsset, load: YearLoader): ClaimedAllowance | null {
-  const filed = filedAmount(db, a);
+function allowanceOf(data: TaxData, a: YearEndAsset): ClaimedAllowance | null {
+  const filed = filedAmount(data.db, a);
   if (filed !== null) return { cents: filed, preliminary: false };
   const year = Number(a.acquisitionDate.slice(0, 4));
   if (!taxParams(year)) {
     const rate = a.allowance === "gfb" ? null : ifbRate(a.acquisitionDate, a.allowance === "ifb_eco");
     return rate ? { cents: ifbAmount(a.costCents, rate.rateBp), preliminary: false } : null;
   }
-  const { result, revenue } = load(year);
-  if (!result.supported || (a.allowance === "gfb" && !revenue)) return null;
+  const { ear, result } = yearAmounts(data, year);
+  if (!result.supported || (a.allowance === "gfb" && !hasRevenue(ear))) return null;
   return { cents: result.result.assetAllowances.find((x) => x.assetId === a.id)?.amountCents ?? 0, preliminary: !result.complete };
 }
 
-function loadContext(db: DbOrTx, year: number): YearEndContext {
-  const previous = computeEar(db, year - 1).income.find((i) => i.e1aKz === "9040");
+function loadContext(data: TaxData, year: number): YearEndContext {
+  const { db } = data;
+  const previous = computeEar(data, year - 1).income.find((i) => i.e1aKz === "9040");
   const oldest = [
     db.select({ d: min(documents.issueDate) }).from(documents).where(and(ne(documents.type, "offer"), ne(documents.status, "draft"))).get()?.d,
     db.select({ d: min(expenses.issueDate) }).from(expenses).get()?.d,
@@ -141,22 +116,22 @@ function loadContext(db: DbOrTx, year: number): YearEndContext {
  * The year-end result. `ear`: the year's EAR if the caller already has it. `figuresOnly` skips what only decides
  * whether a flat rate may be used (it doesn't change an amount): for the lock and for earlier years.
  */
-export function computeYearEnd(db: DbOrTx, year: number, options: { ear?: EarReport; figuresOnly?: boolean } = {}): YearEndResult {
+export function computeYearEnd(source: TaxSource, year: number, options: { ear?: EarReport; figuresOnly?: boolean } = {}): YearEndResult {
   if (!taxParams(year)) return { supported: false, year, reason: unsupportedYearMessage(year) };
-  const assets = relevantAssets(db, year);
+  const data = taxData(source);
+  const assets = relevantAssets(data.db, year);
   // recursion only ever goes to earlier years: a disposal is taxed again only for assets acquired before `year`
-  const load = yearLoader(db);
   const claimedEarlier = (a: YearEndAsset): number | null => {
-    const claimed = allowanceOf(db, a, load);
+    const claimed = allowanceOf(data, a);
     // the GFB depends on that year's profit: a preliminary one is not known, so the user is asked
     return !claimed || (a.allowance === "gfb" && claimed.preliminary) ? null : claimed.cents;
   };
   return compute({
-    ear: options.ear ?? computeEar(db, year),
-    answers: getAnswers(db, year),
+    ear: options.ear ?? computeEar(data, year),
+    answers: getAnswers(data.db, year),
     assets,
     claimedEarlier: new Map(assets.filter((a) => recapturedIn(a, year)).map((a) => [a.id, claimedEarlier(a)])),
-    context: options.figuresOnly ? null : loadContext(db, year),
+    context: options.figuresOnly ? null : loadContext(data, year),
   });
 }
 
@@ -174,20 +149,21 @@ export interface TaxYearView {
 
 export function taxYearView(db: DbOrTx, year: number): TaxYearView {
   return db.transaction((tx) => {
-    const ear = computeEar(tx, year);
+    const data = new TaxData(tx);
+    const ear = computeEar(data, year);
     const answers = getAnswers(tx, year);
-    const report = computeYearEnd(tx, year, { ear });
+    const report = computeYearEnd(data, year, { ear });
     const p = taxParams(year);
     const subcontractors = ear.groups.flatMap((g) => g.categories).find((c) => c.key === "fremdleistungen")?.amountCents ?? 0;
     const direct = subcontractors > 0 ? Math.min(1, (answers.directSubcontractorCents ?? 0) / subcontractors) : 0;
-    const vat = p && inputVatOfYear(tx, year, direct);
+    const vat = p && inputVatOfYear(data, year, direct);
     return {
       year,
       answers,
       report,
       ear: { profitCents: ear.profitCents, warnings: ear.warnings, incompleteSales: ear.incompleteSales },
       inputVat: p && vat ? compareInputVat(p, vat) : null,
-      figures: yearFigures(ear, report, answers, computeU1(tx, year)),
+      figures: yearFigures(ear, report, answers, computeU1(data, year)),
     };
   });
 }
@@ -197,10 +173,10 @@ export function taxYearView(db: DbOrTx, year: number): TaxYearView {
  * Missing = unknown, e.g. a GFB of a year without revenue in nesev. In a running year everything is preliminary.
  */
 export function registerAllowances(db: DbOrTx, assets: readonly FixedAsset[], today = todayIso()): Map<number, ClaimedAllowance> {
-  const load = yearLoader(db);
+  const data = new TaxData(db);
   const out = new Map<number, ClaimedAllowance>();
   for (const a of assets) {
-    const claimed = a.allowance === "none" ? null : allowanceOf(db, toAsset(a), load);
+    const claimed = a.allowance === "none" ? null : allowanceOf(data, toAsset(a));
     if (claimed) out.set(a.id, { ...claimed, preliminary: claimed.preliminary || (today.slice(0, 4) <= a.acquisitionDate.slice(0, 4) && filedAmount(db, a) === null) });
   }
   return out;

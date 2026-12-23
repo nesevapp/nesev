@@ -172,7 +172,8 @@ function writeLines(tx: DbOrTx, expenseId: number, lines: readonly ExpenseLineVa
 export function createExpense(db: DbOrTx, input: ExpenseCreateInput): ExpenseWithLines {
   const issueDate = input.issueDate ?? todayIso();
   const vatTreatment = input.vatTreatment ?? "domestic";
-  const id = guardFilings(db, (tx) => {
+  const lines = input.lines ?? [];
+  const insert = (tx: DbOrTx) => {
     const { number } = nextNumber(tx, "expense", Number(issueDate.slice(0, 4)));
     const row = tx
       .insert(expenses)
@@ -191,9 +192,11 @@ export function createExpense(db: DbOrTx, input: ExpenseCreateInput): ExpenseWit
       })
       .returning({ id: expenses.id })
       .get();
-    writeLines(tx, row.id, input.lines ?? [], vatTreatment);
+    writeLines(tx, row.id, lines, vatTreatment);
     return row.id;
-  });
+  };
+  // without lines it is in no report (a draft from a dropped receipt), so there is nothing to check
+  const id = lines.length ? guardFilings(db, insert) : db.transaction(insert);
   return requireExpense(db, id);
 }
 

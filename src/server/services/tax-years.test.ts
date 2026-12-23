@@ -10,8 +10,9 @@ import { changeStatus, createDocument, finalizeDocument } from "./documents";
 import { createExpense } from "./expenses";
 import { computeEar, inputVatOfYear } from "./tax";
 import { createTaxFiling, FilingLockError, guardFilings, reopenTaxFiling, taxFilingStatus } from "./tax-filings";
-import { setTaxStatus } from "./tax-status";
-import { computeYearEnd, getAnswers, patchAnswers, registerAllowances, taxYearView } from "./tax-years";
+import { setTaxStatus } from "./tax-status-write";
+import { computeYearEnd, registerAllowances, taxYearView } from "./tax-years";
+import { getAnswers, patchAnswers } from "./tax-answers";
 import { seedSeller } from "./test-seller";
 import { computeU1 } from "./u1";
 

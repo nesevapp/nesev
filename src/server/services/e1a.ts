@@ -5,9 +5,11 @@ import type { YearEndReport, YearEndResult } from "../../shared/year-end";
 import type { DbOrTx } from "../db/client";
 import { csvAmount, toCsv } from "./export";
 import { getSettings } from "./settings";
-import { computeEar, type EarReport } from "./tax";
+import { computeEar, type EarReport, TaxData } from "./tax";
+import { getAnswers } from "./tax-answers";
 import { loadTaxStatus } from "./tax-status";
-import { computeYearEnd, getAnswers } from "./tax-years";
+import { computeYearEnd } from "./tax-years";
+import { incompleteSaleErrors } from "./vat-form";
 
 // Beilage E 1a: the form view behind GET /api/tax-years/:year/e1a, the CSV, and the input for the E 1 file. Rules and
 // checks are in src/shared/e1a-report.ts; this file adds the address and the records behind each Kennzahl.
@@ -44,8 +46,9 @@ function sourcesByKz(ear: EarReport, r: YearEndReport): Map<string, E1aSource[]>
 /** `known`: EAR (with sources) and year-end result, if the caller already has them. */
 export function computeE1a(db: DbOrTx, year: number, today = todayIso(), known?: { ear: EarReport; report: YearEndResult }): E1aResult {
   return db.transaction((tx) => {
-    const ear = known?.ear ?? computeEar(tx, year, { sources: true });
-    const report = known?.report ?? computeYearEnd(tx, year, { ear });
+    const data = new TaxData(tx);
+    const ear = known?.ear ?? computeEar(data, year, { sources: true });
+    const report = known?.report ?? computeYearEnd(data, year, { ear });
     if (!report.supported) return report;
     const s = getSettings(tx);
     const status = loadTaxStatus(tx);
@@ -56,7 +59,7 @@ export function computeE1a(db: DbOrTx, year: number, today = todayIso(), known?:
       address: { street: s.street, zip: s.zip, city: s.city, country: s.country },
       smallBusiness: status.smallBusinessThroughout(from, to) ? "all" : status.smallBusinessSometime(from, to) ? "part" : "none",
       sources: sourcesByKz(ear, report),
-      incompleteSales: ear.incompleteSales,
+      incompleteSales: incompleteSaleErrors(ear.incompleteSales, "E 1a (KZ 9060)"),
       today,
     });
   });

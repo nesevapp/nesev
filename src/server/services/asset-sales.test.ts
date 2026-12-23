@@ -14,7 +14,7 @@ import { changeStatus, convertOfferToInvoice, createDocument, finalizeDocument }
 import { getSmallBusinessLimit } from "./small-business";
 import { computeEar, computeUva, earCsv, uvaCsv, uvaValues } from "./tax";
 import { uvaXmlErrors } from "./tax-xml";
-import { setTaxStatus } from "./tax-status";
+import { setTaxStatus } from "./tax-status-write";
 import { seedSeller } from "./test-seller";
 
 const Q3 = parsePeriod("2025-Q3")!;
@@ -177,7 +177,7 @@ describe("asset sold without an invoice", () => {
     const ear = computeEar(db, 2025);
     expect(e1a(db)).toEqual({ "9130": 30000, "9210": 45000 });
     expect(ear.warnings[0]).toContain("Zahlungsdatum/USt-Satz fehlt");
-    expect(ear.incompleteSales).toEqual([{ id: a.id, number: "AV-0001", name: "Kamera" }]);
+    expect(ear.incompleteSales).toEqual([{ id: a.id, number: "AV-0001", name: "Kamera", warning: ear.warnings[0]! }]);
     expect(computeUva(db, Q4).incompleteSales).toHaveLength(1);
     const fastnr = { ok: true, fastnr: "123456789" } as const;
     expect(uvaXmlErrors(computeUva(db, Q4), fastnr, "2026-01-10")).toEqual([expect.stringContaining("Anlagenverkauf AV-0001 Kamera ist unvollständig")]);

@@ -6,7 +6,7 @@ import { parsePeriod } from "../../shared/tax-report";
 import { calcTotals } from "../../shared/totals";
 import { createTestDb } from "../db/client";
 import { clients, documentItems, documents, expenseLines, expenses, type NewDocument } from "../db/schema";
-import { updateSettings } from "./settings";
+import { updateSettings } from "./settings-write";
 import { computeUva, computeZm } from "./tax";
 import { parseSteuernummer, uvaXml, uvaXmlErrors, wholeEuros, zmXml, zmXmlErrors } from "./tax-xml";
 

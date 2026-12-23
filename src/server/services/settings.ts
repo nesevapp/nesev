@@ -11,16 +11,14 @@ import {
   parseNumber,
   patternsOf,
 } from "../../shared/numbering";
-import type { SettingsUpdate } from "../../shared/schemas/settings";
 import { DEFAULT_TAX_NOTES } from "../../shared/tax";
 import type { SellerSnapshot } from "../../shared/types";
 import type { DbOrTx } from "../db/client";
 import { documents, expenses, reminders, type Settings, settings } from "../db/schema";
 import { getNumberFormats, peekNext, setNextSequence } from "../lib/numbering";
-import { guardFilings } from "./tax-filings";
 import { taxStatusAt } from "./tax-status";
 
-const SETTINGS_ID = 1;
+export const SETTINGS_ID = 1;
 
 const DEFAULTS = {
   id: SETTINGS_ID,
@@ -43,15 +41,6 @@ const DEFAULTS = {
 export function getSettings(db: DbOrTx): Settings {
   const row = db.select().from(settings).where(eq(settings.id, SETTINGS_ID)).get() ?? db.insert(settings).values(DEFAULTS).returning().get();
   return { ...row, ...taxStatusAt(db) };
-}
-
-/** Kleinunternehmer and Soll/Ist are not settings fields any more: they are dated (services/tax-status.ts). */
-export type SettingsPatch = Partial<Omit<SettingsUpdate, "smallBusiness" | "vatBasis">> & { logoPath?: string | null };
-
-export function updateSettings(db: DbOrTx, data: SettingsPatch): Settings {
-  getSettings(db);
-  if (Object.keys(data).length) guardFilings(db, (tx) => tx.update(settings).set(data).where(eq(settings.id, SETTINGS_ID)).run());
-  return getSettings(db);
 }
 
 /**

@@ -1,12 +1,13 @@
 import { CITY_MAX, STREET_RE } from "../../shared/e1a-report";
 import { buildE1, E1A_XML_BLOCKS, type E1Report, type E1Result } from "../../shared/e1";
-import { nextWorkingDay } from "../../shared/tax-report";
+import { annualDueDate } from "../../shared/tax-report";
 import type { DbOrTx } from "../db/client";
 import { annualXml, annualXmlErrors, blockElement, kzElement, textElement, type XmlElement } from "./annual-xml";
 import { computeE1a } from "./e1a";
-import { computeEar, type EarReport } from "./tax";
+import { computeEar, type EarReport, TaxData } from "./tax";
+import { getAnswers } from "./tax-answers";
 import { type SteuernummerResult, type XmlMeta } from "./tax-xml";
-import { computeYearEnd, getAnswers } from "./tax-years";
+import { computeYearEnd } from "./tax-years";
 
 // Einkommensteuererklärung (E 1) with the Beilage E 1a in it: view and FinanzOnline file. What it covers and the checks
 // on the figures are in src/shared/e1.ts; the envelope is annual-xml.ts. There is no file for the E 1a alone (the schema
@@ -24,8 +25,9 @@ const nothingRecorded = (ear: EarReport) => !ear.incomeCents && !ear.expensesCen
 
 export function computeE1(db: DbOrTx, year: number, today: string): E1View {
   return db.transaction((tx) => {
-    const ear = computeEar(tx, year, { sources: true });
-    const report = computeYearEnd(tx, year, { ear });
+    const data = new TaxData(tx);
+    const ear = computeEar(data, year, { sources: true });
+    const report = computeYearEnd(data, year, { ear });
     const e1 = buildE1({
       e1a: computeE1a(tx, year, today, { ear, report }),
       answers: getAnswers(tx, year),
@@ -33,8 +35,8 @@ export function computeE1(db: DbOrTx, year: number, today: string): E1View {
       empty: nothingRecorded(ear),
     });
     // an incomplete sale is an error of the E 1a already
-    const earWarnings = ear.warnings.filter((w) => !ear.incompleteSales.some((s) => w.startsWith(`${s.number} ${s.name}:`)));
-    return { ...e1, dueDate: nextWorkingDay(`${year + 1}-06-30`), recordWarnings: [...earWarnings, ...(report.supported ? report.warnings : [])] };
+    const earWarnings = ear.warnings.filter((w) => !ear.incompleteSales.some((s) => s.warning === w));
+    return { ...e1, dueDate: annualDueDate(year), recordWarnings: [...earWarnings, ...(report.supported ? report.warnings : [])] };
   });
 }
 

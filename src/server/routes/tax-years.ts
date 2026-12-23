@@ -7,7 +7,8 @@ import { validate } from "../lib/validate";
 import { listLocalBackups } from "../services/backup";
 import { computeE1a, e1aCsv, e1aFileName } from "../services/e1a";
 import { guardFilings } from "../services/tax-filings";
-import { patchAnswers, taxYearView } from "../services/tax-years";
+import { taxYearView } from "../services/tax-years";
+import { patchAnswers } from "../services/tax-answers";
 import { yearChecklist } from "../services/year-checklist";
 
 // Jahresabschluss: the answers of a year and the result computed from them. PUT is a patch (omitted = unchanged, null =

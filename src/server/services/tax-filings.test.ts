@@ -8,19 +8,20 @@ import { formatCents } from "../../shared/money";
 import { compareFigures, type FilingFigures, type TaxFilingKind, uvaFigures, type YearFigures, yearFigures, zmFigures } from "../../shared/tax-filings";
 import { parsePeriod, type VatBasis } from "../../shared/tax-report";
 import { importCommitSchema } from "../../shared/schemas/document-import";
-import { createTestDb, type Db } from "../db/client";
+import { createTestDb, type Db, type DbOrTx } from "../db/client";
 import { bankAccounts, bankMatches, bankTransactions, clients, documentItems, documents, expenses, fixedAssets, numberSequences, taxFilings } from "../db/schema";
 import { createAsset, deleteAsset, updateAsset } from "./assets";
 import { applyMatch, autoMatch, removeDocumentAllocations, unmatch } from "./bank-matching";
-import { updateClient } from "./clients";
+import { updateClient } from "./client-write";
 import { commitImport as commitDocumentImport, stageImportFile, undoImport } from "./document-import";
 import { changeStatus, createCreditNote, createDocument, finalizeDocument, finalizeWarnings, getDocument } from "./documents";
 import { createExpense, deleteExpense, setExpensePaid, updateExpense } from "./expenses";
 import { createRecurring, runDueRecurring } from "./recurring";
-import { updateSettings } from "./settings";
+import { updateSettings } from "./settings-write";
 import * as tax from "./tax";
-import { createTaxFiling, FilingLockError, guardFilings, listTaxFilings, reopenTaxFiling, taxFilingStatus } from "./tax-filings";
-import { createTaxStatusPeriod, deleteTaxStatusPeriod, listTaxStatusPeriods, setTaxStatus, updateTaxStatusPeriod } from "./tax-status";
+import { createTaxFiling, FilingLockError, guardEach, guardFilings, listTaxFilings, reopenTaxFiling, taxFilingStatus } from "./tax-filings";
+import { listTaxStatusPeriods } from "./tax-status";
+import { createTaxStatusPeriod, deleteTaxStatusPeriod, setTaxStatus, updateTaxStatusPeriod } from "./tax-status-write";
 import { computeYearEnd } from "./tax-years";
 import { seedSeller } from "./test-seller";
 import { computeU1, u1View } from "./u1";
@@ -442,6 +443,37 @@ test("nested guards: only the outermost checks, so a net change of zero passes",
   // and a failing write doesn't leave the guard switched off
   expect(() => guardFilings(db, () => { throw new Error("kaputt"); })).toThrow("kaputt");
   blocked(db, () => updateExpense(db, e.id, { issueDate: "2026-05-10" }), "KZ 060");
+});
+
+test("guardEach leaves out exactly the writes that change a filed period, in one transaction", () => {
+  const { db, expense, file } = setup();
+  const month = (m: number) => `2026-${String(m).padStart(2, "0")}-10`;
+  const months = [4, 2, 5, 3, 1, 6, 7, 8, 9, 2];
+  expense(1000, "2026-01-10");
+  file("uva", "2026-Q1");
+  const add = (tx: DbOrTx, m: number) =>
+    void createExpense(tx, { supplierName: `M${m}`, issueDate: month(m), lines: [{ category: "software_abos", description: "", netCents: 1000, taxRateBp: 2000, taxCents: 200, deductibleBp: 10000 }] });
+  const saved = () => db.select().from(expenses).all().slice(1).map((e) => Number(e.supplierName.slice(1)));
+  expect(guardEach(db, months, add)).toBe(4);
+  expect(saved()).toEqual([4, 5, 6, 7, 8, 9]);
+  expect(guardEach(db, [1, 2, 3], add)).toBe(3);
+  expect(guardEach(db, [], add)).toBe(0);
+  // another error isn't swallowed, and nothing of the run stays
+  expect(() => guardEach(db, [10, 11], (tx, m) => { if (m === 11) throw new Error("kaputt"); add(tx, m); })).toThrow("kaputt");
+  expect(saved()).toHaveLength(6);
+  // the guard is on again, and inside another guard the outermost decides
+  blocked(db, () => expense(1000, "2026-02-10"), "KZ 060");
+  blocked(db, () => guardFilings(db, (tx) => guardEach(tx, [2], add)), "KZ 060");
+  expect(saved()).toHaveLength(6);
+});
+
+test("an expense without lines can be created in a filed period; lines can't be added there", () => {
+  const { db, expense, file } = setup("cash");
+  expense(1000, "2026-01-10", "2026-01-10");
+  const filed = [file("uva", "2026-Q1"), file("year", "2025")];
+  const e = createExpense(db, { supplierName: "Beleg", issueDate: "2026-02-10", paidAt: "2025-12-30" });
+  for (const f of filed) expect(taxFilingStatus(db, f.kind, f.periodKey, TODAY).changedCount).toBe(0);
+  blocked(db, () => updateExpense(db, e.id, { lines: [{ category: "software_abos", description: "", netCents: 1000, taxRateBp: 2000, taxCents: 200, deductibleBp: 10000 }] }), "Jahreserklärung 2025");
 });
 
 test("filing freezes what the page showed: 409 when the figures have changed since", () => {

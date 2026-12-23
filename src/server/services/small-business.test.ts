@@ -4,7 +4,7 @@ import { createTestDb } from "../db/client";
 import { bankAccounts, bankMatches, bankTransactions, clients, documents, type NewDocument, recurringInvoices } from "../db/schema";
 import { getDashboard } from "./dashboard";
 import { getSmallBusinessLimit, smallBusinessNetTurnover } from "./small-business";
-import { setTaxStatus } from "./tax-status";
+import { setTaxStatus } from "./tax-status-write";
 
 const TODAY = "2026-06-15";
 

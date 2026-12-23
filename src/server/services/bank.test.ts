@@ -22,7 +22,8 @@ import { changeStatus, createCreditNote, createDocument, finalizeDocument, getDo
 import { getDashboard } from "./dashboard";
 import { buildForecast } from "./forecast";
 import { createReminder, listDueInvoices } from "./reminders";
-import { updateNumbering, updateSettings } from "./settings";
+import { updateNumbering } from "./settings";
+import { updateSettings } from "./settings-write";
 import { seedSeller } from "./test-seller";
 
 const fixture = (name: string) => new Uint8Array(readFileSync(join(import.meta.dir, "../lib/bank-parsers/fixtures", name)));

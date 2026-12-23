@@ -10,11 +10,10 @@ import type { DbOrTx } from "../db/client";
 import { documents, taxFilings } from "../db/schema";
 import { annualXml, annualXmlErrors } from "./annual-xml";
 import { csvAmount, toCsv } from "./export";
-import { getSettings } from "./settings";
 import { smallBusinessNetTurnover } from "./small-business";
-import { computeUva, type UvaReport, uvaSourceRow } from "./tax";
+import { computeUva, taxData, TaxData, type TaxSource, type UvaReport, uvaSourceRow } from "./tax";
+import { getAnswers } from "./tax-answers";
 import type { SteuernummerResult, XmlMeta } from "./tax-xml";
-import { getAnswers } from "./tax-years";
 import { incompleteSaleErrors, vatBlocks, vatSumErrors } from "./vat-form";
 
 // Umsatzsteuererklärung (U 1): the UVA engine (tax.ts computeUva) run over the calendar year with `annual`.
@@ -53,9 +52,11 @@ export interface U1Report extends Omit<UvaReport, "vatPeriod" | "euServicesIn021
   dueDate: string;
 }
 
-export function computeU1(db: DbOrTx, year: number): U1Report {
+export function computeU1(source: TaxSource, year: number): U1Report {
+  const data = taxData(source);
+  const { db } = data;
   const period = parsePeriod(String(year))!;
-  const { vatPeriod: _p, euServicesIn021: _e, ...r } = computeUva(db, period, { annual: true });
+  const { vatPeriod: _p, euServicesIn021: _e, ...r } = computeUva(data, period, { annual: true });
   const labels = new Map(U1_KZ.map((k) => [k.kz, k.label]));
   const warnings = [...r.warnings];
   const standalone = standaloneCredits(db, r);
@@ -142,7 +143,9 @@ export interface UvaPeriodStatus {
  * the business dates only counts as not needed while nothing is recorded in it: an invoice paid after the end of the
  * business still has to be reported.
  */
-export function uvaPeriods(db: DbOrTx, year: number, today: string): UvaPeriodStatus[] {
+export function uvaPeriods(source: TaxSource, year: number, today: string): UvaPeriodStatus[] {
+  const data = taxData(source);
+  const { db } = data;
   // the newest filing per period: also while it is being corrected, its figures are what the tax office has
   const filings = new Map(
     db
@@ -161,19 +164,19 @@ export function uvaPeriods(db: DbOrTx, year: number, today: string): UvaPeriodSt
     if (f.reopenedAt && active.some((a) => a.key !== key && a.from <= p.to && a.to >= p.from)) filings.delete(key);
   }
   const business = businessPeriod(year, getAnswers(db, year));
-  return uvaPeriodKeys(year, getSettings(db).vatPeriod, new Set(filings.keys())).map((key) => {
+  return uvaPeriodKeys(year, data.settings.vatPeriod, new Set(filings.keys())).map((key) => {
     const period = parsePeriod(key)!;
     const row = filings.get(key);
     const filing = row ? { filedOn: row.filedOn, figures: parseFigures("uva", row.figures) } : null;
-    const live = computeUva(db, period, { euServicesIn021: filing?.figures.euServicesIn021 });
+    const live = computeUva(data, period, { euServicesIn021: filing?.figures.euServicesIn021 });
     const outside = period.to < business.from || period.from > business.to;
     const state = row ? (row.reopenedAt ? "correcting" : "filed") : period.to >= today ? "running" : !live.required || (outside && live.empty) ? "not_needed" : "open";
     return { period, state, filing, live };
   });
 }
 
-export function reconciliation(db: DbOrTx, u1: U1Report, today: string): U1Reconciliation {
-  const periods = uvaPeriods(db, u1.year, today).map(
+export function reconciliation(source: TaxSource, u1: U1Report, today: string): U1Reconciliation {
+  const periods = uvaPeriods(source, u1.year, today).map(
     ({ period, state, filing, live }): U1PeriodInput => ({
       key: period.key,
       label: period.label,
@@ -195,8 +198,9 @@ export interface U1View extends U1Report {
 /** One read for page and CSV. */
 export function u1View(db: DbOrTx, year: number, today: string): U1View {
   return db.transaction((tx) => {
-    const u1 = computeU1(tx, year);
-    return { ...u1, reconciliation: reconciliation(tx, u1, today), today };
+    const data = new TaxData(tx);
+    const u1 = computeU1(data, year);
+    return { ...u1, reconciliation: reconciliation(data, u1, today), today };
   });
 }
 

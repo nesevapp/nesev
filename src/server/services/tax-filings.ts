@@ -8,6 +8,7 @@ import {
   compareFigures,
   type FilingComparisonRow,
   filingName,
+  type FiguresOfKind,
   type FilingFigures,
   filingSections,
   isEmptyZm,
@@ -15,24 +16,26 @@ import {
   sameFigures,
   TAX_FILING_KIND_LABELS,
   type TaxFilingKind,
-  type UvaFigures,
   uvaFigures,
-  type YearFigures,
   yearFigures,
   zmFigures,
 } from "../../shared/tax-filings";
 import { parsePeriod, type TaxPeriod } from "../../shared/tax-report";
 import type { DbOrTx } from "../db/client";
 import { type TaxFilingRow, taxFilings } from "../db/schema";
-import { computeEar, computeUva, computeZm } from "./tax";
-import { computeYearEnd, getAnswers } from "./tax-years";
+import { computeUva, computeZm, taxData, TaxData, type TaxSource } from "./tax";
+import { getAnswers } from "./tax-answers";
+import { yearAmounts } from "./tax-years";
 import { computeU1 } from "./u1";
 
 // Filed tax reports and the lock on them.
 //
 // The lock goes by effect, not by date: guardFilings() runs a write in a transaction, computes the figures of every
 // active filing before and after it and rolls back with a 409 when one of them moved. So it needs no rules about which
-// field of which record counts in which period; whatever computeUva/computeZm/computeEar take into account is covered.
+// field of which record counts in which period; whatever computeUva, computeZm, computeEar, computeYearEnd (with the
+// year-end answers) and computeU1 take into account is covered.
+// The data behind the figures is loaded once before and once after the write (TaxData in tax.ts), never kept from one
+// write to the next: another process (MCP) may have written in between.
 // Every write that can reach those figures goes through it: see docs/architecture.md, "Filed periods (lock)", and
 // tax-filings-coverage.test.ts, which fails for a mutating route nobody has classified.
 
@@ -47,19 +50,17 @@ export class FilingLockError extends HTTPException {
   }
 }
 
-export interface TaxFiling {
+export type TaxFiling = FiguresOfKind & {
   id: number;
-  kind: TaxFilingKind;
   periodKey: string;
   periodLabel: string;
   filedOn: string;
-  figures: FilingFigures;
   note: string;
   /** null = active (locks its period) */
   reopenedAt: string | null;
   reopenReason: string;
   createdAt: string;
-}
+};
 
 function toFiling(r: TaxFilingRow): TaxFiling {
   return {
@@ -73,21 +74,28 @@ function toFiling(r: TaxFilingRow): TaxFiling {
     reopenedAt: r.reopenedAt,
     reopenReason: r.reopenReason,
     createdAt: r.createdAt,
-  };
+  } as TaxFiling; // parseFigures returns the figures of r.kind
 }
 
 // ── Figures ─────────────────────────────────────────────────────────────────────
 
-function liveFigures(db: DbOrTx, kind: TaxFilingKind, period: TaxPeriod, euServicesIn021: boolean): FilingFigures {
-  if (kind === "uva") return uvaFigures(computeUva(db, period, { euServicesIn021 }));
-  if (kind === "zm") return zmFigures(computeZm(db, period));
-  const ear = computeEar(db, period.year);
-  return yearFigures(ear, computeYearEnd(db, period.year, { ear, figuresOnly: true }), getAnswers(db, period.year), computeU1(db, period.year));
+function liveFigures(source: TaxSource, kind: TaxFilingKind, period: TaxPeriod, euServicesIn021: boolean): FilingFigures {
+  const data = taxData(source);
+  if (kind === "uva") return uvaFigures(computeUva(data, period, { euServicesIn021 }));
+  if (kind === "zm") return zmFigures(computeZm(data, period));
+  const { ear, result } = yearAmounts(data, period.year);
+  return yearFigures(ear, result, getAnswers(data.db, period.year), computeU1(data, period.year));
 }
 
 /** Today's figures for a filing's period, computed the way it was filed. */
-function currentFigures(db: DbOrTx, f: TaxFiling): FilingFigures {
-  return liveFigures(db, f.kind, parsePeriod(f.periodKey)!, f.kind === "uva" && (f.figures as UvaFigures).euServicesIn021);
+function currentFigures(source: TaxSource, f: TaxFiling): FilingFigures {
+  return liveFigures(source, f.kind, parsePeriod(f.periodKey)!, f.kind === "uva" && f.figures.euServicesIn021);
+}
+
+/** currentFigures of every filing, from one load of the data. */
+function allFigures(db: DbOrTx, filings: readonly TaxFiling[]): FilingFigures[] {
+  const data = new TaxData(db);
+  return filings.map((f) => currentFigures(data, f));
 }
 
 // ── Lock ────────────────────────────────────────────────────────────────────────
@@ -113,6 +121,15 @@ function lockMessage(hits: { filing: TaxFiling; moved: FilingComparisonRow[] }[]
 /** Inside a guarded write (synchronous, so a plain flag is enough): nested guards leave the check to the outermost. */
 let guarding = false;
 
+function runInGuard<T>(write: () => T): T {
+  guarding = true;
+  try {
+    return write();
+  } finally {
+    guarding = false;
+  }
+}
+
 /**
  * Runs `write` in a transaction and refuses it (FilingLockError, rolled back) if it changes the figures of an active
  * filing. Compared with the live figures before the write, not the frozen ones, so a deviation that is already there
@@ -125,18 +142,11 @@ export function guardFilings<T>(db: DbOrTx, write: (tx: DbOrTx) => T): T {
   return db.transaction((tx) => {
     const filings = activeFilings(tx);
     if (filings.length === 0) return write(tx);
-    const before = filings.map((f) => currentFigures(tx, f));
-    guarding = true;
-    let result: T;
-    try {
-      result = write(tx);
-    } finally {
-      guarding = false;
-    }
+    const before = allFigures(tx, filings);
+    const result = runInGuard(() => write(tx));
+    const after = allFigures(tx, filings);
     const hits = filings.flatMap((filing, i) => {
-      const after = currentFigures(tx, filing);
-      if (changedRows(compareFigures(filing.kind, filing.figures, after)).length === 0) return [];
-      const moved = movedRows(filing, before[i]!, after);
+      const moved = refusedRows(filing, before[i]!, after[i]!);
       return moved.length ? [{ filing, moved }] : [];
     });
     if (hits.length) throw new FilingLockError(lockMessage(hits));
@@ -144,10 +154,68 @@ export function guardFilings<T>(db: DbOrTx, write: (tx: DbOrTx) => T): T {
   });
 }
 
+const REFUSED = Symbol("batch would change a filed period");
+
+/**
+ * guardFilings for a list of independent writes that must not fail: `write` runs for every item, the ones that would
+ * change an active filing are left out (rolled back). Returns how many were left out. A batch that is refused is halved
+ * until only those are left. All in one transaction, so the figures after an accepted batch are the ones before the next.
+ */
+export function guardEach<T>(db: DbOrTx, items: readonly T[], write: (tx: DbOrTx, item: T) => void): number {
+  return db.transaction((tx) => {
+    const filings = guarding ? [] : activeFilings(tx);
+    if (filings.length === 0) {
+      for (const item of items) write(tx, item);
+      return 0;
+    }
+    let before = allFigures(tx, filings);
+    // the filing that refused last is checked first: neighbouring items usually hit the same one
+    const order = filings.map((_, i) => i);
+
+    const accepted = (batch: readonly T[]): boolean => {
+      try {
+        before = tx.transaction((t) => {
+          runInGuard(() => batch.forEach((item) => write(t, item)));
+          const data = new TaxData(t);
+          const after: FilingFigures[] = [];
+          for (const [n, i] of order.entries()) {
+            after[i] = currentFigures(data, filings[i]!);
+            if (refusedRows(filings[i]!, before[i]!, after[i]!).length === 0) continue;
+            order.unshift(...order.splice(n, 1));
+            throw REFUSED;
+          }
+          return after;
+        });
+        return true;
+      } catch (err) {
+        if (err !== REFUSED) throw err;
+        return false;
+      }
+    };
+
+    /** Items left out. `refused`: known to be refused as a whole, so it isn't tried. */
+    const run = (batch: readonly T[], refused = false): number => {
+      if (batch.length === 0 || (!refused && accepted(batch))) return 0;
+      if (batch.length === 1) return 1;
+      const half = Math.ceil(batch.length / 2);
+      const left = run(batch.slice(0, half));
+      // the first half went through completely, but both together don't: then the second half doesn't either
+      return left + run(batch.slice(half), left === 0);
+    };
+    return run(items);
+  });
+}
+
+/** What a write changed in a filing's figures and is not allowed to; [] = fine. */
+function refusedRows(filing: TaxFiling, before: FilingFigures, after: FilingFigures): FilingComparisonRow[] {
+  if (changedRows(compareFigures(filing.kind, filing.figures, after)).length === 0) return [];
+  return movedRows(filing, before, after);
+}
+
 /** Entries and answers that differ between two sets of live figures, as far as the filing has reported them. */
 function movedRows(filing: TaxFiling, before: FilingFigures, after: FilingFigures): FilingComparisonRow[] {
   const reported = filingSections(filing.kind, filing.figures);
-  const answers = new Set(filing.kind === "year" ? (filing.figures as YearFigures).answers?.map((x) => x.key) : []);
+  const answers = new Set(filing.kind === "year" ? filing.figures.answers?.map((x) => x.key) : []);
   return changedRows(compareFigures(filing.kind, before, after)).filter((r) => (r.section === "answers" ? answers.has(r.key) : r.section in reported));
 }
 
@@ -260,13 +328,14 @@ export interface TaxFilingStatus {
   changedCount: number;
 }
 
-export function taxFilingStatus(db: DbOrTx, kind: TaxFilingKind, periodKey: string, today = todayIso()): TaxFilingStatus {
+export function taxFilingStatus(source: TaxSource, kind: TaxFilingKind, periodKey: string, today = todayIso()): TaxFilingStatus {
+  const data = taxData(source);
   const period = parsePeriod(periodKey)!;
-  const rows = filingsOfKind(db, kind);
+  const rows = filingsOfKind(data.db, kind);
   const history = rows.filter((r) => r.periodKey === period.key).map(toFiling).reverse();
   const filing = history[0] ?? null;
   const state = !filing ? "open" : filing.reopenedAt ? "correcting" : "filed";
-  const comparison = filing ? compareFigures(kind, filing.figures, currentFigures(db, filing)) : [];
+  const comparison = filing ? compareFigures(kind, filing.figures, currentFigures(data, filing)) : [];
   return {
     kind,
     period,

@@ -12,9 +12,9 @@ import { computeUva, computeZm } from "./tax";
 import { createTaxFiling } from "./tax-filings";
 import { uvaFigures, zmFigures } from "../../shared/tax-filings";
 import { parsePeriod } from "../../shared/tax-report";
-import { updateSettings } from "./settings";
-import { setTaxStatus } from "./tax-status";
-import { patchAnswers } from "./tax-years";
+import { updateSettings } from "./settings-write";
+import { setTaxStatus } from "./tax-status-write";
+import { patchAnswers } from "./tax-answers";
 import { seedSeller } from "./test-seller";
 import { yearChecklist } from "./year-checklist";
 

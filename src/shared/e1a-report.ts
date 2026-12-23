@@ -110,8 +110,8 @@ export interface E1aInput {
   /** Kleinunternehmer all year / for a part of it */
   smallBusiness: "all" | "part" | "none";
   sources: ReadonlyMap<string, E1aSource[]>;
-  /** asset sales of the year whose proceeds are missing in the EAR (isDisposalIncomplete) */
-  incompleteSales: readonly { number: string; name: string }[];
+  /** one text per asset sale of the year whose proceeds are missing in the EAR (isDisposalIncomplete) */
+  incompleteSales: readonly string[];
   today: string;
 }
 
@@ -205,10 +205,7 @@ export function buildE1a({ report: r, answers: a, address, smallBusiness, source
       ...r.blockers.map((text) => ({ kind: "open" as const, text })),
       ...r.questions.filter((q) => q.scope === "e1a").map((q) => ({ kind: "open" as const, text: q.text, field: q.field })),
       // the book value is deducted (KZ 9210), the proceeds are missing
-      ...incompleteSales.map((s) => ({
-        kind: "open" as const,
-        text: `Anlagenverkauf ${s.number} ${s.name} ist unvollständig: Ohne USt-Satz und Zahlungsdatum fehlt der Erlös (KZ 9060). In der Anlage unter „Ausscheiden bearbeiten“ ergänzen.`,
-      })),
+      ...incompleteSales.map((text) => ({ kind: "open" as const, text })),
     ],
     warnings: [],
   };

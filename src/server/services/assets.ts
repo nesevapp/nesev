@@ -24,12 +24,12 @@ import { ALLOWANCE_LABELS, allowanceProblems } from "../../shared/allowances";
 import { formatDate, todayIso } from "../../shared/dates";
 import { formatCents } from "../../shared/money";
 import { acquisitionCostCents, FULL_BUSINESS_SHARE_BP, type VatTreatment } from "../../shared/expenses";
-import { mergeAnswers, taxYearDataSchema } from "../../shared/schemas/tax-year";
 import type { AssetCreate, AssetDisposal, AssetUpdate } from "../../shared/schemas/asset";
 import { TAX_MODE_LABELS, type TaxMode } from "../../shared/tax";
 import type { DbOrTx } from "../db/client";
-import { documents, expenseLines, expenses, type FixedAsset, fixedAssets, taxYears } from "../db/schema";
+import { documents, expenseLines, expenses, type FixedAsset, fixedAssets } from "../db/schema";
 import { csvAmount, csvRate, toCsv } from "./export";
+import { forgetDisposalCause } from "./tax-answers";
 import { taxStatusAt } from "./tax-status";
 
 // Anlagenverzeichnis (fixed_assets). Depreciation math lives in src/shared/assets.ts; this service adds
@@ -299,24 +299,6 @@ function assertSaleInvoice(db: DbOrTx, assetId: number, documentId: number, proc
     throw new HTTPException(400, {
       message: `Der Erlös (${formatCents(proceedsCents)}) ist höher als der Nettobetrag der Rechnung ${invoice.number} (${formatCents(invoice.netCents)}${others ? `, davon ${formatCents(others)} schon für andere Anlagen` : ""})`,
     });
-}
-
-/**
- * Removes the year-end answers about why the asset went (höhere Gewalt or not): a later disposal is asked about again.
- * Part of the caller's guarded write, so in a filed year it is refused or rolled back together with it.
- */
-function forgetDisposalCause(db: DbOrTx, id: number): void {
-  for (const row of db.select().from(taxYears).all()) {
-    const data = taxYearDataSchema.parse(row.data);
-    const without = (ids: number[] | undefined) => {
-      if (!ids?.includes(id)) return undefined;
-      const rest = ids.filter((x) => x !== id);
-      return rest.length ? rest : null;
-    };
-    const patch = { forceMajeureAssetIds: without(data.forceMajeureAssetIds), ordinaryDisposalAssetIds: without(data.ordinaryDisposalAssetIds) };
-    if (Object.values(patch).every((v) => v === undefined)) continue;
-    db.update(taxYears).set({ data: mergeAnswers(data, patch), updatedAt: new Date().toISOString() }).where(eq(taxYears.year, row.year)).run();
-  }
 }
 
 export function undoDisposal(db: DbOrTx, id: number): AssetDetail {

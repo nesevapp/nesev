@@ -14,7 +14,7 @@ import { parsePeriod } from "../../shared/tax-report";
 import { computeEar, computeUva } from "./tax";
 import { getDashboard } from "./dashboard";
 import { eInvoiceStatus } from "./einvoice";
-import { setTaxStatus } from "./tax-status";
+import { setTaxStatus } from "./tax-status-write";
 import type { LlamaEndpoint } from "../lib/llama/server";
 import { createClient } from "./clients";
 import {
@@ -39,7 +39,7 @@ import { createCreditNote, getDocument } from "./documents";
 import { refreezeMissingPdfs } from "./pdf-refreeze";
 import { ImportedPdfMissingError, renderDocumentPdfWith } from "./pdf";
 import { seedSeller } from "./test-seller";
-import { updateSettings } from "./settings";
+import { updateSettings } from "./settings-write";
 
 const root = mkdtempSync(join(tmpdir(), "nesev-document-import-test-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));

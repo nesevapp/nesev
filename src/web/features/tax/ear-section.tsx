@@ -68,16 +68,16 @@ export function EarSection({ year, setYear }: { year?: number; setYear: (y: numb
 
 /** The year is completed and marked as filed on its own tab: only there are all figures of the return visible. */
 function YearEndHint({ year }: { year: number }) {
+  // undefined: not known (loading or failed), so only the link
   const filedOn = useFiled("year", String(year));
   return (
     <p className="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
-      {filedOn ? (
+      {filedOn && (
         <>
           <Lock className="size-3.5" /> Jahreserklärung {year} abgegeben am {formatDate(filedOn)}.
         </>
-      ) : (
-        "Pauschalen, Freibeträge und die Abgabe der Jahreserklärung:"
       )}
+      {filedOn === null && "Pauschalen, Freibeträge und die Abgabe der Jahreserklärung:"}
       <Link to="/tax" search={{ tab: "year", year }} className="font-medium text-foreground underline underline-offset-2">
         Zum Jahresabschluss
       </Link>

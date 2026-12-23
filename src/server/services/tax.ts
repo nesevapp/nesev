@@ -36,7 +36,7 @@ import { calcTotals, type TaxGroup } from "../../shared/totals";
 import type { DbOrTx } from "../db/client";
 import { bankMatches, bankTransactions, clients, documentItems, documents, expenseLines, expenses } from "../db/schema";
 import { businessDisposalOf, disposalBookValueKz, formatAssetNumber, GWG_LIMIT_CENTS, HALF_BUSINESS_SHARE_BP, isBusinessProperty } from "../../shared/assets";
-import { type AssetSale, type IncompleteSale, incompleteSaleWarning, loadAssetSales, manualSales, manualSaleVatDate, splitAssetParts } from "./asset-sales";
+import { type AssetSale, type IncompleteSale, loadAssetSales, manualSales, manualSaleVatDate, splitAssetParts, toIncompleteSale } from "./asset-sales";
 import { afaEntries, ASSET_CATEGORY, expensesWithoutAsset, monthlyAfa } from "./assets";
 import { csvAmount, toCsv } from "./export";
 import { getSettings } from "./settings";
@@ -88,6 +88,50 @@ import { loadTaxStatus } from "./tax-status";
 
 const isoDay = (s: string) => s.slice(0, 10);
 const GWG_CATEGORY = "hardware_gwg";
+
+// ── Loaded data ─────────────────────────────────────────────────────────────────
+
+/**
+ * What the reports are computed from: each part is loaded on first use and then kept, so several reports over the same
+ * data (the lock computes one per filing, services/tax-filings.ts) load it once. It never notices a write: create it for
+ * one pass of reading, throw it away afterwards and never keep it across a write. Reports only read it; what they
+ * change is their own copy.
+ */
+export class TaxData {
+  private readonly kept = new Map<string, unknown>();
+  constructor(readonly db: DbOrTx) {}
+
+  /** `load()` on the first call for `key`, the same value afterwards. */
+  once<T>(key: string, load: () => T): T {
+    if (!this.kept.has(key)) this.kept.set(key, load());
+    return this.kept.get(key) as T;
+  }
+
+  get settings() {
+    return this.once("settings", () => getSettings(this.db));
+  }
+  get status() {
+    return this.once("status", () => loadTaxStatus(this.db));
+  }
+  get docs() {
+    return this.once("docs", () => loadDocs(this.db));
+  }
+  get sales() {
+    return this.once("sales", () => loadAssetSales(this.db));
+  }
+  get expenses() {
+    return this.once("expenses", () => loadExpenses(this.db));
+  }
+  /** dates of the expenses without lines */
+  get incompleteExpenses() {
+    return this.once("incompleteExpenses", () => loadIncompleteExpenses(this.db));
+  }
+}
+
+/** Reports take the database, or data that is loaded already. */
+export type TaxSource = DbOrTx | TaxData;
+
+export const taxData = (source: TaxSource): TaxData => (source instanceof TaxData ? source : new TaxData(source));
 
 // ── Money allocation ────────────────────────────────────────────────────────────
 
@@ -390,7 +434,12 @@ function standaloneCreditEvents(cn: LoadedDoc): RevenueEvent[] {
 }
 
 /** All revenue events (any date). `basis` "accrual" → issue dates; "cash" → payment events (see header). */
-export function revenueEvents(db: DbOrTx, basis: VatBasis, docs = loadDocs(db)): RevenueEvent[] {
+export function revenueEvents(source: TaxSource, basis: VatBasis): readonly RevenueEvent[] {
+  const data = taxData(source);
+  return data.once(`revenue:${basis}`, () => buildRevenueEvents(data.docs, basis));
+}
+
+function buildRevenueEvents(docs: LoadedDoc[], basis: VatBasis): RevenueEvent[] {
   if (basis === "accrual") return docs.map((d) => groupEvent(d, d.ref.issueDate, d.totals.grossCents, d.totals.groups, ""));
 
   const invoiceIds = new Set(docs.filter((d) => d.ref.type === "invoice").map((d) => d.ref.id));
@@ -424,14 +473,16 @@ function docBases(docs: LoadedDoc[], status: TaxStatusTimeline): Map<number, Vat
 }
 
 /** Revenue events for the UVA: each document on the Soll/Ist basis valid for it (docBases). */
-export function uvaRevenueEvents(db: DbOrTx, status: TaxStatusTimeline, docs = loadDocs(db)): RevenueEvent[] {
-  const bases = docBases(docs, status);
-  const used = new Set(bases.values());
-  const out: RevenueEvent[] = [];
-  for (const basis of ["accrual", "cash"] as const) {
-    if (used.has(basis)) out.push(...revenueEvents(db, basis, docs).filter((e) => bases.get(e.doc.id) === basis));
-  }
-  return out;
+function uvaRevenueEvents(data: TaxData): readonly RevenueEvent[] {
+  return data.once("uvaRevenue", () => {
+    const bases = docBases(data.docs, data.status);
+    const used = new Set(bases.values());
+    const out: RevenueEvent[] = [];
+    for (const basis of ["accrual", "cash"] as const) {
+      if (used.has(basis)) out.push(...revenueEvents(data, basis).filter((e) => bases.get(e.doc.id) === basis));
+    }
+    return out;
+  });
 }
 
 /**
@@ -627,14 +678,19 @@ function loadExpenses(db: DbOrTx): LoadedExpense[] {
   return out;
 }
 
-/** Expenses without lines (unvollständig, e.g. a dropped receipt) dated in [from, to]: excluded from reports. */
-function incompleteExpenseWarning(db: DbOrTx, from: string, to: string): string[] {
+function loadIncompleteExpenses(db: DbOrTx): string[] {
   const withLines = new Set(db.select({ id: expenseLines.expenseId }).from(expenseLines).all().map((l) => l.id));
-  const n = db
+  return db
     .select({ id: expenses.id, issueDate: expenses.issueDate })
     .from(expenses)
     .all()
-    .filter((e) => !withLines.has(e.id) && e.issueDate >= from && e.issueDate <= to).length;
+    .filter((e) => !withLines.has(e.id))
+    .map((e) => e.issueDate);
+}
+
+/** Expenses without lines (unvollständig, e.g. a dropped receipt) dated in [from, to]: excluded from reports. */
+function incompleteExpenseWarning(data: TaxData, from: string, to: string): string[] {
+  const n = data.incompleteExpenses.filter((date) => date >= from && date <= to).length;
   return n ? [`${n} unvollständige ${n === 1 ? "Ausgabe" : "Ausgaben"} (ohne Positionen) in diesem Zeitraum nicht berücksichtigt.`] : [];
 }
 
@@ -664,6 +720,9 @@ function expensePayments(e: LoadedExpense): Payment[] {
   return payments;
 }
 
+/** Payment events of every expense line, for the EAR. */
+const expensePaymentEvents = (data: TaxData): readonly ExpenseEvent[] => data.once("expensePayments", () => data.expenses.flatMap(expenseCashEvents));
+
 function expenseCashEvents(e: LoadedExpense): ExpenseEvent[] {
   const payments = expensePayments(e);
   const out: ExpenseEvent[] = [];
@@ -679,11 +738,13 @@ function expenseCashEvents(e: LoadedExpense): ExpenseEvent[] {
  * Expense line events for the UVA: domestic per basis (valid at the Belegdatum), self-assessed/import by issue date.
  * Cash basis: a payment before the invoice's date counts at that date, the deduction needs both (§ 12 Abs 1 Z 1 lit a UStG).
  */
-export function uvaExpenseEvents(db: DbOrTx, status: TaxStatusTimeline, list = loadExpenses(db)): ExpenseEvent[] {
-  return list.flatMap((e) => {
-    if (status.vatBasisAt(e.ref.issueDate) === "accrual" || e.ref.vatTreatment !== "domestic") return expenseEventsAt(e, e.ref.issueDate, 0, e.grossCents, "");
-    return expenseCashEvents(e).map((x) => (x.date < e.ref.issueDate ? { ...x, date: e.ref.issueDate, note: `${x.note} am ${formatDate(x.date)}, vor der Rechnung` } : x));
-  });
+function uvaExpenseEvents(data: TaxData): readonly ExpenseEvent[] {
+  return data.once("uvaExpenses", () =>
+    data.expenses.flatMap((e) => {
+      if (data.status.vatBasisAt(e.ref.issueDate) === "accrual" || e.ref.vatTreatment !== "domestic") return expenseEventsAt(e, e.ref.issueDate, 0, e.grossCents, "");
+      return expenseCashEvents(e).map((x) => (x.date < e.ref.issueDate ? { ...x, date: e.ref.issueDate, note: `${x.note} am ${formatDate(x.date)}, vor der Rechnung` } : x));
+    }),
+  );
 }
 
 // ── UVA ─────────────────────────────────────────────────────────────────────────
@@ -800,15 +861,13 @@ function saleSource(s: AssetSale, date: string, note: string): Omit<UvaSource, "
   return { kind: "asset", id: s.id, number: s.number, date, party: s.name, note };
 }
 
-const toIncomplete = (s: AssetSale): IncompleteSale => ({ id: s.id, number: s.number, name: s.name });
-
 const inRange = (date: string, p: TaxPeriod) => date >= p.from && date <= p.to;
 
 /**
  * Credit notes whose invoice was taxed before the period only (Soll: its issue date, Ist: every payment). Payments after
  * the period don't count: they must never change the figures of a year that is over.
  */
-function priorYearCredits(docs: LoadedDoc[], events: RevenueEvent[], { from, to }: TaxPeriod): Set<number> {
+function priorYearCredits(docs: LoadedDoc[], events: readonly RevenueEvent[], { from, to }: TaxPeriod): Set<number> {
   const lastTaxed = new Map<number, string>();
   for (const e of events) if (e.date <= to && e.date > (lastTaxed.get(e.doc.id) ?? "")) lastTaxed.set(e.doc.id, e.date);
   return new Set(
@@ -816,9 +875,9 @@ function priorYearCredits(docs: LoadedDoc[], events: RevenueEvent[], { from, to 
   );
 }
 
-export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = {}): UvaReport {
-  const s = getSettings(db);
-  const status = loadTaxStatus(db);
+export function computeUva(source: TaxSource, period: TaxPeriod, options: UvaOptions = {}): UvaReport {
+  const data = taxData(source);
+  const { status, docs, sales } = data;
   const basis = status.vatBasisAt(period.from);
   const euIn021 = options.euServicesIn021 ?? false;
   const acc = new Map<string, Acc>(UVA_KZ.map((k) => [k.kz, new Acc()]));
@@ -830,8 +889,7 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
     if (amountCents) adjustments.push({ kz, amountCents, reason });
   };
 
-  const docs = loadDocs(db);
-  const allRevenue = uvaRevenueEvents(db, status, docs);
+  const allRevenue = uvaRevenueEvents(data);
   const revenue = allRevenue.filter((e) => inRange(e.date, period));
   const priorCredits = options.annual ? priorYearCredits(docs, allRevenue, period) : new Set<number>();
   for (const e of revenue) {
@@ -880,7 +938,6 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
   }
 
   // Fixed assets sold without a nesev invoice (linked invoices are in the revenue above)
-  const sales = loadAssetSales(db);
   for (const s of manualSales(sales)) {
     const smallBusiness = status.smallBusinessAt(s.disposalDate);
     const date = manualSaleVatDate(s, status.vatBasisAt(s.disposalDate));
@@ -896,8 +953,8 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
     } else info.unassigned.add(s.proceedsCents, 0, src);
   }
   // the day it will count on; without a payment date the disposal is the best guess
-  const incomplete = sales.filter((s) => s.incomplete && inRange(manualSaleVatDate(s, status.vatBasisAt(s.disposalDate)) ?? s.disposalDate, period));
-  warnings.push(...incomplete.map(incompleteSaleWarning));
+  const incomplete = sales.filter((s) => s.incomplete && inRange(manualSaleVatDate(s, status.vatBasisAt(s.disposalDate)) ?? s.disposalDate, period)).map(toIncompleteSale);
+  warnings.push(...incomplete.map((s) => s.warning));
   warnings.push(...basisChangeWarnings(status, docs, allRevenue, sales, period));
   warnings.push(...smallBusinessChangeWarnings(status, period));
   const unrefunded = [...new Set(revenue.filter((e) => e.note === NO_REFUND_NOTE).map((e) => e.doc.number))];
@@ -908,7 +965,7 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
   }
 
   const foreignVat = new Set<string>();
-  for (const e of uvaExpenseEvents(db, status).filter((x) => inRange(x.date, period))) {
+  for (const e of uvaExpenseEvents(data).filter((x) => inRange(x.date, period))) {
     const src = expenseSource(e);
     // Kleinunternehmer (at the Belegdatum): no Vorsteuerabzug (§ 12 Abs. 1 iVm § 6 Abs. 1 Z 27); self-assessed tax stays owed
     const vst = status.smallBusinessAt(e.expense.issueDate) ? 0 : e.deductibleCents;
@@ -1068,7 +1125,7 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
   return {
     period,
     basis,
-    vatPeriod: s.vatPeriod,
+    vatPeriod: data.settings.vatPeriod,
     smallBusiness,
     required: !smallBusiness || lines.some((l) => l.amountCents !== 0 && !["000", "021", "016"].includes(l.kz)),
     euServicesIn021: euIn021,
@@ -1078,8 +1135,8 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
     vatCents,
     inputVatCents,
     resultCents,
-    warnings: [...new Set([...warnings, ...incompleteExpenseWarning(db, period.from, period.to)])],
-    incompleteSales: incomplete.map(toIncomplete),
+    warnings: [...new Set([...warnings, ...incompleteExpenseWarning(data, period.from, period.to)])],
+    incompleteSales: incomplete,
     adjustments,
     empty: lines.every((l) => l.sources.length === 0 && l.amountCents === 0) && infoLines.every((i) => i.sources.length === 0),
   };
@@ -1118,10 +1175,10 @@ export function normalizeUid(uid: string): string {
   return u.startsWith("GR") ? `EL${u.slice(2)}` : u;
 }
 
-export function computeZm(db: DbOrTx, period: TaxPeriod): ZmReport {
+export function computeZm(source: TaxSource, period: TaxPeriod): ZmReport {
   const rows = new Map<string, ZmRow>();
   const warnings: string[] = [];
-  for (const e of revenueEvents(db, "accrual")) {
+  for (const e of revenueEvents(source, "accrual")) {
     if (e.doc.taxMode !== "EU_REVERSE_CHARGE" || !inRange(e.doc.serviceDate, period)) continue;
     const uid = normalizeUid(e.doc.clientUid);
     if (!uid) warnings.push(`${e.doc.number} (${e.doc.clientName}): keine UID — kann nicht in der ZM gemeldet werden.`);
@@ -1246,8 +1303,9 @@ export interface EarReport {
   gwgOverLimit: { id: number; number: string }[];
 }
 
-export function computeEar(db: DbOrTx, year: number, options: EarOptions = {}): EarReport {
-  const status = loadTaxStatus(db);
+export function computeEar(source: TaxSource, year: number, options: EarOptions = {}): EarReport {
+  const data = taxData(source);
+  const { db, status, docs, sales, expenses: expenseList } = data;
   const from = `${year}-01-01`;
   const to = `${year}-12-31`;
   const gross = status.smallBusinessThroughout(from, to);
@@ -1256,11 +1314,9 @@ export function computeEar(db: DbOrTx, year: number, options: EarOptions = {}): 
   const monthly = Array.from({ length: 12 }, (_, month) => ({ month, incomeCents: 0, expensesCents: 0, profitCents: 0 }));
   const monthOf = (d: string) => Number(d.slice(5, 7)) - 1;
 
-  const docs = loadDocs(db);
   const docDates = statusDates(docs);
   const incomeAcc = new Acc();
   const saleAcc = new Acc();
-  const sales = loadAssetSales(db);
   /** disposals of the year with at most 50 % business use (asset number → warning) */
   const sharedDisposals = new Map<string, string>();
   const checkShare = (a: { number: string; name: string; businessShareBp: number }) => {
@@ -1277,7 +1333,7 @@ export function computeEar(db: DbOrTx, year: number, options: EarOptions = {}): 
     return isBusinessProperty(s.businessShareBp) ? note : `${note} · Privatvermögen, ${formatCents(full)} zählen nicht`;
   };
   const docById = new Map(docs.map((d) => [d.ref.id, d]));
-  const events = revenueEvents(db, "cash", docs).map((e) => {
+  const events = revenueEvents(data, "cash").map((e) => {
     // issued as Kleinunternehmer (credit notes: their invoice): gross; otherwise the VAT is owed → net
     const smallBusiness = status.smallBusinessAt(docDates.get(e.doc.id)!);
     return { ...e, smallBusiness, income: smallBusiness ? e.netCents + e.taxCents : e.netCents };
@@ -1314,8 +1370,8 @@ export function computeEar(db: DbOrTx, year: number, options: EarOptions = {}): 
     monthly[monthOf(s.paidAt)]!.incomeCents += business;
   }
   for (const s of sales) if (s.disposalDate >= from && s.disposalDate <= to) checkShare(s);
-  const incomplete = sales.filter((s) => s.incomplete && s.disposalDate >= from && s.disposalDate <= to);
-  warnings.push(...incomplete.map(incompleteSaleWarning));
+  const incomplete = sales.filter((s) => s.incomplete && s.disposalDate >= from && s.disposalDate <= to).map(toIncompleteSale);
+  warnings.push(...incomplete.map((s) => s.warning));
 
   const catAmounts = new Map<string, number>();
   const catSources = new Map<string, EarPrivateSource[]>();
@@ -1326,9 +1382,8 @@ export function computeEar(db: DbOrTx, year: number, options: EarOptions = {}): 
     else list.push({ id: e.expense.id, number: e.expense.number, date: e.date, party: e.expense.supplierName, amountCents });
   };
   const privateBy = new Map<string, EarPrivateRow>();
-  const expenseList = loadExpenses(db);
   const gwgInYear = new Set<number>();
-  for (const e of expenseList.flatMap(expenseCashEvents)) {
+  for (const e of expensePaymentEvents(data)) {
     if (e.date < from || e.date > to) continue;
     if (e.category === ASSET_CATEGORY) continue; // capitalized: counts through the AfA below
     if (e.category === GWG_CATEGORY) gwgInYear.add(e.expense.id);
@@ -1523,8 +1578,8 @@ export function computeEar(db: DbOrTx, year: number, options: EarOptions = {}): 
     privateShares: { amountCents: privateRows.reduce((t, r) => t + r.amountCents, 0), categories: privateRows },
     e1a,
     unpaid,
-    warnings: [...warnings, ...incompleteExpenseWarning(db, from, to)],
-    incompleteSales: incomplete.map(toIncomplete),
+    warnings: [...warnings, ...incompleteExpenseWarning(data, from, to)],
+    incompleteSales: incomplete,
     gwgOverLimit: [...gwgOverLimit].map(([id, number]) => ({ id, number })),
   };
 }
@@ -1535,16 +1590,16 @@ export function computeEar(db: DbOrTx, year: number, options: EarOptions = {}): 
  * that stays deductible besides the flat rate: assets, goods and `directShare` (0..1) of the Fremdleistungen. Assets
  * count from 1,100 of cost by law; here every capitalized line does. Null for a Kleinunternehmer all year.
  */
-export function inputVatOfYear(db: DbOrTx, year: number, directShare: number): { turnoverCents: number; actualCents: number; separateCents: number } | null {
-  const status = loadTaxStatus(db);
+export function inputVatOfYear(source: TaxSource, year: number, directShare: number): { turnoverCents: number; actualCents: number; separateCents: number } | null {
+  const data = taxData(source);
+  const { status, docs, sales } = data;
   const [from, to] = [`${year}-01-01`, `${year}-12-31`];
   if (status.smallBusinessThroughout(from, to)) return null;
-  const docs = loadDocs(db);
   const byId = new Map(docs.map((d) => [d.ref.id, d]));
-  const events = uvaRevenueEvents(db, status, docs);
+  const events = uvaRevenueEvents(data);
   const parts = splitAssetParts(
     events.map((e) => ({ documentId: e.doc.id, date: e.date, amountCents: e.netCents, taxCents: e.taxCents })),
-    loadAssetSales(db),
+    sales,
     (id) => (byId.get(id)?.ref.type === "credit_note" ? (byId.get(id)!.parentId ?? id) : id),
     (id) => byId.get(id)?.totals.groups.reduce((t, g) => t + g.netCents, 0) ?? 0,
   );
@@ -1555,7 +1610,7 @@ export function inputVatOfYear(db: DbOrTx, year: number, directShare: number): {
   }
   let actualCents = 0;
   let separateCents = 0;
-  for (const e of uvaExpenseEvents(db, status)) {
+  for (const e of uvaExpenseEvents(data)) {
     if (e.date < from || e.date > to || e.expense.vatTreatment === "none" || status.smallBusinessAt(e.expense.issueDate)) continue;
     actualCents += e.deductibleCents;
     const share = e.category === ASSET_CATEGORY || e.category === "wareneinkauf" ? 1 : e.category === "fremdleistungen" ? directShare : 0;

@@ -83,16 +83,20 @@ export function manualSaleVatDate(s: AssetSale, basis: VatBasis): string | null 
   return s.paidAt && s.paidAt < s.disposalDate ? s.paidAt : s.disposalDate;
 }
 
-/** For the reports' warnings: a link target plus the German text. */
+/** A sale the report leaves out: the link target and the German text of its warning. */
 export interface IncompleteSale {
   id: number;
   number: string;
   name: string;
+  /** its entry in the report's warnings */
+  warning: string;
 }
 
-export function incompleteSaleWarning(s: AssetSale): string {
+function incompleteSaleWarning(s: AssetSale): string {
   return `${s.number} ${s.name}: am ${formatDate(s.disposalDate)} verkauft (${formatCents(s.proceedsCents)}), Zahlungsdatum/USt-Satz fehlt — der Erlös ist in EAR und UVA nicht enthalten. In der Anlage „Ausscheiden bearbeiten“ und ergänzen.`;
 }
+
+export const toIncompleteSale = (s: AssetSale): IncompleteSale => ({ id: s.id, number: s.number, name: s.name, warning: incompleteSaleWarning(s) });
 
 export interface AssetPart {
   sale: AssetSale;

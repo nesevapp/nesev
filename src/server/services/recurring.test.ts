@@ -4,7 +4,7 @@ import { addMonthsAnchored, coveredPeriod, nextRunAfter, runDatesUntil } from ".
 import type { RecurringCreate } from "../../shared/schemas/recurring";
 import { createTestDb, type Db } from "../db/client";
 import { articles, clients, documentItems, documents, type NewClient } from "../db/schema";
-import { updateSettings } from "./settings";
+import { updateSettings } from "./settings-write";
 import {
   createRecurring,
   deleteRecurring,

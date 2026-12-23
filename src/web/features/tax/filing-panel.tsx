@@ -4,7 +4,7 @@ import { FileCheck2, History, Lock, PencilLine } from "lucide-react";
 import { toast } from "sonner";
 import { formatDate, toIsoDate } from "@shared/dates";
 import { formatCents } from "@shared/money";
-import { type FilingFigures, filingName, filingSections, isEmptyZm, type UvaFigures, YEAR_SECTION_LABELS } from "@shared/tax-filings";
+import { type FilingFigures, filingName, filingSections, isEmptyZm, YEAR_SECTION_LABELS } from "@shared/tax-filings";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -77,7 +77,7 @@ export function FilingPanel({
       <FileCheck2 /> {label}
     </Button>
   );
-  const uvaOption = kind === "uva" && filing ? (filing.figures as UvaFigures).euServicesIn021 : euIn021;
+  const uvaOption = filing?.kind === "uva" ? filing.figures.euServicesIn021 : euIn021;
 
   return (
     <section className="space-y-3" aria-label={`Abgabe ${name}`}>

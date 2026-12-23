@@ -23,7 +23,8 @@ import type { DbOrTx } from "../db/client";
 import { expenses, receiptInboxItems } from "../db/schema";
 import { DATA_DIR } from "../lib/paths";
 import { createExpense, deleteExpense, type ExpenseWithLines, receiptExtension, setExpenseAttachment } from "./expenses";
-import { getSettings, updateSettings } from "./settings";
+import { getSettings } from "./settings";
+import { updateSettings } from "./settings-write";
 
 // Belege-Eingang: receipt files dropped into a folder (settings.receiptInboxPath, e.g. in iCloud Drive) or
 // uploaded on the inbox page become inbox items. The file is copied to <DATA_DIR>/receipts/inbox/ (stored as

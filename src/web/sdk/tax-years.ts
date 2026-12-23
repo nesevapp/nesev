@@ -11,7 +11,6 @@ export const taxYearsApi = {
   update: (year: number, json: TaxYearPatch) => parseResponse(taxYears[":year"].$put({ param: { year: String(year) }, json })),
 };
 
-export type TaxYear = Awaited<ReturnType<typeof taxYearsApi.get>>;
 export type { TaxYearPatch };
 
 export const taxYearQuery = (year: number) =>
