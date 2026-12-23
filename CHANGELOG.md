@@ -36,12 +36,28 @@ they are called out here, and database migrations always run automatically on st
   after corrections. **Past years change too.**
 - The remaining book value of sold assets is in KZ 9210 (scrapped: 9130). In the year of disposal only half the AfA
   is taken for up to six months of use (§ 7 Abs. 2 EStG). With mixed use the 50 % line decides whether the sale counts.
+- With mixed use, sold and scrapped assets are treated differently than before. **Compare the EAR of years you already
+  filed**, especially with sold or scrapped assets, Bewirtung or supplier credits.
+- „Instandhaltung & Reparaturen“ goes to KZ 9230 (9150 is for buildings only). New category „Betriebskosten & Energie“;
+  „Miete“ is only the rent itself. The profit stays the same.
+- Marking a partly paid invoice as paid shows the rest that then counts as received.
+- New warnings: foreign VAT booked as Vorsteuer, Vorsteuer correction when the Kleinunternehmer status changes, credit
+  notes without a refund, home furniture next to the Arbeitsplatzpauschale.
+- **After updating, restart Claude Desktop and other MCP clients.** An MCP server still running the old version doesn't
+  know the filing lock.
 - Sales entered before this version count only once VAT rate and payment date (or an invoice) are added; the reports
   say so.
 
 ### Fixed
 
 - Istbesteuerung: a later credit note no longer changes how earlier part payments were split between VAT rates.
+- **KZ 067 in the UVA had the wrong sign**, on screen and in the XML file. Affects periods in which supplier credits
+  were higher than the Vorsteuer, or a reverse-charge refund without other reverse charge. Check UVAs you filed.
+- **Supplier credits and refunds** (expenses with a negative amount) were ignored in the EAR, and in the UVA under
+  Istbesteuerung.
+- **ZM:** the period follows the date of the service, not the invoice date. Check ZMs around the turn of a quarter.
+- Under Istbesteuerung, Vorsteuer paid before the invoice date counts from the invoice date.
+- The Kleinunternehmer limit on the dashboard is measured net.
 - Kleinunternehmer who owe VAT anyway (e.g. reverse charge) no longer read „keine UVA erforderlich“.
 
 ## [0.1.5] – 2026-11-29

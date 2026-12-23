@@ -49,6 +49,7 @@ const DEFAULT_EXPENSE_ACCOUNTS: Record<ExpenseCategoryKey, string> = {
   buero: "7600", // Büromaterial und Drucksorten
   telefon_internet: "7380", // Telefon
   miete: "7400", // Mietaufwand
+  betriebskosten: "5600", // Energie; Betriebskosten often have an account of their own
   instandhaltung: "7200", // Instandhaltung
   reise: "7340", // Reisespesen
   kfz: "7335", // Sonstiger Aufwand PKW

@@ -403,7 +403,7 @@ function Unpaid({ data }: { data: EarReport }) {
                 <TableCell className="py-1.5">
                   <SourceLink s={u} />
                 </TableCell>
-                <TableCell className="py-1.5 text-muted-foreground">{u.kind === "expense" ? "Ausgabe" : u.kind === "asset" ? "Anlagenverkauf" : "Rechnung"}</TableCell>
+                <TableCell className="py-1.5 text-muted-foreground">{u.kind === "expense" ? (u.openCents < 0 ? "Lieferantengutschrift" : "Ausgabe") : u.kind === "asset" ? "Anlagenverkauf" : "Rechnung"}</TableCell>
                 <TableCell className="py-1.5 tabular">{formatDate(u.date)}</TableCell>
                 <TableCell className="max-w-64 truncate py-1.5">{u.party}</TableCell>
                 <TableCell className="py-1.5 text-right tabular">{formatCents(u.openCents)}</TableCell>

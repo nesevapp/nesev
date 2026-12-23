@@ -1,7 +1,6 @@
 import { Fragment, type ReactNode, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, ChevronRight, Copy, Download } from "lucide-react";
-import { toast } from "sonner";
+import { ChevronRight, Download } from "lucide-react";
 import { countryName } from "@shared/countries";
 import { formatDate } from "@shared/dates";
 import { E1A_FORM_YEAR, E1A_SECTION_LABELS, type E1aHeader, type E1aLine, type E1aReport, type E1aSection, type E1aSource } from "@shared/e1a-report";
@@ -11,8 +10,9 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import { apiErrorMessage, e1aCsvUrl, e1aQuery, type TaxYearPatch } from "@/sdk";
-import { CopyButton, SourceLink, Warnings } from "../components";
+import { CopyButton, CopyText, SourceLink, Warnings } from "../components";
 import { MoneyInput, Question, YearCard } from "./fields";
+import { BasicAllowanceWaived, FormHeading, FormRow, FormTotal } from "./form-table";
 
 /** The Beilage E 1a as it is typed into FinanzOnline: header, Kennzahlen in form order with their records, checks. */
 export function E1aCard({ year, answers, save }: { year: number; answers: TaxYearAnswers; save: (patch: TaxYearPatch) => void }) {
@@ -68,8 +68,26 @@ export function E1aCard({ year, answers, save }: { year: number; answers: TaxYea
           </Question>
         </div>
         <Lines r={data} />
+        <NotRecorded />
       </div>
     </YearCard>
+  );
+}
+
+/** What has a Kennzahl in the form but no place in nesev (E 2 2025 Anm. 23, 33.1, 45; docs/tax-notes.md). */
+function NotRecorded() {
+  return (
+    <div className="max-w-prose space-y-2 text-xs leading-relaxed text-muted-foreground">
+      <p>
+        <span className="font-medium text-foreground">Kann nesev nicht erfassen:</span> übrige Betriebseinnahmen (KZ 9090), also zum Beispiel steuerpflichtige Förderungen,
+        Schadenersatz und Zahlungen einer Versicherung oder betriebliche Zinserträge. Hattest du solche Einnahmen, sind Gewinn und Freibetrag hier zu niedrig, und in der Datei
+        für die E 1 fehlen sie. Tipp die Erklärung dann in FinanzOnline ab und ergänze KZ 9090.
+      </p>
+      <p>
+        <span className="font-medium text-foreground">In KZ 9230 enthalten:</span> Zinsen für betriebliche Kredite gehören eigentlich in KZ 9220, Arbeiten an einem eigenen
+        Betriebsgebäude in KZ 9150. nesev trennt beides nicht ab. Verschieb solche Beträge in FinanzOnline, der Gewinn bleibt gleich.
+      </p>
+    </div>
   );
 }
 
@@ -117,24 +135,6 @@ function Field({ label, copy, children }: { label: string; copy?: string; childr
   );
 }
 
-export function CopyText({ value, label }: { value: string; label: string }) {
-  const [done, setDone] = useState(false);
-  const copy = () =>
-    navigator.clipboard.writeText(value).then(
-      () => {
-        setDone(true);
-        toast.success(`${label} kopiert`);
-        setTimeout(() => setDone(false), 1500);
-      },
-      () => toast.error("Kopieren nicht möglich"),
-    );
-  return (
-    <Button type="button" variant="ghost" size="icon" className="size-7 text-muted-foreground hover:text-foreground" aria-label={`${label} kopieren`} title={`${value} kopieren`} onClick={copy}>
-      {done ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
-    </Button>
-  );
-}
-
 function Lines({ r }: { r: E1aReport }) {
   const t = r.totals;
   const name = (cents: number) => (cents < 0 ? "Verlust" : "Gewinn");
@@ -145,31 +145,24 @@ function Lines({ r }: { r: E1aReport }) {
       <div className="overflow-hidden rounded-lg border">
         <Table>
           <TableBody>
-            <Heading>{E1A_SECTION_LABELS.income}</Heading>
+            <FormHeading>{E1A_SECTION_LABELS.income}</FormHeading>
             {rows("income")}
-            <Total label="Summe der Betriebseinnahmen" cents={t.incomeCents} />
-            <Heading>{E1A_SECTION_LABELS.expenses}</Heading>
+            <FormTotal label="Summe der Betriebseinnahmen" cents={t.incomeCents} />
+            <FormHeading>{E1A_SECTION_LABELS.expenses}</FormHeading>
             {rows("expenses")}
-            <Total label="Summe der Betriebsausgaben" cents={t.expensesCents} />
-            <Total label={name(t.profitCents)} cents={t.profitCents} />
+            <FormTotal label="Summe der Betriebsausgaben" cents={t.expensesCents} />
+            <FormTotal label={name(t.profitCents)} cents={t.profitCents} />
             {corrections.length > 0 && (
               <>
-                <Heading>{E1A_SECTION_LABELS.corrections}</Heading>
+                <FormHeading>{E1A_SECTION_LABELS.corrections}</FormHeading>
                 {corrections}
-                <Total label={`${name(t.correctedProfitCents)} nach Korrekturen`} cents={t.correctedProfitCents} />
+                <FormTotal label={`${name(t.correctedProfitCents)} nach Korrekturen`} cents={t.correctedProfitCents} />
               </>
             )}
-            <Heading>{E1A_SECTION_LABELS.allowance}</Heading>
+            <FormHeading>{E1A_SECTION_LABELS.allowance}</FormHeading>
             {rows("allowance")}
-            {r.header.basicAllowanceWaived && (
-              <TableRow className="hover:bg-transparent">
-                <TableCell />
-                <TableCell colSpan={2} className="py-1.5 whitespace-normal">
-                  „Auf den Grundfreibetrag wird verzichtet“ ankreuzen
-                </TableCell>
-              </TableRow>
-            )}
-            <Total strong label={`Steuerlicher ${name(t.taxProfitCents)}`} cents={t.taxProfitCents} />
+            {r.header.basicAllowanceWaived && <BasicAllowanceWaived />}
+            <FormTotal strong label={`Steuerlicher ${name(t.taxProfitCents)}`} cents={t.taxProfitCents} />
           </TableBody>
         </Table>
       </div>
@@ -178,16 +171,6 @@ function Lines({ r }: { r: E1aReport }) {
         {r.header.incomeType === "gewerbe" ? "den Einkünften aus Gewerbebetrieb" : r.header.incomeType === "selbstaendig" ? "den Einkünften aus selbständiger Arbeit" : "deiner Einkunftsart"}.
       </p>
     </div>
-  );
-}
-
-function Heading({ children }: { children: string }) {
-  return (
-    <TableRow className="bg-muted/30 hover:bg-muted/30">
-      <TableCell colSpan={3} className="py-1.5 text-xs font-medium text-muted-foreground">
-        {children}
-      </TableCell>
-    </TableRow>
   );
 }
 
@@ -201,10 +184,11 @@ function Line({ l }: { l: E1aLine }) {
   );
   return (
     <>
-      <TableRow className="hover:bg-transparent">
-        <TableCell className="w-16 py-1.5 align-baseline tabular">{l.kz}</TableCell>
-        <TableCell className="py-1.5 align-baseline whitespace-normal">
-          {l.sources.length ? (
+      <FormRow
+        kz={l.kz}
+        note={l.note}
+        label={
+          l.sources.length ? (
             <button
               type="button"
               aria-expanded={open}
@@ -216,16 +200,12 @@ function Line({ l }: { l: E1aLine }) {
             </button>
           ) : (
             label
-          )}
-          {l.note && <span className="block text-xs text-muted-foreground">{l.note}</span>}
-        </TableCell>
-        <TableCell className="py-1.5 text-right align-baseline tabular">
-          <span className="inline-flex items-center gap-0.5">
-            {formatCents(l.amountCents)}
-            <CopyButton cents={l.amountCents} label={`KZ ${l.kz}`} />
-          </span>
-        </TableCell>
-      </TableRow>
+          )
+        }
+      >
+        {formatCents(l.amountCents)}
+        <CopyButton cents={l.amountCents} label={`KZ ${l.kz}`} />
+      </FormRow>
       {open && l.sources.map((s, i) => <Source key={i} s={s} />)}
     </>
   );
@@ -244,17 +224,7 @@ function Source({ s }: { s: E1aSource }) {
           </Fragment>
         ))}
       </TableCell>
-      <TableCell className="py-1 pr-11 text-right tabular">{formatCents(s.amountCents)}</TableCell>
-    </TableRow>
-  );
-}
-
-function Total({ label, cents, strong }: { label: string; cents: number; strong?: boolean }) {
-  return (
-    <TableRow className={cn("font-medium hover:bg-transparent", strong && "border-t-2 text-base font-semibold")}>
-      <TableCell />
-      <TableCell className="py-2">{label}</TableCell>
-      <TableCell className="py-2 pr-11 text-right tabular">{formatCents(cents)}</TableCell>
+      <TableCell className="py-1 pr-9.5 text-right tabular">{formatCents(s.amountCents)}</TableCell>
     </TableRow>
   );
 }

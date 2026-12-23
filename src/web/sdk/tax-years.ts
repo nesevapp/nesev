@@ -17,7 +17,7 @@ export type { TaxYearPatch };
 export const taxYearQuery = (year: number) =>
   queryOptions({ queryKey: keys.tax.yearEnd(year), queryFn: () => taxYearsApi.get(year), placeholderData: keepPreviousData });
 
-export function useUpdateTaxYear(year: number) {
+export function useUpdateTaxYear(year: number, onError?: (err: Error) => void) {
   const qc = useQueryClient();
   const invalidate = useInvalidate();
   return useMutation({
@@ -31,5 +31,6 @@ export function useUpdateTaxYear(year: number) {
       qc.setQueryData(key, saved);
       void invalidate("taxYears", key);
     },
+    onError,
   });
 }

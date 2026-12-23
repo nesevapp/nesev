@@ -23,7 +23,15 @@ If you know the answer to one of these, or find a rule nesev gets wrong, please 
    (§ 3a Abs 7 UStG; catalogue services under § 3a Abs 14 excepted). An asset sale therefore can't be
    linked to an EU reverse-charge or third-country invoice (it would be an ig. Lieferung or Ausfuhr).
 4. **Sollbesteuerung by invoice date.** The UVA assigns invoices by their issue date, not by the end of the month of
-   supply (§ 19 Abs 2 Z 1 lit a UStG). Late invoices can shift by at most one month.
+   supply (§ 19 Abs 2 Z 1 lit a UStG). Late invoices can shift by at most one month. Two related cases:
+   - **ZM: by the service.** BMF U 13a (27.2.2020): services belong to the Meldezeitraum „in dem die Leistung erfolgt ist.
+     Eine spätere Rechnungsausstellung hat keine Auswirkung“. nesev takes the end of the service period, else its start,
+     else the invoice date. Credit notes count by their own date: later changes are reported „für den Meldezeitraum, in
+     dem sie eingetreten sind“. The EU services listed next to the UVA (or in 000/021 by choice) keep the UVA's date, as
+     nothing is owed on them there; so both can differ for one period.
+   - **Reverse charge received:** the tax arises at the end of the month of the service, without the shift by a late
+     invoice (§ 19 Abs 2 Z 1 UStG; the extra month doesn't apply to § 19 Abs 1 second sentence). nesev only knows the
+     Belegdatum: for a service of December billed in January, enter 31 December as the date.
 5. **4,9 % rate (KZ 124/125, from 07/2026)** is not supported (no rate, no Kennzahl). The U30 XML would need it if the
    rate is ever used.
 
@@ -49,7 +57,15 @@ If you know the answer to one of these, or find a rule nesev gets wrong, please 
 8. **Kleinunternehmergrenze** is counted by the time of supply (end of the service period, else its start, else the
    invoice date), regardless of Ist/Soll; credit notes subtract by their issue date. Sales of fixed assets
    (Hilfsgeschäfte) recorded in the asset register don't count (§ 6 Abs 1 Z 27 UStG); other turnover that doesn't
-   count (certain exempt sales) can't be told apart.
+   count (certain exempt sales) can't be told apart. Resolved: it is a net figure. VAT isn't part of the turnover
+   (§ 4 Abs 10 UStG), and exempt turnover counts as invoiced, without taking out a notional VAT (§ 6 Abs 1 Z 27: „nicht
+   auf die Bemessungsgrundlage bei unterstellter Steuerpflicht abzustellen“). The amounts are those in force since 2025;
+   for earlier years the U 1 makes no statement.
+
+    **Vorsteuer correction when the status changes** (§ 12 Abs 10–13 UStG, KZ 063, U 1a note 33): not computed. The
+    dialog, the UVA and the U 1 of the change say what is due: a fifth per year for assets in the four years after the
+    year of first use (real estate a twentieth, 19 years), nothing up to 60 € per asset and year, goods and services not
+    used yet at once. The amount has to be added in KZ 063 by hand.
 
 ## Reminders
 
@@ -109,6 +125,9 @@ If you know the answer to one of these, or find a rule nesev gets wrong, please 
     - VAT on such a sale: nesev takes the VAT charged on the full proceeds, as on a linked invoice (charged VAT is owed,
       § 11 Abs 12 UStG). Since nesev deducts Vorsteuer only for the business share, one can argue that only that share
       belongs to the enterprise and only it is taxable; to confirm before invoicing VAT on the full price;
+    - this split has to be told to the Finanzamt in writing by the end of the calendar year (§ 12 Abs 2 Z 1 lit b UStG:
+      „bis zum Ablauf des Veranlagungszeitraumes dem Finanzamt schriftlich mitzuteilen“). The expense editor says so;
+      nesev doesn't track it. What follows from a missing notice hasn't been checked;
     - nesev deducts Vorsteuer only for the business share; full allocation to the business with taxation of the
       private use as Eigenverbrauch is not modelled;
     - PKW: no Vorsteuer and no Angemessenheitsgrenze check; the share applies to the full cost;
@@ -147,6 +166,21 @@ If you know the answer to one of these, or find a rule nesev gets wrong, please 
     corrected in the period of the change). To confirm for an invoice with several rates that is only partly paid: the
     client may have specified what the part payment was for; nesev always splits pro rata.
 
+    A credit note for something already paid counts at its refund, but at its own date as long as no refund is matched.
+    The UVA names such credit notes, because the refund may still come in a later period. An invoice marked paid by hand
+    counts with its whole open rest: a rest the client doesn't pay (Skonto, bad debt) needs a credit note, the dialog
+    says so.
+
+## Vorsteuer
+
+**Paid before the invoice.** With Istbesteuerung the deduction needs the invoice and the payment (§ 12 Abs 1 Z 1 lit a
+UStG): the UVA takes the later of the two dates, the EAR the payment. Real Anzahlungsrechnungen have their own date and
+are entered as their own expense.
+
+**Foreign VAT** isn't deductible in Austria (§ 12 Abs 1 Z 1 lit a UStG); it is part of the cost, or refunded by the
+other state. nesev can't see which country's VAT was charged: editor and UVA only warn when a supplier abroad without an
+ATU number has VAT with the treatment „Inland“.
+
 ## Year end (Jahresabschluss)
 
 Supported: 2025 and 2026. The 2026 values come from the law; the 2026 forms weren't published when this was written, so
@@ -171,6 +205,10 @@ and § 17 no longer names the Pauschale). The page says so.
     „Einkünfte“ is taken as KZ 245 of the Lohnzettel minus Werbungskosten; whether separately taxed Bezüge (13th/14th
     salary) belong to it isn't stated in the sources read. An Arbeitszimmer (KZ 9275) isn't supported:
     with it the result stays incomplete, because its costs must be moved out of the other Kennzahlen by hand (Anm. 41).
+    Furniture for the home is not deductible without an Arbeitszimmer (§ 20 Abs 1 Z 2 lit d EStG): the large Pauschale
+    covers it, next to the small one only ergonomic furniture counts, up to 300 € a year (§ 4 Abs 4 Z 8 lit b). nesev
+    doesn't know where a desk stands, so the checklist only names records that look like furniture; computers and other
+    tools stay deductible.
 20. **Investitionsfreibetrag.** With a private share nesev takes the full cost if the business use is above 50 %. The
     EStR say so for the Gewinnfreibetrag (Rz 3716/3717); for the IFB it is an inference (Rz 3811). The separate cost
     limit for November/December 2025 isn't modelled (only a warning at high amounts). No IFB for part payments before
@@ -210,12 +248,13 @@ Sources: form U 1 2025, Ausfüllhilfe U 1a 2025 (3.10.2025), BMF schema and „P
 and the Testübermittlung come from the BMF page „Informationen für die Datenstromübermittlung“; no real upload was tried.
 
 27. **Credit notes for turnover of an earlier year.** U 1a note 35 wants only their tax, in KZ 090. The UVA subtracts
-    their net amount from KZ 000 instead; whether it should use KZ 090 too is open (the tax is the same). An invoice
+    their net amount from KZ 000 instead. Resolved: U 30a (2026) point 3 wants changes of the consideration in KZ 000 and
+    the matching Kennzahl „ohne Unterscheidung“ between the current and earlier Voranmeldungszeiträume. An invoice
     counts as an earlier year's only if everything taxed by the end of the year was taxed before it (later payments
     are ignored, they must not change a finished year); with Istbesteuerung and part payments in both years the credit
     note stays in the base. A credit note without an invoice in nesev also does, with a warning.
 28. **Supplier credit notes for earlier years** stay in KZ 060. nesev can't tell them from other negative expense lines,
-    so a correction under § 16 UStG that belongs in KZ 067 has to be moved by hand.
+    so a correction under § 16 UStG that belongs in KZ 067 has to be moved by hand, with the sign turned (see 36).
 29. **Kleinunternehmer for a part of the year.** The BMF rules for 2025 refuse KZ 016 together with KZ 060, the ones for
     2026 don't. nesev then creates no file for 2025 and asks to clarify the return with the tax office.
 30. **Not covered:** Eigenverbrauch (KZ 001), 4,9 % (KZ 124/125, from 7/2026), Kammerumlage, a differing business year,
@@ -235,18 +274,31 @@ Sources: form E 1a 2025 with its Ausfüllhilfe E 2, BMF schema and „Prüfungen
     nothing about a change during the year. nesev shows a warning.
 34. **Form version:** field order and checks are those of 2025. The 2026 form has to be compared once it is out.
 35. **File inside an E 1.** Resolved: the E 1 file has the country code „A“ and refuses a street over 37 characters.
+46. **Income without a place in nesev (KZ 9090).** Taxable grants, compensation and insurance payouts and business
+    interest income are „übrige Erträge“ (E 2 2025 Anm. 23). nesev can't record them, so profit, Gewinnfreibetrag and the
+    E 1 file would be too low; the E1a card says so and that the return then has to be typed in by hand.
+47. **Kennzahlen nesev doesn't separate.** Interest on business loans belongs in KZ 9220 (Anm. 45), maintenance of an
+    own business building in 9150 (Anm. 33.1, buildings only); both end up in 9230 (Anm. 53). „Miete & Pacht“ is KZ 9180,
+    which is rent, lease and leasing without heating, electricity, cleaning and Betriebskosten (Anm. 37): those have the
+    category „Betriebskosten & Energie“ (9230). Costs booked under the category when it was still called „Miete &
+    Betriebskosten“ stay in 9180 until they are moved. The profit is the same either way.
 
 ## UVA: open questions
 
+**Signs of the corrections** (resolved): KZ 067 and 090 are both added to what is payable. Vorsteuer given back is a
+plus in 067, tax given back a minus in 090 (BMF „Negative Beträge/Entgeltsminderungen in der UVA“, example 2.2:
+067 = +1.000, 090 = −1.000).
+
 36. **KZ 066 above KZ 057.** If the credit note for a reverse-charge service has another business or deductible share than
     the invoice, more Vorsteuer than tax is left. The BMF rules refuse 066 > 057, so nesev creates no file (UVA and U 1)
-    and says what to check. Open: whether the difference is a correction under § 16 UStG for KZ 067, or the Kennzahlen
+    and says what to check. Open: whether the difference is a correction under § 16 UStG for KZ 067 (with a minus), or the Kennzahlen
     have to be entered in another way. Nothing is moved automatically unless KZ 057 itself is negative.
-37. **UVA for a period without turnover.** § 21 Abs 1 UStG asks for one for every Voranmeldungszeitraum and lets a
-    regulation waive it „in bestimmten Fällen“. That regulation (conditions, turnover limit, whether it covers periods
-    without any figures) hasn't been read, so nesev names no limit: the checklist shows such a period as a hint. For a
-    Kleinunternehmer nesev takes a UVA as needed once anything but exempt turnover is in the period, also if the result
-    is 0; not verified either.
+37. **Who has to file a UVA.** Resolved with U 30a (2026) point 1: turnover of the previous year above 55.000 € → every
+    quarter, above 100.000 € → every month. Up to 55.000 € none has to be filed if the prepayment is paid in full and on time
+    or there is none; it still has to be calculated and kept, a surplus is only paid out through a filed UVA, and the tax
+    office may ask for them. Whoever has only turnover exempt under § 6 Abs 1 Z 7–28 UStG files none for a period with
+    neither a prepayment nor a surplus. nesev doesn't check the limits and lists every period. For a Kleinunternehmer it
+    takes a UVA as needed once anything but exempt turnover is in the period, also if the result is 0: stricter than the text.
 
 ## Einkommensteuererklärung (E 1)
 

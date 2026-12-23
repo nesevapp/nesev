@@ -1,6 +1,7 @@
 import { and, asc, eq, isNotNull, isNull, lt, min, ne, or, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
-import { ifbAmount, ifbRate, isRecaptured } from "../../shared/allowances";
+import { ifbAmount, ifbRate, recapturedIn } from "../../shared/allowances";
+import { todayIso } from "../../shared/dates";
 import { formatAssetNumber } from "../../shared/assets";
 import { mergeAnswers, type ProfitMethod, type TaxYearAnswers, taxYearDataSchema, type TaxYearPatch } from "../../shared/schemas/tax-year";
 import { taxParams, unsupportedYearMessage } from "../../shared/tax-params";
@@ -61,8 +62,6 @@ function relevantAssets(db: DbOrTx, year: number): YearEndAsset[] {
     .map(toAsset);
 }
 
-const amountOf = (y: YearEndResult, a: { id: number }) => (y.supported ? (y.result.assetAllowances.find((x) => x.assetId === a.id)?.amountCents ?? 0) : null);
-
 const hasRevenue = (ear: EarReport) => ear.income.some((i) => i.e1aKz === "9040" && i.sources.length > 0);
 
 /** The allowance frozen in the active filing of the asset's year of acquisition; null = not filed, or it doesn't say. */
@@ -75,24 +74,44 @@ function filedAmount(db: DbOrTx, a: { id: number; acquisitionDate: string }): nu
   return filed ? filedAllowance(parseFigures("year", filed.figures), a.id) : null;
 }
 
+/** The allowance of an asset in its year of acquisition. */
+export interface ClaimedAllowance {
+  cents: number;
+  /** computed while that year isn't finished: questions are still open, or it is still running */
+  preliminary: boolean;
+}
+
+type YearLoader = (year: number) => { result: YearEndResult; revenue: boolean };
+
+/** Year-end result per year, computed once: several assets are usually from the same year. */
+function yearLoader(db: DbOrTx): YearLoader {
+  const years = new Map<number, ReturnType<YearLoader>>();
+  return (year) => {
+    if (!years.has(year)) {
+      const ear = computeEar(db, year);
+      years.set(year, { result: computeYearEnd(db, year, { ear, figuresOnly: true }), revenue: hasRevenue(ear) });
+    }
+    return years.get(year)!;
+  };
+}
+
 /**
- * What the asset's allowance was in its (earlier) year of acquisition; null = unknown, so the user is asked. The GFB
- * depends on that year's profit: it is only computed from a year with revenue in nesev and nothing left to answer. A
- * year done by a Steuerberater, with only the asset recorded here, would otherwise give 0.
+ * The one rule for what an asset's allowance is (recapture, Anlagenverzeichnis, asset page): as filed, else computed.
+ * Null = unknown. The GFB depends on the profit of its year, so it is only computed for a year with revenue in nesev:
+ * a year done by a Steuerberater, with only the asset recorded here, would otherwise give 0. The IFB only depends on
+ * cost and date, so it is known for years without parameters too.
  */
-function claimedAmount(db: DbOrTx, a: YearEndAsset): number | null {
+function allowanceOf(db: DbOrTx, a: YearEndAsset, load: YearLoader): ClaimedAllowance | null {
   const filed = filedAmount(db, a);
-  if (filed !== null) return filed;
+  if (filed !== null) return { cents: filed, preliminary: false };
   const year = Number(a.acquisitionDate.slice(0, 4));
-  if (taxParams(year)) {
-    const ear = computeEar(db, year);
-    const y = computeYearEnd(db, year, { ear, figuresOnly: true }); // recursion only ever goes to earlier years
-    if (a.allowance === "gfb" && !(hasRevenue(ear) && y.supported && y.complete)) return null;
-    return amountOf(y, a);
+  if (!taxParams(year)) {
+    const rate = a.allowance === "gfb" ? null : ifbRate(a.acquisitionDate, a.allowance === "ifb_eco");
+    return rate ? { cents: ifbAmount(a.costCents, rate.rateBp), preliminary: false } : null;
   }
-  // the IFB only depends on cost and date; the GFB also on that year's profit and amounts
-  const rate = a.allowance === "gfb" ? null : ifbRate(a.acquisitionDate, a.allowance === "ifb_eco");
-  return rate ? ifbAmount(a.costCents, rate.rateBp) : null;
+  const { result, revenue } = load(year);
+  if (!result.supported || (a.allowance === "gfb" && !revenue)) return null;
+  return { cents: result.result.assetAllowances.find((x) => x.assetId === a.id)?.amountCents ?? 0, preliminary: !result.complete };
 }
 
 function loadContext(db: DbOrTx, year: number): YearEndContext {
@@ -125,12 +144,18 @@ function loadContext(db: DbOrTx, year: number): YearEndContext {
 export function computeYearEnd(db: DbOrTx, year: number, options: { ear?: EarReport; figuresOnly?: boolean } = {}): YearEndResult {
   if (!taxParams(year)) return { supported: false, year, reason: unsupportedYearMessage(year) };
   const assets = relevantAssets(db, year);
-  const recaptured = assets.filter((a) => a.allowance !== "none" && a.disposalDate?.startsWith(String(year)) && isRecaptured(a) && Number(a.acquisitionDate.slice(0, 4)) < year);
+  // recursion only ever goes to earlier years: a disposal is taxed again only for assets acquired before `year`
+  const load = yearLoader(db);
+  const claimedEarlier = (a: YearEndAsset): number | null => {
+    const claimed = allowanceOf(db, a, load);
+    // the GFB depends on that year's profit: a preliminary one is not known, so the user is asked
+    return !claimed || (a.allowance === "gfb" && claimed.preliminary) ? null : claimed.cents;
+  };
   return compute({
     ear: options.ear ?? computeEar(db, year),
     answers: getAnswers(db, year),
     assets,
-    claimedEarlier: new Map(recaptured.map((a) => [a.id, claimedAmount(db, a)])),
+    claimedEarlier: new Map(assets.filter((a) => recapturedIn(a, year)).map((a) => [a.id, claimedEarlier(a)])),
     context: options.figuresOnly ? null : loadContext(db, year),
   });
 }
@@ -168,23 +193,15 @@ export function taxYearView(db: DbOrTx, year: number): TaxYearView {
 }
 
 /**
- * Allowance claimed per asset id, for the Anlagenverzeichnis (§ 11 Abs 6, § 10 Abs 7 EStG): as filed, else computed
- * (preliminary while questions are open). Missing = unknown, e.g. a GFB of a year without revenue in nesev.
+ * Allowance claimed per asset id, for the Anlagenverzeichnis (§ 11 Abs 6, § 10 Abs 7 EStG) and the asset page.
+ * Missing = unknown, e.g. a GFB of a year without revenue in nesev. In a running year everything is preliminary.
  */
-export function registerAllowances(db: DbOrTx, assets: readonly FixedAsset[]): Map<number, number> {
-  const out = new Map<number, number>();
-  const years = new Map<number, { result: YearEndResult; revenue: boolean }>();
+export function registerAllowances(db: DbOrTx, assets: readonly FixedAsset[], today = todayIso()): Map<number, ClaimedAllowance> {
+  const load = yearLoader(db);
+  const out = new Map<number, ClaimedAllowance>();
   for (const a of assets) {
-    if (a.allowance === "none") continue;
-    const year = Number(a.acquisitionDate.slice(0, 4));
-    if (!years.has(year)) {
-      const ear = computeEar(db, year);
-      years.set(year, { result: computeYearEnd(db, year, { ear, figuresOnly: true }), revenue: hasRevenue(ear) });
-    }
-    const y = years.get(year)!;
-    const live = !y.result.supported ? claimedAmount(db, toAsset(a)) : a.allowance === "gfb" && !y.revenue ? null : amountOf(y.result, a);
-    const cents = filedAmount(db, a) ?? live;
-    if (cents !== null) out.set(a.id, cents);
+    const claimed = a.allowance === "none" ? null : allowanceOf(db, toAsset(a), load);
+    if (claimed) out.set(a.id, { ...claimed, preliminary: claimed.preliminary || (today.slice(0, 4) <= a.acquisitionDate.slice(0, 4) && filedAmount(db, a) === null) });
   }
   return out;
 }

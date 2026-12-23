@@ -48,7 +48,7 @@ export function ZmSection({ period, setPeriod }: { period?: string; setPeriod: (
       <section>
         <SectionHeader
           title="Zusammenfassende Meldung"
-          hint="Sonstige Leistungen an Unternehmer in anderen EU-Staaten (Reverse Charge), je UID des Empfängers. Meldezeitraum wie die UVA (Monat oder Quartal)."
+          hint="Sonstige Leistungen an Unternehmer in anderen EU-Staaten (Reverse Charge), je UID des Empfängers. Meldezeitraum wie die UVA (Monat oder Quartal); es zählt, wann die Leistung erbracht wurde, nicht das Rechnungsdatum."
         />
         <div className="rounded-lg border">
           <Table>

@@ -23,7 +23,7 @@ import { createTaxFiling, FilingLockError, guardFilings, listTaxFilings, reopenT
 import { createTaxStatusPeriod, deleteTaxStatusPeriod, listTaxStatusPeriods, setTaxStatus, updateTaxStatusPeriod } from "./tax-status";
 import { computeYearEnd } from "./tax-years";
 import { seedSeller } from "./test-seller";
-import { computeU1 } from "./u1";
+import { computeU1, u1View } from "./u1";
 
 const TODAY = "2026-12-22";
 const dirs: string[] = [];
@@ -406,10 +406,29 @@ describe("tax status and settings", () => {
     expect(history()).toBe(before);
     updateTaxStatusPeriod(db, first.id, { validFrom: first.validFrom, smallBusiness: false, vatBasis: "accrual", note: "Notiz" });
     deleteTaxStatusPeriod(db, later.id);
+    // in force during a filed quarter: deleting it is refused like adding it
+    const cash = createTaxStatusPeriod(db, { validFrom: "2026-04-01", smallBusiness: false, vatBasis: "cash", note: "" }).at(-1)!;
+    invoice(50_000, "2026-05-01"); // not paid: nothing to report with Ist
+    file("uva", "2026-Q2");
+    blocked(db, () => deleteTaxStatusPeriod(db, cash.id), "KZ 000");
+    expect(listTaxStatusPeriods(db)).toHaveLength(2);
     // the UVA interval doesn't change a filed quarter
     updateSettings(db, { vatPeriod: "monthly" });
     expect(taxFilingStatus(db, "uva", "2026-Q1", TODAY).changedCount).toBe(0);
   });
+});
+
+test("U 1: not complete while a UVA is in correction", () => {
+  const { db, invoice, file } = setup("accrual");
+  invoice(100_000, "2025-02-10");
+  const quarters = ["2025-Q1", "2025-Q2", "2025-Q3", "2025-Q4"].map((q) => file("uva", q));
+  const check = () => u1View(db, 2025, TODAY).reconciliation;
+  expect(check()).toMatchObject({ complete: true, missing: [], balanceCents: 0 });
+  reopenTaxFiling(db, quarters[0]!.id, "Rechnung vergessen");
+  // nothing changed yet, so only the state tells
+  expect(check()).toMatchObject({ complete: false, balanceCents: 0 });
+  file("uva", "2025-Q1");
+  expect(check()).toMatchObject({ complete: true });
 });
 
 test("nested guards: only the outermost checks, so a net change of zero passes", () => {
@@ -470,4 +489,8 @@ test("finalizing an EU invoice into a period with a filed UVA but no ZM warns; a
   file("zm", "2026-Q1");
   expect(finalizeWarnings(db, eu.id).join()).not.toContain("ZM");
   blocked(db, () => finalizeDocument(db, eu.id), "ZM 1. Quartal 2026");
+  // invoiced later for a service of the filed quarter: that ZM too
+  const late = draft(50000, "2026-04-10", de.id);
+  db.update(documents).set({ servicePeriodStart: "2026-03-01", servicePeriodEnd: "2026-03-31" }).where(eq(documents.id, late.id)).run();
+  blocked(db, () => finalizeDocument(db, late.id), "ZM 1. Quartal 2026");
 });

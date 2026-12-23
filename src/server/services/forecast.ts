@@ -600,7 +600,10 @@ function pushFixedCosts(db: DbOrTx, today: string, horizonEnd: string, push: (e:
   }
 }
 
-/** Unpaid expenses (with lines): open = gross − bank allocations; deductible domestic VAT pro rata. */
+/**
+ * Unpaid expenses (with lines): open = gross − bank allocations; deductible domestic VAT pro rata. A supplier's credit
+ * (negative total) comes in, and its VAT is paid back to the Finanzamt.
+ */
 function pushUnpaidExpenses(db: DbOrTx, today: string, push: (e: EntryInput) => void) {
   const rows = db.select().from(expenses).where(isNull(expenses.paidAt)).all();
   if (rows.length === 0) return;
@@ -620,17 +623,19 @@ function pushUnpaidExpenses(db: DbOrTx, today: string, push: (e: EntryInput) => 
   );
   for (const x of rows) {
     if (!deductibleBy.has(x.id)) continue; // incomplete draft without lines
-    const open = x.grossCents - (paid.get(x.id) ?? 0);
+    const sign = x.grossCents < 0 ? -1 : 1;
+    const full = Math.abs(x.grossCents);
+    const open = full - (paid.get(x.id) ?? 0);
     if (open <= 0) continue;
     // only domestic VAT is paid to the supplier; self-assessed VAT is owed and deducted in the same UVA
-    const deductible = (x.vatTreatment as VatTreatment) === "domestic" ? deductibleBy.get(x.id)! : 0;
+    const deductible = (x.vatTreatment as VatTreatment) === "domestic" ? sign * deductibleBy.get(x.id)! : 0;
     const dueDate = x.dueDate ?? addDays(x.issueDate, UNPAID_EXPENSE_TERMS_DAYS);
     const overdue = dueDate < today;
     const link = links.get(x.id);
     push({
       key: `exp-${x.id}`,
       source: "expense",
-      direction: "out",
+      direction: sign < 0 ? "in" : "out",
       overdue,
       expectedDate: overdue ? today : dueDate,
       dueDate,
@@ -641,8 +646,8 @@ function pushUnpaidExpenses(db: DbOrTx, today: string, push: (e: EntryInput) => 
       number: x.number,
       label: x.description || x.supplierInvoiceNumber || (link ? `${link.name} ${slotLabel(link.date)}` : ""),
       grossCents: open,
-      taxCents: x.grossCents > 0 ? Math.round((deductible * open) / x.grossCents) : 0,
-      fullGrossCents: x.grossCents,
+      taxCents: Math.round((deductible * open) / full),
+      fullGrossCents: full,
     });
   }
 }

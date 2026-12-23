@@ -21,10 +21,11 @@
 // - Kleinunternehmerpauschalierung (§ 17 Abs 3a; Rz 4139 ff): 45 % / 20 % of all business income; besides it only SVS,
 //   Arbeitsplatzpauschale, transport pass and reimbursed travel. Needs the form E 1a-K: comparison only.
 
-import { type Allowance, ALLOWANCE_LABELS, type AllowanceAsset, allowanceProblems, CAR_COST_CAP_CENTS, ifbAmount, ifbRate, isRecaptured, retentionEnd } from "./allowances";
+import { type Allowance, ALLOWANCE_LABELS, type AllowanceAsset, allowanceProblems, CAR_COST_CAP_CENTS, ifbAmount, ifbRate, recapturedIn, retentionEnd } from "./allowances";
 import { branchCodeProblem } from "./branches";
 import { formatDate } from "./dates";
 import { E1A_LABELS } from "./e1a";
+import { categoryLabel } from "./expenses";
 import { BP_SCALE, formatBp, formatCents, roundHalfAwayFromZero } from "./money";
 import { PROFIT_METHOD_LABELS, type ProfitMethod, type TaxYearAnswers } from "./schemas/tax-year";
 import { isServiceBranch } from "./service-branches";
@@ -353,8 +354,9 @@ export function computeYearEnd(input: YearEndInput): YearEndResult {
   if (workplace.amountCents) placeRows.push(row(workplace.kind === "big" ? "9217" : "9215", workplace.amountCents, workplace.reason));
   const transitRows = transitCents ? [row("9165", transitCents, `50 % von ${formatCents(a.transitPassCents!)}`)] : [];
 
-  if (workplace.kind !== "none" && cat("miete") > 0)
-    warnings.push(`Unter „Miete & Betriebskosten“ sind ${formatCents(cat("miete"))} gebucht. Kosten der eigenen Wohnung (Miete, Strom, Heizung) deckt das Arbeitsplatzpauschale ab; sie dürfen nicht zusätzlich als Ausgabe gebucht sein.`);
+  const housing = (["miete", "betriebskosten"] as const).filter((key) => cat(key) > 0);
+  if (workplace.kind !== "none" && housing.length)
+    warnings.push(`Unter ${housing.map((key) => `„${categoryLabel(key)}“`).join(" und ")} sind ${formatCents(housing.reduce((t, key) => t + cat(key), 0))} gebucht. Kosten der eigenen Wohnung (Miete, Strom, Heizung) deckt das Arbeitsplatzpauschale ab; sie dürfen nicht zusätzlich als Ausgabe gebucht sein.`);
   if (workplace.kind === "big" && a.furnitureCents) warnings.push("Ergonomisches Mobiliar ist nur neben dem kleinen Arbeitsplatzpauschale absetzbar und wird nicht berücksichtigt.");
   if (workplace.furnitureCents)
     warnings.push(`Ergonomisches Mobiliar (${formatCents(workplace.furnitureCents)}): Der Kauf darf nicht zusätzlich als Ausgabe oder Anlage erfasst sein, auch nicht als Werbungskosten bei der Anstellung.`);
@@ -365,8 +367,7 @@ export function computeYearEnd(input: YearEndInput): YearEndResult {
   // Allowances to be taxed again: disposal within four years
   const recaptures: Recapture[] = [];
   for (const x of input.assets) {
-    if (x.allowance === "none" || !x.disposalDate || Number(x.disposalDate.slice(0, 4)) !== year || !isRecaptured(x)) continue;
-    if (Number(x.acquisitionDate.slice(0, 4)) >= year) continue; // bought and gone in the same year: nothing claimed below
+    if (!recapturedIn(x, year)) continue;
     const exempt = a.forceMajeureAssetIds?.includes(x.id) ?? false;
     const kind = x.allowance === "gfb" ? "gfb" : "ifb";
     recaptures.push({
@@ -374,7 +375,7 @@ export function computeYearEnd(input: YearEndInput): YearEndResult {
       number: x.number,
       name: x.name,
       kind,
-      disposalDate: x.disposalDate,
+      disposalDate: x.disposalDate!,
       retentionEnd: retentionEnd(x.acquisitionDate),
       amountCents: input.claimedEarlier.get(x.id) ?? null,
       exempt,
@@ -382,16 +383,31 @@ export function computeYearEnd(input: YearEndInput): YearEndResult {
     if (x.disposalKind === "scrapped" && !exempt && !a.ordinaryDisposalAssetIds?.includes(x.id))
       ask("forceMajeureAssetIds", "e1a", `${x.number} ${x.name}: Ist die Anlage durch höhere Gewalt oder einen behördlichen Eingriff ausgeschieden?`);
   }
-  const recaptured = (kind: "ifb" | "gfb", override: number | undefined): number => {
+  /** `total`: the answer, for all assets of the kind together (also those whose amount nesev knows) */
+  const recaptured = (kind: "ifb" | "gfb", total: number | undefined): number => {
     const due = recaptures.filter((r) => r.kind === kind && !r.exempt);
-    if (override !== undefined) {
-      if (due.length) return override;
-      warnings.push(`Beim ${kind === "ifb" ? "Investitionsfreibetrag" : "Gewinnfreibetrag"} ist ein abweichender Betrag von ${formatCents(override)} eingetragen, aber ${year} wird keiner nachversteuert. Er bleibt ohne Wirkung und kann gelöscht werden.`);
+    const name = kind === "ifb" ? "Investitionsfreibetrag" : "Gewinnfreibetrag";
+    const unknown = due.filter((r) => r.amountCents === null);
+    const known = due.filter((r) => r.amountCents !== null);
+    const knownCents = known.reduce((t, r) => t + r.amountCents!, 0);
+    const list = (rows: Recapture[], text: (r: Recapture) => string) => rows.map(text).join(", ");
+    const asset = (r: Recapture) => `${r.number} ${r.name}`;
+    if (total !== undefined) {
+      if (unknown.length && total < knownCents)
+        warnings.push(`Nachzuversteuernder ${name}: Eingetragen sind ${formatCents(total)}, aber allein für ${list(known, asset)} sind es laut nesev ${formatCents(knownCents)}. Der Betrag muss die Summe für alle Anlagen sein.`);
+      if (due.length) return total;
+      warnings.push(`Beim ${name} ist ein abweichender Betrag von ${formatCents(total)} eingetragen, aber ${year} wird keiner nachversteuert. Er bleibt ohne Wirkung und kann gelöscht werden.`);
       return 0;
     }
-    for (const r of due.filter((x) => x.amountCents === null))
-      ask(kind === "ifb" ? "recaptureIfbCents" : "recaptureGfbCents", "e1a", `${r.number} ${r.name}: Welcher ${kind === "ifb" ? "Investitionsfreibetrag" : "Gewinnfreibetrag"} wurde dafür geltend gemacht? nesev kann ihn für das Anschaffungsjahr nicht berechnen.`);
-    return due.reduce((t, r) => t + (r.amountCents ?? 0), 0);
+    if (unknown.length)
+      ask(
+        kind === "ifb" ? "recaptureIfbCents" : "recaptureGfbCents",
+        "e1a",
+        due.length === 1
+          ? `${asset(due[0]!)}: Welcher ${name} wurde dafür geltend gemacht? nesev kann ihn für das Anschaffungsjahr nicht berechnen.`
+          : `Wie viel ${name} wurde für ${list(due, asset)} insgesamt geltend gemacht? Für ${list(unknown, asset)} kann nesev ihn nicht berechnen.${known.length ? ` Die Summe muss auch enthalten: ${list(known, (r) => `${r.number} ${formatCents(r.amountCents!)}`)}.` : ""}`,
+      );
+    return knownCents;
   };
   const ifbBack = recaptured("ifb", a.recaptureIfbCents);
   const gfbBack = recaptured("gfb", a.recaptureGfbCents);
@@ -425,7 +441,7 @@ export function computeYearEnd(input: YearEndInput): YearEndResult {
   for (const x of ifb)
     if (x.costCents > CAR_COST_CAP_CENTS)
       warnings.push(`${x.number} ${x.name}: Ist das ein Auto, zählt der Investitionsfreibetrag nur von höchstens ${formatCents(CAR_COST_CAP_CENTS)} der Kosten. nesev kennt die Art der Anlage nicht und rechnet mit ${formatCents(x.costCents)}; KZ ${x.kz} dann von Hand kürzen.`);
-  if (sum(claimable.filter((x) => x.allowance !== "gfb").map((x) => ({ amountCents: x.costCents }))) > Math.floor((p.investmentCostCapCents * Math.min(period.months, year === 2025 ? 2 : 12)) / 12) && ifb.length)
+  if (sum(claimable.filter((x) => x.allowance !== "gfb").map((x) => ({ amountCents: x.costCents }))) > Math.floor((p.investmentCostCapCents * Math.min(period.months, p.raisedIfbMonths)) / 12) && ifb.length)
     warnings.push("Die Anschaffungskosten für den Investitionsfreibetrag sind so hoch, dass der (anteilige) Höchstbetrag eine Rolle spielt: bitte mit einer Steuerberatung prüfen.");
 
   /** Section 5 and the Gewinnfreibetrag on top of section 4. */

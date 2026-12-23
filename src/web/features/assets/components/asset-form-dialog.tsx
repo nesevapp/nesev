@@ -61,8 +61,8 @@ export function AssetFormDialog({
     resolver: zodResolver(assetCreateSchema),
     defaultValues: emptyAssetValues(),
   });
-  const create = useCreateAsset();
-  const update = useUpdateAsset();
+  const create = useCreateAsset((err) => toast.error(apiErrorMessage(err)));
+  const update = useUpdateAsset((err) => toast.error(apiErrorMessage(err)));
   const nextNumber = useQuery({ ...nextAssetNumberQuery, enabled: open && !isEdit });
 
   useEffect(() => {
@@ -90,7 +90,6 @@ export function AssetFormDialog({
         onSaved?.(saved);
         onOpenChange(false);
       },
-      onError: (err: unknown) => toast.error(apiErrorMessage(err)),
     };
     if (asset) update.mutate({ id: asset.id, json: { ...values, expenseId: values.expenseId ?? null, notes: values.notes ?? "" } }, done);
     else create.mutate(values, done);

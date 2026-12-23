@@ -1,10 +1,10 @@
 import { type ReactNode, useState } from "react";
-import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import { useQuery, type UseQueryOptions, type UseQueryResult } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { AlertCircle, FileCode2, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { apiErrorMessage, type FinanzOnlineCheck, finanzOnlineCheckQuery, taxXmlUrls } from "@/sdk";
+import { apiErrorMessage, e1FinanzOnlineQuery, e1XmlUrl, type FinanzOnlineCheck, finanzOnlineCheckQuery, taxXmlUrls, u1FinanzOnlineQuery, u1Urls } from "@/sdk";
 
 /** "XML für FinanzOnline" for a UVA or ZM period. */
 export function FinanzOnlineButton({ kind, period, euIn021 = false }: { kind: "uva" | "zm"; period: string; euIn021?: boolean }) {
@@ -31,8 +31,19 @@ export function FinanzOnlineButton({ kind, period, euIn021 = false }: { kind: "u
   );
 }
 
+/** "XML für FinanzOnline" for an annual return. */
+export function AnnualFileButton({ form, year }: { form: "u1" | "e1"; year: number }) {
+  const [open, setOpen] = useState(false);
+  const check = useQuery<FinanzOnlineCheck>({ ...(form === "u1" ? u1FinanzOnlineQuery(year) : e1FinanzOnlineQuery(year)), enabled: open } as UseQueryOptions<FinanzOnlineCheck>);
+  return (
+    <FinanzOnlinePopover label={form === "u1" ? "U 1" : "E 1"} href={form === "u1" ? u1Urls.xml(year) : e1XmlUrl(year)} check={check} open={open} setOpen={setOpen}>
+      {(fastnr) => <AnnualUploadSteps fastnr={fastnr} />}
+    </FinanzOnlinePopover>
+  );
+}
+
 /** Button with the pre-check (run it while `open`), then the file with upload instructions (`children`). */
-export function FinanzOnlinePopover({
+function FinanzOnlinePopover({
   label,
   href,
   check,
@@ -108,7 +119,7 @@ export function FinanzOnlinePopover({
  * Upload of an annual return (U 1, E 1). Test transmission and protocol: bmf.gv.at → Informationen für Softwarehersteller →
  * Informationen für die Datenstromübermittlung.
  */
-export function AnnualUploadSteps({ fastnr }: { fastnr: string | null }) {
+function AnnualUploadSteps({ fastnr }: { fastnr: string | null }) {
   return (
     <ol className="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-muted-foreground">
       <li>

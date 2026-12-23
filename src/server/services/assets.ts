@@ -250,8 +250,15 @@ export function deleteAsset(db: DbOrTx, id: number): void {
  * a sale also brings proceeds (services/asset-sales.ts). `data` is checked by assetDisposalSchema.
  */
 export function disposeAsset(db: DbOrTx, id: number, data: AssetDisposal): AssetDetail {
+  db.transaction((tx) => setDisposal(tx, id, data));
+  return getAssetDetail(db, id);
+}
+
+function setDisposal(db: DbOrTx, id: number, data: AssetDisposal): void {
   const current = requireAsset(db, id);
   assertDates({ ...current, disposalDate: data.disposalDate });
+  // another event than the one the question was about (year-end.ts asks for the cause of a scrapped asset)
+  if (current.disposalDate && (current.disposalKind !== data.disposalKind || current.disposalDate !== data.disposalDate)) forgetDisposalCause(db, id);
   const sold = data.disposalKind === "sold";
   const documentId = sold ? (data.disposalDocumentId ?? null) : null;
   const proceedsCents = sold ? (data.disposalProceedsCents ?? 0) : 0;
@@ -270,7 +277,6 @@ export function disposeAsset(db: DbOrTx, id: number, data: AssetDisposal): Asset
     })
     .where(eq(fixedAssets.id, id))
     .run();
-  return getAssetDetail(db, id);
 }
 
 /** The invoice must be finalized and domestic, and its net must cover the proceeds of all assets sold with it. */
@@ -382,10 +388,11 @@ export function assetRegister(db: DbOrTx, year: number, today = todayIso()): Ass
 }
 
 /**
- * `allowanceCents`: allowance claimed per asset id. The register has to show it (§ 11 Abs 6, § 10 Abs 7 EStG); the
- * amount comes from the year-end calculation (services/tax-years.ts registerAllowances).
+ * `claimed`: allowance per asset id. The register has to show it (§ 11 Abs 6, § 10 Abs 7 EStG); the amount comes from
+ * the year-end calculation (services/tax-years.ts registerAllowances). A preliminary one is labelled in the text
+ * column, so the amounts stay numbers.
  */
-export function assetsCsv(r: AssetRegister, allowanceCents: ReadonlyMap<number, number> = new Map()): string {
+export function assetsCsv(r: AssetRegister, claimed: ReadonlyMap<number, { cents: number; preliminary: boolean }> = new Map()): string {
   const rows = r.rows.map((a) => [
     formatAssetNumber(a.number),
     a.name,
@@ -406,8 +413,8 @@ export function assetsCsv(r: AssetRegister, allowanceCents: ReadonlyMap<number, 
     a.disposedThisYear && a.disposalProceedsCents != null ? csvAmount(a.disposalProceedsCents) : "",
     a.expense?.number ?? "",
     a.isUsed ? "ja" : "",
-    a.allowance === "none" ? "" : ALLOWANCE_LABELS[a.allowance],
-    allowanceCents.has(a.id) ? csvAmount(allowanceCents.get(a.id)!) : "",
+    a.allowance === "none" ? "" : `${ALLOWANCE_LABELS[a.allowance]}${claimed.get(a.id)?.preliminary ? " (vorläufig)" : ""}`,
+    claimed.has(a.id) ? csvAmount(claimed.get(a.id)!.cents) : "",
   ]);
   const t = r.totals;
   rows.push([

@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { PartialLabel, StatusBadge } from "@/features/documents/components/status-badge";
+import { MarkPaidDialog } from "@/features/documents/components/mark-paid-dialog";
 import { docLink } from "@/features/documents/config";
 import { RemindButton } from "@/features/reminders/components/invoice-reminders";
 import { tour } from "@/features/tour/tour-store";
@@ -401,7 +402,10 @@ function NumberCell({ number }: { number: string | null }) {
 function OverdueSection({ rows, total }: { rows: OverdueDocument[]; total: number }) {
   const rowNav = useRowNav();
   const changeStatus = useChangeDocumentStatus();
-  const markPaid = (row: OverdueDocument) =>
+  const [partPaid, setPartPaid] = useState<OverdueDocument | null>(null);
+  const markPaid = (row: OverdueDocument) => {
+    // partly paid: the dialog says what the rest counts as
+    if (row.partial) return setPartPaid(row);
     changeStatus.mutate(
       { id: row.id, json: { action: "paid" } },
       {
@@ -409,6 +413,7 @@ function OverdueSection({ rows, total }: { rows: OverdueDocument[]; total: numbe
         onError: (err) => toast.error(apiErrorMessage(err)),
       },
     );
+  };
 
   return (
     <section>
@@ -430,6 +435,7 @@ function OverdueSection({ rows, total }: { rows: OverdueDocument[]; total: numbe
           </AllLink>
         )}
       </SectionHeader>
+      {partPaid && <MarkPaidDialog invoice={partPaid} onClose={() => setPartPaid(null)} />}
       <div className="rounded-lg border">
         <Table>
           <TableHeader>

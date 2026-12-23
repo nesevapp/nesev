@@ -23,7 +23,7 @@ import { fixedAssets } from "../db/schema";
 // shared/assets.ts businessDisposalOf); the remaining book value follows the same rule.
 //
 // Sales without the needed data (isDisposalIncomplete, e.g. from before nesev asked for it) count nowhere; the
-// reports warn (incompleteSaleWarning).
+// reports warn (incompleteSaleWarning), and the upload files are blocked (vat-form.ts incompleteSaleErrors).
 
 export interface AssetSale {
   id: number;

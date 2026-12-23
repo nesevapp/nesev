@@ -76,6 +76,16 @@ export function defaultVatTreatment(country: string, uid?: string | null): VatTr
   return "reverse_charge";
 }
 
+/**
+ * VAT deducted for a supplier abroad: probably foreign VAT, which is no Austrian input VAT (§ 12 Abs 1 Z 1 lit a UStG: "die von
+ * anderen Unternehmern in einer Rechnung (§ 11) an ihn gesondert ausgewiesene Steuer", i.e. tax under this law). Only a hint: a foreign
+ * supplier registered in Austria (ATU number) may charge Austrian VAT.
+ */
+export function isForeignVatSuspect(e: { vatTreatment: VatTreatment; supplierCountry: string; supplierUid?: string | null }, hasVat: boolean): boolean {
+  const country = e.supplierCountry.trim().toUpperCase();
+  return e.vatTreatment === "domestic" && hasVat && country !== "" && country !== "AT" && !/^ATU/i.test((e.supplierUid ?? "").replace(/\s/g, ""));
+}
+
 export interface ExpenseCategory {
   key: string;
   label: string;
@@ -114,8 +124,33 @@ export const EXPENSE_CATEGORIES = [
   },
   { key: "buero", label: "Büromaterial", group: "Betrieb", e1aKz: "9230", defaultDeductibleBp: 10000 },
   { key: "telefon_internet", label: "Telefon & Internet", group: "Betrieb", e1aKz: "9230", defaultDeductibleBp: 10000 },
-  { key: "miete", label: "Miete & Betriebskosten", group: "Betrieb", e1aKz: "9180", defaultDeductibleBp: 10000 },
-  { key: "instandhaltung", label: "Instandhaltung & Reparaturen", group: "Betrieb", e1aKz: "9150", defaultDeductibleBp: 10000 },
+  {
+    // KZ 9180 is rent, lease and leasing only; heating, electricity, cleaning and Betriebskosten belong in 9230 (E 2
+    // 2025 Anm. 37 and 53)
+    key: "miete",
+    label: "Miete & Pacht",
+    group: "Betrieb",
+    e1aKz: "9180",
+    defaultDeductibleBp: 10000,
+    hint: "Geschäftsräume, Coworking oder gemietete Geräte. Betriebskosten, Strom und Heizung haben eine eigene Kategorie. Nicht für die eigene Wohnung",
+  },
+  {
+    key: "betriebskosten",
+    label: "Betriebskosten & Energie",
+    group: "Betrieb",
+    e1aKz: "9230",
+    defaultDeductibleBp: 10000,
+    hint: "Betriebskosten, Strom, Heizung und Reinigung der Geschäftsräume. Nicht für die eigene Wohnung",
+  },
+  {
+    // not KZ 9150: that one is for the maintenance of buildings only (E 2 2025 Anm. 33.1)
+    key: "instandhaltung",
+    label: "Instandhaltung & Reparaturen",
+    group: "Betrieb",
+    e1aKz: "9230",
+    defaultDeductibleBp: 10000,
+    hint: "Geräte, Einrichtung und gemietete Räume. Arbeiten an einem eigenen Betriebsgebäude gehören in der E 1a zu KZ 9150: dort von Hand umbuchen",
+  },
   { key: "reise", label: "Reisekosten", group: "Reise & Fahrzeug", e1aKz: "9160", defaultDeductibleBp: 10000 },
   {
     key: "kfz",

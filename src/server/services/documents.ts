@@ -26,6 +26,7 @@ import { bumpArticleUsage, existingArticleIds } from "./articles";
 import { creditedCentsByInvoice, invoicePaymentState, invoicePaymentStates, lastPaymentDate, paidCentsForDocument } from "./bank";
 import { clientSnapshot, getClient } from "./clients";
 import { getSettings, sellerSnapshot } from "./settings";
+import { serviceDateOf } from "./tax";
 import { guardFilings, openZmWarning } from "./tax-filings";
 import { taxStatusAt } from "./tax-status";
 
@@ -387,7 +388,7 @@ export function finalizeWarnings(db: DbOrTx, id: number): string[] {
   const warnings: string[] = [];
   if (doc.status !== "draft") return warnings;
   if (doc.taxMode === "EU_REVERSE_CHARGE" && doc.type !== "offer") {
-    const zm = openZmWarning(db, doc.issueDate);
+    const zm = openZmWarning(db, serviceDateOf(doc));
     if (zm) warnings.push(zm);
   }
   if (doc.type === "credit_note") return warnings;

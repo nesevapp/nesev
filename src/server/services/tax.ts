@@ -15,10 +15,11 @@ import {
   expensePrivateCents,
   getExpenseCategory,
   incomeTaxCorrectionCents,
+  isForeignVatSuspect,
   type VatTreatment,
 } from "../../shared/expenses";
 import { BP_SCALE, formatBp, formatCents, roundHalfAwayFromZero } from "../../shared/money";
-import type { TaxMode } from "../../shared/tax";
+import { isForeignTaxMode, type TaxMode } from "../../shared/tax";
 import {
   ACQUISITION_RATE_KZ,
   type KzMeta,
@@ -39,7 +40,7 @@ import { type AssetSale, type IncompleteSale, incompleteSaleWarning, loadAssetSa
 import { afaEntries, ASSET_CATEGORY, expensesWithoutAsset, monthlyAfa } from "./assets";
 import { csvAmount, toCsv } from "./export";
 import { getSettings } from "./settings";
-import type { TaxStatusTimeline } from "../../shared/tax-status";
+import { smallBusinessChangeNote, type TaxStatusTimeline } from "../../shared/tax-status";
 import { loadTaxStatus } from "./tax-status";
 
 // Tax reports: UVA (U 30 Kennzahlen), ZM and EAR. A helper for preparing filings, not tax advice.
@@ -50,11 +51,17 @@ import { loadTaxStatus } from "./tax-status";
 //   (booking date, amount); when it is marked paid, the rest of (gross − matched − its credit notes) counts at
 //   paidAt. Each payment takes its pro-rata share of what is open on that day, per VAT rate. A credit note reduces
 //   what is open ("absorbed": it counts through the smaller payments after it); what it credits beyond that counts
-//   on its own (refund matches, otherwise the credit note date). It never changes a payment dated before it (§ 16
-//   UStG), see invoiceCashEvents. Credit notes without an invoice count at their matches, otherwise their issue date.
+//   on its own (refund matches, otherwise the credit note date, with a warning in the UVA). It never changes a payment
+//   dated before it (§ 16 UStG), see invoiceCashEvents. Credit notes without an invoice count at their matches,
+//   otherwise their issue date.
 // - Expenses: domestic Vorsteuer follows the basis (cash: § 12 Abs. 1 Z 1 lit. a, deductible once paid);
-//   reverse charge / ig. acquisition / import EUSt always use the issue date. EAR uses payment events.
-// - ZM: EU reverse-charge invoices by issue date, independent of the basis.
+//   and not before the invoice's date (it needs the invoice too); reverse charge / ig. acquisition / import EUSt always
+//   use the issue date. EAR uses payment events. A supplier's credit (negative expense) works the same with the sign
+//   turned: received when marked paid.
+// - ZM: EU reverse-charge invoices in the period of the service (end of the service period, else its start, else the
+//   issue date), independent of the basis: "Eine spätere Rechnungsausstellung hat keine Auswirkung auf den
+//   maßgeblichen Meldezeitraum" (BMF U 13a, 27.02.2020). Credit notes by their own date: later changes are reported for
+//   the period in which they happen (same source).
 // - EAR: expense lines with category "anlagen" are capitalized, not expensed. Instead the AfA of the year from
 //   the Anlagenverzeichnis (fixed_assets, services/assets.ts) counts under E1a KZ 9130 (row "afa"), plus the
 //   remaining book value of assets disposed in the year: scrapped → 9130 ("afa_abgang"), sold → 9210
@@ -116,6 +123,8 @@ export interface DocRef {
   type: "invoice" | "credit_note";
   number: string;
   issueDate: string;
+  /** time of the service: end of the service period, else its start, else the issue date; a credit note's own date */
+  serviceDate: string;
   clientName: string;
   clientCountry: string;
   clientUid: string;
@@ -143,6 +152,11 @@ interface LoadedDoc {
   externalInvoicePaid: boolean | null;
   totals: { groups: TaxGroup[]; grossCents: number };
   payments: Payment[];
+}
+
+/** The date that puts a document into a ZM period (see header). */
+export function serviceDateOf(d: { type: string; issueDate: string; servicePeriodStart: string | null; servicePeriodEnd: string | null }): string {
+  return d.type === "credit_note" ? d.issueDate : (d.servicePeriodEnd ?? d.servicePeriodStart ?? d.issueDate);
 }
 
 function loadDocs(db: DbOrTx): LoadedDoc[] {
@@ -181,6 +195,7 @@ function loadDocs(db: DbOrTx): LoadedDoc[] {
         type: d.type as "invoice" | "credit_note",
         number: d.number ?? "",
         issueDate: d.issueDate,
+        serviceDate: serviceDateOf(d),
         clientName: client.name,
         clientCountry: client.country.toUpperCase(),
         clientUid: client.uid,
@@ -258,6 +273,9 @@ function groupEvent(doc: LoadedDoc, date: string, amountCents: number, groups: T
   };
 }
 
+/** Note of what a credit note gives back without a matched refund: counted at the credit note's date. */
+const NO_REFUND_NOTE = "Gutschrift verrechnet";
+
 /**
  * Cash events of an invoice and its credit notes.
  * - `open`: what the client still owes, split per rate. A payment takes its pro-rata slice of it.
@@ -267,6 +285,8 @@ function groupEvent(doc: LoadedDoc, date: string, amountCents: number, groups: T
  *   (credit for one item after a pro-rata part payment) counts at the credit note's date with an amount of 0.
  * - A payment above `open` (the client ignored the credit note) or a refund above what is due takes absorbed amounts
  *   back out: the credit note then counts on its own.
+ * - Marked paid by hand, only the rest after the credit notes counts as received. A refund matched later was then paid
+ *   out of money nesev never counted (the client had paid in full), so it changes nothing.
  */
 function invoiceCashEvents(inv: LoadedDoc, creditNotes: LoadedDoc[]): RevenueEvent[] {
   const out: RevenueEvent[] = [];
@@ -275,6 +295,7 @@ function invoiceCashEvents(inv: LoadedDoc, creditNotes: LoadedDoc[]): RevenueEve
   const absorbed: { cn: LoadedDoc; pool: Pool }[] = [];
   /** credited, but already paid by the client: due back since `date` */
   const due: { cn: LoadedDoc; date: string; pool: Pool }[] = [];
+  let settledByHand = false;
   const own = <T extends { cn: LoadedDoc }>(list: T[], cn: LoadedDoc) => [...list.filter((x) => x.cn === cn), ...list.filter((x) => x.cn !== cn)];
 
   const pay = (p: Payment) => {
@@ -320,6 +341,7 @@ function invoiceCashEvents(inv: LoadedDoc, creditNotes: LoadedDoc[]): RevenueEve
       out.push(groupEvent(d.cn, p.date, x, takeFrom(d.pool, x), p.note));
       left -= x;
     }
+    if (settledByHand) return;
     for (const a of own([...absorbed].reverse(), cn)) {
       const x = Math.min(left, leftIn(a.pool));
       if (x <= 0) continue;
@@ -344,13 +366,15 @@ function invoiceCashEvents(inv: LoadedDoc, creditNotes: LoadedDoc[]): RevenueEve
     const later = inv.payments.filter((p) => p.date > paidAt).reduce((s, p) => s + p.amountCents, 0);
     const run = () => {
       const rest = leftIn(open) - later;
-      if (rest > 0) pay({ date: paidAt, amountCents: rest, note: inv.payments.length ? "Restzahlung" : "Zahlung" });
+      if (rest <= 0) return;
+      pay({ date: paidAt, amountCents: rest, note: inv.payments.length ? "Restzahlung" : "Zahlung" });
+      settledByHand = true;
     };
     steps.push({ date: paidAt, order: 2, run });
   }
   steps.sort((a, b) => a.date.localeCompare(b.date) || a.order - b.order);
   for (const s of steps) s.run();
-  for (const d of due) if (leftIn(d.pool) > 0) out.push(groupEvent(d.cn, d.date, leftIn(d.pool), restOf(d.pool), "Gutschrift verrechnet"));
+  for (const d of due) if (leftIn(d.pool) > 0) out.push(groupEvent(d.cn, d.date, leftIn(d.pool), restOf(d.pool), NO_REFUND_NOTE));
   return out;
 }
 
@@ -361,7 +385,7 @@ function standaloneCreditEvents(cn: LoadedDoc): RevenueEvent[] {
   // a storno of an invoice outside nesev that was never paid: that invoice was never income, so the storno isn't
   // either (Soll still corrects at its issue date, see the accrual branch)
   const rest = cn.externalInvoicePaid === false ? 0 : leftIn(pool);
-  if (rest > 0) out.push(groupEvent(cn, cn.ref.issueDate, rest, takeFrom(pool, rest), "Gutschrift verrechnet"));
+  if (rest > 0) out.push(groupEvent(cn, cn.ref.issueDate, rest, takeFrom(pool, rest), NO_REFUND_NOTE));
   return out;
 }
 
@@ -411,21 +435,23 @@ export function uvaRevenueEvents(db: DbOrTx, status: TaxStatusTimeline, docs = l
 }
 
 /**
- * Invoice id → gross amount still open at the end of `to`, like invoicePaymentState (services/bank.ts): gross − credit
- * notes − payments + refunds on its credit notes, each counted only up to that date. `cashEvents`: the invoices' payment
- * events, which include a hand-marked paidAt.
+ * Invoice id → gross amount still open at the end of `to`: gross − credit notes − payments + refunds, each counted only up
+ * to that date. Payments and refunds come from `cashEvents` (invoiceCashEvents), which know a hand-marked paidAt.
  */
 function openInvoicesAt(docs: LoadedDoc[], cashEvents: readonly RevenueEvent[], to: string): Map<number, number> {
   const open = new Map(docs.filter((d) => d.ref.type === "invoice" && d.ref.issueDate <= to).map((d) => [d.ref.id, d.totals.grossCents]));
   const add = (id: number, cents: number) => {
     if (open.has(id)) open.set(id, open.get(id)! + cents);
   };
-  for (const c of docs) {
-    if (c.ref.type !== "credit_note" || c.parentId == null) continue;
-    if (c.ref.issueDate <= to) add(c.parentId, -c.totals.grossCents);
-    add(c.parentId, c.payments.filter((p) => p.date <= to).reduce((t, p) => t + p.amountCents, 0));
+  const invoiceOf = new Map<number, number>();
+  for (const d of docs) {
+    if (d.ref.type === "invoice") invoiceOf.set(d.ref.id, d.ref.id);
+    else if (d.parentId != null) {
+      invoiceOf.set(d.ref.id, d.parentId);
+      if (d.ref.issueDate <= to) add(d.parentId, -d.totals.grossCents);
+    }
   }
-  for (const e of cashEvents) if (e.doc.type === "invoice" && e.date <= to) add(e.doc.id, -e.amountCents);
+  for (const e of cashEvents) if (e.date <= to && invoiceOf.has(e.doc.id)) add(invoiceOf.get(e.doc.id)!, -e.amountCents);
   return open;
 }
 
@@ -493,6 +519,18 @@ function basisChangeWarnings(status: TaxStatusTimeline, docs: LoadedDoc[], event
   return out;
 }
 
+/**
+ * Kleinunternehmer ↔ regular: the input VAT of what is still in use has to be corrected in KZ 063 (§ 12 Abs 10-13 UStG; U 1a
+ * note 33: "Dies gilt auch bei Übergang von einer unechten Steuerbefreiung zur Regelbesteuerung und umgekehrt"). nesev
+ * doesn't compute it.
+ */
+function smallBusinessChangeWarnings(status: TaxStatusTimeline, period: TaxPeriod): string[] {
+  return status
+    .smallBusinessChanges()
+    .filter((c) => inRange(c.date, period))
+    .map((c) => `${smallBusinessChangeNote(c)} nesev rechnet das nicht: Bitte selbst in KZ 063 ergänzen und im Zweifel mit dem Finanzamt oder einer Steuerberatung klären.`);
+}
+
 // ── Expense events ──────────────────────────────────────────────────────────────
 
 export interface ExpenseRef {
@@ -500,6 +538,7 @@ export interface ExpenseRef {
   number: string;
   supplierName: string;
   supplierCountry: string;
+  supplierUid: string;
   issueDate: string;
   vatTreatment: VatTreatment;
 }
@@ -564,6 +603,7 @@ function loadExpenses(db: DbOrTx): LoadedExpense[] {
         number: e.number ?? "",
         supplierName: e.supplierName,
         supplierCountry: e.supplierCountry,
+        supplierUid: e.supplierUid,
         issueDate: e.issueDate,
         vatTreatment: treatment,
       },
@@ -612,10 +652,15 @@ function expenseEventsAt(e: LoadedExpense, date: string, before: number, after: 
   }));
 }
 
+/**
+ * Payments of an expense, signed like its total: a supplier's credit (negative total) is money received (bank matches are
+ * stored positive). Lines that cancel out leave nothing to pay, but still count when marked paid (an event of 0).
+ */
 function expensePayments(e: LoadedExpense): Payment[] {
-  const payments = capPayments(e.payments, e.grossCents);
-  const matched = payments.reduce((s, p) => s + p.amountCents, 0);
-  if (e.paidAt && matched < e.grossCents) payments.push({ date: e.paidAt, amountCents: e.grossCents - matched, note: matched ? "Restzahlung" : "Zahlung" });
+  const sign = e.grossCents < 0 ? -1 : 1;
+  const payments = capPayments(e.payments, Math.abs(e.grossCents)).map((p) => ({ ...p, amountCents: sign * p.amountCents }));
+  const rest = e.grossCents - payments.reduce((s, p) => s + p.amountCents, 0);
+  if (e.paidAt && (rest || !payments.length)) payments.push({ date: e.paidAt, amountCents: rest, note: payments.length ? "Restzahlung" : "Zahlung" });
   return payments;
 }
 
@@ -630,11 +675,14 @@ function expenseCashEvents(e: LoadedExpense): ExpenseEvent[] {
   return out;
 }
 
-/** Expense line events for the UVA: domestic per basis (valid at the Belegdatum), self-assessed/import by issue date. */
+/**
+ * Expense line events for the UVA: domestic per basis (valid at the Belegdatum), self-assessed/import by issue date.
+ * Cash basis: a payment before the invoice's date counts at that date, the deduction needs both (§ 12 Abs 1 Z 1 lit a UStG).
+ */
 export function uvaExpenseEvents(db: DbOrTx, status: TaxStatusTimeline, list = loadExpenses(db)): ExpenseEvent[] {
   return list.flatMap((e) => {
     if (status.vatBasisAt(e.ref.issueDate) === "accrual" || e.ref.vatTreatment !== "domestic") return expenseEventsAt(e, e.ref.issueDate, 0, e.grossCents, "");
-    return expenseCashEvents(e);
+    return expenseCashEvents(e).map((x) => (x.date < e.ref.issueDate ? { ...x, date: e.ref.issueDate, note: `${x.note} am ${formatDate(x.date)}, vor der Rechnung` } : x));
   });
 }
 
@@ -691,7 +739,7 @@ export interface UvaReport {
   info: UvaInfoLine[];
   /** Σ USt (incl. self-assessed) */
   vatCents: number;
-  /** Σ abziehbare Vorsteuer */
+  /** Σ abziehbare Vorsteuer: 060 + 061 + 065 + 066 − 067 */
   inputVatCents: number;
   /** KZ 095: > 0 Zahllast, < 0 Gutschrift */
   resultCents: number;
@@ -851,7 +899,15 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
   const incomplete = sales.filter((s) => s.incomplete && inRange(manualSaleVatDate(s, status.vatBasisAt(s.disposalDate)) ?? s.disposalDate, period));
   warnings.push(...incomplete.map(incompleteSaleWarning));
   warnings.push(...basisChangeWarnings(status, docs, allRevenue, sales, period));
+  warnings.push(...smallBusinessChangeWarnings(status, period));
+  const unrefunded = [...new Set(revenue.filter((e) => e.note === NO_REFUND_NOTE).map((e) => e.doc.number))];
+  if (unrefunded.length) {
+    warnings.push(
+      `Gutschrift ohne zugeordnete Rückzahlung (${unrefunded.join(", ")}): Sie zählt hier mit ihrem Belegdatum. Bei Istbesteuerung zählt der Tag, an dem du zurückzahlst. Ordne die Rückzahlung im Bankimport zu, bevor du diesen Zeitraum abgibst; hast du noch nicht zurückgezahlt, gehört sie erst in den Zeitraum der Rückzahlung.`,
+    );
+  }
 
+  const foreignVat = new Set<string>();
   for (const e of uvaExpenseEvents(db, status).filter((x) => inRange(x.date, period))) {
     const src = expenseSource(e);
     // Kleinunternehmer (at the Belegdatum): no Vorsteuerabzug (§ 12 Abs. 1 iVm § 6 Abs. 1 Z 27); self-assessed tax stays owed
@@ -859,6 +915,7 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
     switch (e.expense.vatTreatment) {
       case "domestic":
         if (vst) kz("060").add(vst, 0, src, e.netCents, vst);
+        if (isForeignVatSuspect(e.expense, vst !== 0)) foreignVat.add(e.expense.number || e.expense.supplierName);
         break;
       case "import":
         if (vst) kz("061").add(vst, 0, src, e.netCents, vst);
@@ -878,6 +935,12 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
       case "none":
         break;
     }
+  }
+
+  if (foreignVat.size) {
+    warnings.push(
+      `Vorsteuer von Lieferanten im Ausland in KZ 060 (${[...foreignVat].join(", ")}): Ausländische Umsatzsteuer ist in Österreich nicht als Vorsteuer abziehbar (§ 12 Abs. 1 Z 1 UStG). Steht auf der Rechnung ausländische Steuer, die Ausgabe auf „ohne USt“ stellen, mit dem Bruttobetrag als Kosten. Hat der Lieferant österreichische Umsatzsteuer verrechnet (ATU-Nummer), passt es so.`,
+    );
   }
 
   // FinanzOnline computes the tax of each rate KZ from its base; report that and flag larger deviations of the
@@ -903,6 +966,8 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
   // KZ 063/067/090 (services/tax-xml.ts), and FinanzOnline checks 022+029+006+037 = 000 − 021 − tax-exempt and
   // 072+073+008+088 = 070 − 071. So such a KZ is entered as 0, its tax is corrected via KZ 090 (Vorsteuer via
   // 067), and its (negative) base is taken out of the total KZ 000 / 070 as well, so the sums still match.
+  // Both corrections are added to what is payable (095 = tax − 060/061/065/066 + 067 + 090): less Vorsteuer is a PLUS in
+  // 067, less tax a minus in 090 (BMF "Negative Beträge/Entgeltsminderungen in der UVA", 2.2: 067 = +1.000, 090 = −1.000).
   const PARENT_KZ: Record<string, string> = { "021": "000", "011": "000", "017": "000", "016": "000", "071": "070" };
   for (const k of Object.values(REVENUE_RATE_KZ)) PARENT_KZ[k] = "000";
   for (const k of Object.values(ACQUISITION_RATE_KZ)) PARENT_KZ[k] = "070";
@@ -911,10 +976,10 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
     if (meta.section === "berichtigung" || meta.section === "ergebnis") return; // signed by nature
     if (meta.section === "vorsteuer") {
       if (a.amount < 0) {
-        kz("067").amount += a.amount;
-        moved("067", a.amount, "negative");
+        kz("067").amount -= a.amount;
+        moved("067", -a.amount, "negative");
         moved(meta.kz, -a.amount, "negative");
-        warnings.push(`KZ ${meta.kz} wäre negativ — als Berichtigung in KZ 067 erfasst.`);
+        warnings.push(`KZ ${meta.kz} wäre negativ (mehr Vorsteuer gutgeschrieben als abgezogen): mit Plus in KZ 067 eingetragen, weil es die Zahllast erhöht.`);
         a.amount = 0;
       }
       return;
@@ -955,7 +1020,7 @@ export function computeUva(db: DbOrTx, period: TaxPeriod, options: UvaOptions = 
 
   const sumTax = (ks: string[]) => ks.reduce((t, k) => t + kz(k).tax, 0);
   const vatCents = sumTax(["022", "029", "006", "037", "056", "057", "072", "073", "008", "088"]) + kz("090").amount;
-  const inputVatCents = ["060", "061", "065", "066", "067"].reduce((t, k) => t + kz(k).amount, 0);
+  const inputVatCents = ["060", "061", "065", "066"].reduce((t, k) => t + kz(k).amount, 0) - kz("067").amount;
   const resultCents = vatCents - inputVatCents;
   kz("095").amount = resultCents;
 
@@ -1057,14 +1122,15 @@ export function computeZm(db: DbOrTx, period: TaxPeriod): ZmReport {
   const rows = new Map<string, ZmRow>();
   const warnings: string[] = [];
   for (const e of revenueEvents(db, "accrual")) {
-    if (e.doc.taxMode !== "EU_REVERSE_CHARGE" || !inRange(e.date, period)) continue;
+    if (e.doc.taxMode !== "EU_REVERSE_CHARGE" || !inRange(e.doc.serviceDate, period)) continue;
     const uid = normalizeUid(e.doc.clientUid);
     if (!uid) warnings.push(`${e.doc.number} (${e.doc.clientName}): keine UID — kann nicht in der ZM gemeldet werden.`);
     const key = uid || `?${e.doc.clientName}`;
     const row = rows.get(key) ?? { uid, country: e.doc.clientCountry, clientNames: [], amountCents: 0, triangular: false, services: true, documents: [] };
     if (!row.clientNames.includes(e.doc.clientName)) row.clientNames.push(e.doc.clientName);
     row.amountCents += e.netCents;
-    row.documents.push({ ...docSource(e), netCents: e.netCents, taxCents: 0 });
+    const note = e.doc.serviceDate === e.doc.issueDate ? e.note : `Leistung, Rechnung vom ${formatDate(e.doc.issueDate)}`;
+    row.documents.push({ ...docSource(e), date: e.doc.serviceDate, note, netCents: e.netCents, taxCents: 0 });
     rows.set(key, row);
   }
   const list = [...rows.values()].sort((a, b) => a.uid.localeCompare(b.uid));
@@ -1140,7 +1206,7 @@ export interface EarOpenItem {
   number: string;
   date: string;
   party: string;
-  /** still open at year end (gross) */
+  /** still open at year end (gross); negative for a supplier's credit */
   openCents: number;
 }
 
@@ -1179,8 +1245,6 @@ export interface EarReport {
   /** expenses of the year booked as GWG above the limit (each line also a warning) */
   gwgOverLimit: { id: number; number: string }[];
 }
-
-export { E1A_LABELS };
 
 export function computeEar(db: DbOrTx, year: number, options: EarOptions = {}): EarReport {
   const status = loadTaxStatus(db);
@@ -1431,7 +1495,8 @@ export function computeEar(db: DbOrTx, year: number, options: EarOptions = {}): 
     if (e.ref.issueDate < from || e.ref.issueDate > to) continue;
     const payable = e.grossCents;
     const open = payable - expensePayments(e).filter((p) => p.date <= to).reduce((t, p) => t + p.amountCents, 0);
-    if (open > 0) unpaid.push({ kind: "expense", id: e.ref.id, number: e.ref.number, date: e.ref.issueDate, party: e.ref.supplierName, openCents: open });
+    // a supplier's credit not received yet: negative
+    if (open !== 0) unpaid.push({ kind: "expense", id: e.ref.id, number: e.ref.number, date: e.ref.issueDate, party: e.ref.supplierName, openCents: open });
   }
   for (const s of manualSales(sales)) {
     if (!isBusinessProperty(s.businessShareBp)) continue; // never income
@@ -1485,7 +1550,7 @@ export function inputVatOfYear(db: DbOrTx, year: number, directShare: number): {
   );
   let turnoverCents = 0;
   for (const [i, e] of events.entries()) {
-    if (e.date < from || e.date > to || e.doc.taxMode === "EU_REVERSE_CHARGE" || e.doc.taxMode === "THIRD_COUNTRY") continue;
+    if (e.date < from || e.date > to || isForeignTaxMode(e.doc.taxMode)) continue;
     turnoverCents += e.netCents - parts[i]!.reduce((t, p) => t + p.amountCents, 0);
   }
   let actualCents = 0;

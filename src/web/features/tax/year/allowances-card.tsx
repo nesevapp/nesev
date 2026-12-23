@@ -148,12 +148,12 @@ export function AllowancesCard({ answers: a, report: r, save }: AnswerProps) {
                 return (
                   <Question
                     key={kind}
-                    label={`Abweichender Betrag, ${kind === "ifb" ? "Investitionsfreibetrag" : "Gewinnfreibetrag"}`}
+                    label={`Damals geltend gemachter ${kind === "ifb" ? "Investitionsfreibetrag" : "Gewinnfreibetrag"}, insgesamt`}
                     help={
                       stale ? (
                         <span className="text-warning">Ohne Wirkung: {r.year} wird keiner nachversteuert. Zum Löschen das Feld leeren.</span>
                       ) : (
-                        "Nur eintragen, wenn damals ein anderer Betrag in der Erklärung stand, z. B. weil sie nicht mit nesev gemacht wurde. Er ersetzt die berechnete Summe."
+                        "Die Summe aus den Erklärungen der Anschaffungsjahre, für alle oben genannten Anlagen zusammen, die nicht durch höhere Gewalt ausgeschieden sind. Nur nötig, wenn nesev einen Betrag nicht kennt oder damals ein anderer in der Erklärung stand: Dein Eintrag ersetzt die berechnete Summe zur Gänze."
                       )
                     }
                     open={open.has(field)}

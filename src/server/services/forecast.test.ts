@@ -269,6 +269,15 @@ describe("unpaid expenses", () => {
     expect(f.kpis.outOverdue).toBe(12000);
     expect(f.monthly[0]!.outCents).toBe(12000 * 2 + 10000);
   });
+
+  test("a supplier's credit comes in, its VAT is paid back", () => {
+    const db = setup();
+    setTaxStatus(db, { smallBusiness: true });
+    addExpense(db, { netCents: -10000, taxCents: -2000, grossCents: -12000 }, [{ netCents: -10000, taxCents: -2000 }]);
+    const f = buildForecast(db, out);
+    expect(f.entries).toMatchObject([{ source: "expense", direction: "in", expectedDate: "2026-10-30", grossCents: 12000, taxCents: 2000 }]);
+    expect(f.monthly[0]).toMatchObject({ inCents: 12000, outCents: 0 });
+  });
 });
 
 describe("VAT payments", () => {

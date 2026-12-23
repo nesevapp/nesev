@@ -8,7 +8,7 @@ import { createTestDb } from "../db/client";
 import { clients, documentItems, documents, expenseLines, expenses, type NewDocument } from "../db/schema";
 import { updateSettings } from "./settings";
 import { computeUva, computeZm } from "./tax";
-import { parseSteuernummer, uvaXml, uvaXmlErrors, wholeEuros, xmlAmount, zmXml, zmXmlErrors } from "./tax-xml";
+import { parseSteuernummer, uvaXml, uvaXmlErrors, wholeEuros, zmXml, zmXmlErrors } from "./tax-xml";
 
 /**
  * The BMF XSDs aren't in the repo (bmf.gv.at content: all rights reserved, reprint only non-commercially). They are
@@ -22,10 +22,11 @@ const XSD_URLS: Record<string, string> = {
   "U13_ZM_2025.xsd": "https://www.bmf.gv.at/dam/jcr:7ff03520-deca-4ef8-aa60-b8ff206bb581/BMF_XSD_Schema_Zusammenfassende_Meldung.xsd",
 };
 const XSD_DIR = process.env.NESEV_FINANZONLINE_XSD_DIR ?? join(import.meta.dir, "..", "..", "..", "node_modules", ".cache", "nesev", "finanzonline");
-const XSD_READY = Bun.which("xmllint") ? await fetchXsds() : false;
+const XSD_READY = await fetchXsds();
 
 async function fetchXsds(): Promise<boolean> {
   try {
+    if (!Bun.which("xmllint")) throw new Error("xmllint missing");
     mkdirSync(XSD_DIR, { recursive: true });
     for (const [name, url] of Object.entries(XSD_URLS)) {
       const file = join(XSD_DIR, name);
@@ -37,6 +38,7 @@ async function fetchXsds(): Promise<boolean> {
     }
     return true;
   } catch (e) {
+    if (process.env.CI) throw e; // a skipped check must not look like a passed one there
     console.warn(`[tax-xml.test] FinanzOnline XSDs not available, skipping schema validation (${e instanceof Error ? e.message : e})`);
     return false;
   }
@@ -105,10 +107,7 @@ describe("parseSteuernummer", () => {
 });
 
 describe("amount formats", () => {
-  test("xmlAmount and wholeEuros", () => {
-    expect(xmlAmount(123456)).toBe("1234.56");
-    expect(xmlAmount(-5)).toBe("-0.05");
-    expect(xmlAmount(0)).toBe("0.00");
+  test("wholeEuros", () => {
     expect(wholeEuros(123450)).toBe(1235);
     expect(wholeEuros(123449)).toBe(1234);
     expect(wholeEuros(-150)).toBe(-2);

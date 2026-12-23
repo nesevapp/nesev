@@ -85,7 +85,7 @@ describe("year end through the database", () => {
     t.answer(2025, { ...BASE, worksAtHome: false });
     // 2025: 40,000 − 200 AfA = 39,800 → 6,800 × 13 % = 884 of the 2,000
     expect(kz(t.report(2025))["9227"]).toBe(88_400);
-    expect(registerAllowances(t.db, [a]).get(a.id)).toBe(88_400);
+    expect(registerAllowances(t.db, [a]).get(a.id)).toEqual({ cents: 88_400, preliminary: false });
     disposeAsset(t.db, a.id, { disposalKind: "sold", disposalDate: "2026-06-30", disposalProceedsCents: 100_000, disposalTaxRateBp: 2000, disposalPaidAt: "2026-06-30" });
     expect(kz(t.report(2026))["9234"]).toBe(88_400);
     // had 2025 been a flat-rate year, nothing was claimed
@@ -109,6 +109,8 @@ describe("year end through the database", () => {
     expect(kz(t.report(2026))["9234"]).toBe(88_400); // 40,000 − 200 AfA = 39,800 → 6,800 × 13 %
     t.answer(2025, { branchCode: null });
     expect(asked()).toBe(true);
+    // the register shows what it is today, but says that it isn't settled
+    expect(registerAllowances(t.db, [a]).get(a.id)).toEqual({ cents: 88_400, preliminary: true });
     t.answer(2026, { recaptureGfbCents: 50_000 });
     expect(kz(t.report(2026))["9234"]).toBe(50_000);
   });
@@ -139,6 +141,34 @@ describe("year end through the database", () => {
     expect(t.report(2026).questions.map((q) => q.field)).toContain("forceMajeureAssetIds");
   });
 
+  test("changing how or when an asset went asks about the cause again; saving it unchanged doesn't", () => {
+    const t = setup();
+    const a = t.asset({ allowance: "ifb" });
+    const scrap = { disposalKind: "scrapped", disposalDate: "2026-01-31" } as const;
+    const sale = { disposalKind: "sold", disposalDate: "2026-01-31", disposalProceedsCents: 100_000, disposalTaxRateBp: 2000, disposalPaidAt: "2026-01-31" } as const;
+    const force = () => {
+      disposeAsset(t.db, a.id, scrap);
+      t.answer(2026, { forceMajeureAssetIds: [a.id] });
+      expect(kz(t.report(2026))["9337"]).toBeUndefined();
+    };
+    force();
+    disposeAsset(t.db, a.id, scrap);
+    expect(getAnswers(t.db, 2026).forceMajeureAssetIds).toEqual([a.id]);
+    disposeAsset(t.db, a.id, sale);
+    expect(getAnswers(t.db, 2026).forceMajeureAssetIds).toBeUndefined();
+    expect(kz(t.report(2026))["9337"]).toBe(20_000); // 10 % of 2,000: sold, so taxed again
+    force();
+    disposeAsset(t.db, a.id, { ...scrap, disposalDate: "2026-02-01" });
+    expect(getAnswers(t.db, 2026).forceMajeureAssetIds).toBeUndefined();
+    // refused as a whole: the answer stays when the disposal can't be saved
+    force();
+    expect(() => disposeAsset(t.db, a.id, { ...sale, disposalDocumentId: 999, disposalTaxRateBp: undefined })).toThrow("fertiggestellte Rechnung");
+    expect(getAnswers(t.db, 2026).forceMajeureAssetIds).toEqual([a.id]);
+    createTaxFiling(t.db, { kind: "year", periodKey: "2026", filedOn: "2027-03-01", note: "", euServicesIn021: false, expected: taxYearView(t.db, 2026).figures as never }, "2027-03-01");
+    expect(() => guardFilings(t.db, (tx) => disposeAsset(tx, a.id, sale))).toThrow(FilingLockError);
+    expect(getAnswers(t.db, 2026).forceMajeureAssetIds).toEqual([a.id]);
+  });
+
   test("IFB of 2024 (no amounts for that year): rate by date; GFB of 2024 is asked for", () => {
     const t = setup();
     const x = { acquisitionDate: "2024-05-01", inServiceDate: "2024-05-01" };
@@ -164,9 +194,13 @@ describe("year end through the database", () => {
     const t = setup();
     t.asset({ allowance: "ifb" });
     const reg = assetRegister(t.db, 2025);
-    const lines = assetsCsv(reg, registerAllowances(t.db, reg.rows)).split("\r\n");
+    const csv = (today: string) => assetsCsv(reg, registerAllowances(t.db, reg.rows, today)).split("\r\n");
+    const lines = csv("2026-06-01");
     expect(lines[0]).toContain("Freibetrag");
-    expect(lines[1]).toContain("Investitionsfreibetrag;200,00");
+    expect(lines[1]).toContain("Investitionsfreibetrag (vorläufig);200,00"); // questions open
+    t.answer(2025, { ...BASE, worksAtHome: false });
+    expect(csv("2026-01-01")[1]).toContain("Investitionsfreibetrag;200,00");
+    expect(csv("2025-12-31")[1]).toContain("Investitionsfreibetrag (vorläufig);200,00"); // the year is still running
     expect(new Set(lines.filter(Boolean).map((l) => l.split(";").length)).size).toBe(1);
   });
 
@@ -180,6 +214,9 @@ describe("year end through the database", () => {
     disposeAsset(t.db, a.id, { disposalKind: "sold", disposalDate: "2026-06-30", disposalProceedsCents: 100_000, disposalTaxRateBp: 2000, disposalPaidAt: "2026-06-30" });
     expect(inputVatOfYear(t.db, 2026, 0.5)).toEqual({ turnoverCents: 1_000_000, actualCents: 32_000, separateCents: 12_000 });
     expect(taxYearView(t.db, 2026).inputVat).toMatchObject({ flatCents: 18_000, separateCents: 2_000, actualCents: 32_000 });
+    // half of the subcontractors directly in the services sold: 50 % of 200 VAT on top (§ 14 Abs 1 Z 1 lit c UStG)
+    t.answer(2026, { directSubcontractorCents: 50_000 });
+    expect(taxYearView(t.db, 2026).inputVat).toMatchObject({ separateCents: 12_000 });
   });
 });
 
@@ -227,6 +264,7 @@ describe("answers and the lock", () => {
     expect(() => t.answer(2025, { branchCode: "622" })).toThrow("Branchenkennzahl: 621 Programmierungstätigkeiten → 622");
     expect(() => t.answer(2025, { wholeYear: false, businessFrom: "2025-01-15" })).toThrow("Wirtschaftsjahr: 01.01.2025 – 31.12.2025 → 15.01.2025 – 31.12.2025");
     expect(() => t.answer(2025, { mixedBusiness: true })).toThrow("Mischbetrieb: Nein → Ja");
+    expect(() => t.answer(2025, { noticeIncomeCents: 100_000 })).toThrow("§ 109a (KZ 9050)");
     expect(() => t.answer(2025, { profitMethod: "basis" })).toThrow(FilingLockError);
     t.answer(2025, { profitMethod: "actual", waiveBasicAllowance: false, leftBasisYear: 2015 }); // same as reported
     expect(taxFilingStatus(t.db, "year", "2025", "2026-12-22").changedCount).toBe(0);

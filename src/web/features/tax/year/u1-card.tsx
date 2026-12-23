@@ -8,9 +8,9 @@ import { U1_PERIOD_STATE_LABELS } from "@shared/u1";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
-import { apiErrorMessage, u1FinanzOnlineQuery, u1Query, u1Urls, type U1View } from "@/sdk";
+import { apiErrorMessage, u1Query, u1Urls, type U1View } from "@/sdk";
 import { CopyButton, SectionHeader, th, Warnings } from "../components";
-import { AnnualUploadSteps, FinanzOnlinePopover } from "../finanzonline-button";
+import { AnnualFileButton } from "../finanzonline-button";
 import { InfoRows, KzTable } from "../uva-section";
 import { YearCard } from "./fields";
 
@@ -34,7 +34,7 @@ export function U1Card({ year, trade }: { year: number; trade: boolean }) {
                 <Download /> CSV
               </a>
             </Button>
-            <U1FileButton year={year} />
+            <AnnualFileButton form="u1" year={year} />
           </div>
         )
       }
@@ -201,15 +201,5 @@ function Differences({ items }: { items: U1View["reconciliation"]["differences"]
         </Table>
       </div>
     </details>
-  );
-}
-
-function U1FileButton({ year }: { year: number }) {
-  const [open, setOpen] = useState(false);
-  const check = useQuery({ ...u1FinanzOnlineQuery(year), enabled: open });
-  return (
-    <FinanzOnlinePopover label="U 1" href={u1Urls.xml(year)} check={check} open={open} setOpen={setOpen}>
-      {(fastnr) => <AnnualUploadSteps fastnr={fastnr} />}
-    </FinanzOnlinePopover>
   );
 }

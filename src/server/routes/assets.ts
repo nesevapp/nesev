@@ -50,7 +50,8 @@ const app = new Hono()
   /** Allowance claimed for the asset in its year of acquisition; null = none, or not computable for that year. */
   .get("/:id/allowance", idParam, (c) => {
     const asset = requireAsset(db, c.req.valid("param").id);
-    return c.json({ amountCents: registerAllowances(db, [asset]).get(asset.id) ?? null });
+    const claimed = registerAllowances(db, [asset]).get(asset.id);
+    return c.json({ amountCents: claimed?.cents ?? null, preliminary: claimed?.preliminary ?? false });
   })
   .post("/", validate("json", assetCreateSchema), (c) => c.json(guardFilings(db, (tx) => createAsset(tx, c.req.valid("json"))), 201))
   .put("/:id", idParam, validate("json", assetUpdateSchema), (c) =>

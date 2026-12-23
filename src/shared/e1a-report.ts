@@ -14,7 +14,7 @@
 import { BRANCHES, branchCodeProblem } from "./branches";
 import { formatDate } from "./dates";
 import { E1A_LABELS } from "./e1a";
-import { formatCents } from "./money";
+import { formatBp, formatCents } from "./money";
 import type { TaxYearAnswers } from "./schemas/tax-year";
 import { taxParams } from "./tax-params";
 import { profitAllowance, type YearEndQuestion, type YearEndReport, type YearEndRow } from "./year-end";
@@ -270,21 +270,25 @@ export function checkE1a(r: Omit<E1aReport, "errors" | "warnings">): { errors: s
   // p. 43: workplace; the limits are for the sum of all Beilagen
   if (of("9217") && of("9215")) errors.push("KZ 9215 und KZ 9217 schließen einander aus.");
   if (of("9217") && of("9216")) errors.push("KZ 9216 und KZ 9217 schließen einander aus.");
-  for (const [kz, max] of [["9215", 30_000], ["9216", 30_000], ["9217", 120_000]] as const)
-    if (of(kz) > max) errors.push(`${label(kz)} darf höchstens ${formatCents(max)} betragen.`);
+  const p = taxParams(r.year);
+  if (p)
+    for (const [kz, max] of [["9215", p.workplace.smallCents], ["9216", p.workplace.furnitureCents], ["9217", p.workplace.bigCents]] as const)
+      if (of(kz) > max) errors.push(`${label(kz)} darf höchstens ${formatCents(max)} betragen.`);
 
   // p. 38, 40, 41: Gewinnfreibetrag. Base of the check = result without 9221/9227 (with 9234 still in it)
-  const p = taxParams(r.year);
   const [basic, investment] = [of("9221"), of("9227")];
   if (basic && h.basicAllowanceWaived) errors.push("Der Verzicht auf den Grundfreibetrag und KZ 9221 schließen einander aus.");
   if (p && (basic || investment)) {
     const profit = r.totals.taxProfitCents + basic + investment;
     const max = profitAllowance(p, profit);
-    if (basic > max.basicCents) errors.push(`KZ 9221 ist höher als 15 % des Gewinns bzw. ${formatCents(495_000)}.`);
-    if (investment && profit <= p.profitTiers[0].widthCents) errors.push(`KZ 9227 ist nur bei einem Gewinn über ${formatCents(p.profitTiers[0].widthCents)} zulässig.`);
+    const [tier] = p.profitTiers;
+    if (basic > max.basicCents) errors.push(`KZ 9221 ist höher als ${formatBp(tier.rateBp)} des Gewinns bzw. ${formatCents(profitAllowance(p, tier.widthCents).basicCents)}.`);
+    if (investment && profit <= tier.widthCents) errors.push(`KZ 9227 ist nur bei einem Gewinn über ${formatCents(tier.widthCents)} zulässig.`);
     else if (investment > max.investmentRoomCents) errors.push("KZ 9227 ist höher, als der Gewinn erlaubt.");
     // follows from the tiers; kept because the BMF checks the sum on its own
-    if (basic + investment > 4_640_000) errors.push(`KZ 9221 und 9227 dürfen zusammen höchstens ${formatCents(4_640_000)} betragen.`);
+    const top = profitAllowance(p, Number.MAX_SAFE_INTEGER);
+    const both = top.basicCents + top.investmentRoomCents;
+    if (basic + investment > both) errors.push(`KZ 9221 und 9227 dürfen zusammen höchstens ${formatCents(both)} betragen.`);
   }
 
   // own check: the lines must give the year-end result, or something was dropped on the way

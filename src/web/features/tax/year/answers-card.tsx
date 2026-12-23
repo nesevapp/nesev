@@ -80,7 +80,7 @@ export function AnswersCard({ answers: a, report: r, save }: AnswerProps) {
         >
           <Question
             label="Arbeitest du für deine Selbständigkeit zu Hause und trägst du dort Wohnkosten?"
-            help="Wohnkosten sind z. B. Miete, Kredit, Strom oder Heizung. Das Arbeitsplatzpauschale gilt sie ab."
+            help="Wohnkosten sind z. B. Miete, Kredit, Strom oder Heizung. Das Arbeitsplatzpauschale deckt sie ab, das große auch die Einrichtung: Schreibtisch oder Sessel für die Wohnung dürfen dann nicht zusätzlich als Ausgabe, GWG oder Anlage gebucht sein. Computer, Monitore und anderes Arbeitsgerät bleiben daneben absetzbar."
             open={open.has("worksAtHome")}
           >
             {(id) => <YesNo labelledBy={id} value={a.worksAtHome} onChange={(v) => save({ worksAtHome: v })} />}
@@ -140,7 +140,7 @@ export function AnswersCard({ answers: a, report: r, save }: AnswerProps) {
           {r.workplace.kind === "small" && r.workplace.final && (
             <Question
               label="Ergonomische Möbel für den Arbeitsplatz"
-              help={`Schreibtisch, Drehstuhl oder Beleuchtung: bis ${formatCents(p.workplace.furnitureCents)} im Jahr zusätzlich zum kleinen Pauschale, samt Überhang aus dem Vorjahr. Nur eintragen, wenn der Kauf nicht schon als Ausgabe oder Anlage gebucht ist.`}
+              help={`Schreibtisch, Drehstuhl oder Beleuchtung: bis ${formatCents(p.workplace.furnitureCents)} im Jahr zusätzlich zum kleinen Pauschale, samt Überhang aus dem Vorjahr. Der Kauf darf nicht auch als Ausgabe, GWG oder Anlage gebucht sein: Möbel für die Wohnung sind nur hier absetzbar. Computer, Monitore und anderes Arbeitsgerät gehören nicht hierher, die buchst du normal.`}
             >
               {(id) => <MoneyInput labelledBy={id} value={a.furnitureCents} onChange={(v) => save({ furnitureCents: v })} />}
             </Question>

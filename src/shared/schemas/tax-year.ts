@@ -6,7 +6,9 @@ import { z } from "./zod";
 // Fields are only ever added (optional), never renamed or given another meaning, so old rows stay readable.
 // PUT /api/tax-years/:year is a patch: omitted = unchanged, null = back to "not answered".
 
-const cents = (max = 100_000_000_00) => z.number().int().min(0).max(max);
+/** upper limit of the amounts entered on the page */
+export const MAX_ANSWER_CENTS = 100_000_000_00;
+const cents = (max = MAX_ANSWER_CENTS) => z.number().int().min(0).max(max);
 const year = () => z.number().int().min(2000).max(2100);
 
 export const PROFIT_METHODS = ["actual", "basis", "kleinunternehmer"] as const;

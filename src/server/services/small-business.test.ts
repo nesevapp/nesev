@@ -3,7 +3,7 @@ import { smallBusinessLevel } from "../../shared/small-business";
 import { createTestDb } from "../db/client";
 import { bankAccounts, bankMatches, bankTransactions, clients, documents, type NewDocument, recurringInvoices } from "../db/schema";
 import { getDashboard } from "./dashboard";
-import { getSmallBusinessLimit } from "./small-business";
+import { getSmallBusinessLimit, smallBusinessNetTurnover } from "./small-business";
 import { setTaxStatus } from "./tax-status";
 
 const TODAY = "2026-06-15";
@@ -42,7 +42,7 @@ describe("smallBusinessLevel", () => {
 });
 
 describe("getSmallBusinessLimit", () => {
-  test("gross turnover of the year minus credit notes; drafts, offers and other years don't count", () => {
+  test("turnover of the year minus credit notes; drafts, offers and other years don't count", () => {
     const { db, add } = setup();
     add({ type: "invoice", grossCents: 3_000_000, issueDate: "2026-01-10" });
     add({ type: "invoice", status: "paid", grossCents: 1_000_000, issueDate: "2026-02-10" });
@@ -70,7 +70,7 @@ describe("getSmallBusinessLimit", () => {
         .run();
     rec({}); // Jul–Dec: 6 runs
     rec({ active: false });
-    rec({ intervalCount: 3, nextRunDate: "2026-10-01", grossCents: 100_000 }); // Oct only
+    rec({ intervalCount: 3, nextRunDate: "2026-10-01", netCents: 100_000, grossCents: 100_000 }); // Oct only
 
     const l = getSmallBusinessLimit(db, 2026, TODAY);
     expect(l.projectedCents).toBe(4_000_000 + 6 * 300_000 + 100_000);
@@ -78,6 +78,24 @@ describe("getSmallBusinessLimit", () => {
     expect(l.projectedLevel).toBe("tolerance"); // € 59.000
     // past years get no projection
     expect(getSmallBusinessLimit(db, 2025, TODAY).projectedCents).toBe(0);
+  });
+
+  test("VAT isn't turnover: documents with VAT count net, everywhere", () => {
+    const { db, client, add } = setup();
+    const vat = (net: number) => ({ taxMode: "AT_DOMESTIC" as const, netCents: net, taxCents: net / 5, grossCents: net * 1.2 });
+    add({ type: "invoice", grossCents: 1_000_000 }); // exempt
+    const paid = add({ type: "invoice", status: "paid", ...vat(5_000_000) });
+    add({ type: "credit_note", parentId: paid.id, ...vat(500_000), issueDate: "2026-04-10" });
+    add({ type: "invoice", status: "draft", ...vat(100_000) });
+    add({ type: "invoice", ...vat(4_800_000), issueDate: "2025-05-01" });
+    db.insert(recurringInvoices)
+      .values({ clientId: client.id, name: "Jahreslizenz", intervalUnit: "year", startDate: "2026-12-01", nextRunDate: "2026-12-01", setServicePeriod: false, ...vat(50_000) })
+      .run();
+    const l = getSmallBusinessLimit(db, 2026, TODAY);
+    // 10.000 + 50.000 − 5.000; gross it would be 64.000, over the tolerance
+    expect(l).toMatchObject({ turnoverCents: 5_500_000, level: "warn", exceededOn: null, receivedCents: 4_500_000, projectedCents: 5_650_000 });
+    expect(l).toMatchObject({ previousYearCents: 4_800_000, previousYearExceeded: false });
+    expect(smallBusinessNetTurnover(db, 2026)).toBe(l.turnoverCents);
   });
 
   test("tolerance and the date the exemption ended", () => {

@@ -1,5 +1,7 @@
 import { createContext, type ReactNode, use, useId, useState } from "react";
+import { formatDate } from "@shared/dates";
 import { formatCentsPlain, parseMoneyToCents } from "@shared/money";
+import { MAX_ANSWER_CENTS } from "@shared/schemas/tax-year";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
@@ -79,14 +81,16 @@ export function YesNo({ value, onChange, ...rest }: { labelledBy?: string; value
 }
 
 /**
- * Text input that saves a parsed value on blur or Enter; empty = not answered, invalid input reverts. The text isn't
- * reformatted on focus: that would drop the selection made by Tab, and typing would append to the old value.
+ * Text input that saves a parsed value on blur or Enter; empty = not answered. An entry that can't be saved stays in
+ * the field with `rule` below it (Escape brings the saved value back). The text isn't reformatted on focus: that would
+ * drop the selection made by Tab, and typing would append to the old value.
  */
 function CommitInput<T>({
   labelledBy,
   value,
   show,
   parse,
+  rule,
   onChange,
   className,
   suffix,
@@ -96,31 +100,61 @@ function CommitInput<T>({
   value: T | undefined;
   show: (v: T) => string;
   parse: (s: string) => T | null;
+  /** what is allowed, German */
+  rule: string;
   onChange: (v: T | null) => void;
   suffix?: string;
 } & Pick<React.ComponentProps<typeof Input>, "className" | "placeholder" | "maxLength" | "inputMode" | "type" | "min" | "max">) {
+  const ruleId = useId();
   const [text, setText] = useState<string | null>(null);
-  const invalid = text !== null && text.trim() !== "" && parse(text) === null;
-  const commit = () => {
-    if (text === null) return;
-    const next = text.trim() === "" ? null : parse(text);
-    if (next !== null ? next !== value : text.trim() === "" && value !== undefined) onChange(next);
+  /** left with an entry that can't be saved */
+  const [refused, setRefused] = useState(false);
+  const reset = () => {
     setText(null);
+    setRefused(false);
+  };
+  const commit = (input: HTMLInputElement) => {
+    // a half-typed date reads as "" but isn't meant to clear the answer
+    const incomplete = input.validity.badInput;
+    if (text === null && !incomplete) return;
+    const entered = (text ?? "").trim();
+    const next = entered === "" ? null : parse(entered);
+    if (incomplete || (entered !== "" && next === null)) return setRefused(true);
+    if (next !== null ? next !== value : value !== undefined) onChange(next);
+    reset();
   };
   return (
-    <div className="flex items-center gap-2">
-      <Input
-        {...props}
-        aria-labelledby={labelledBy}
-        aria-invalid={invalid || undefined}
-        autoComplete="off"
-        className={cn("tabular", className)}
-        value={text ?? (value === undefined ? "" : show(value))}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-      />
-      {suffix && <span className="text-sm text-muted-foreground">{suffix}</span>}
+    <div>
+      <div className="flex items-center gap-2">
+        <Input
+          {...props}
+          aria-labelledby={labelledBy}
+          aria-invalid={refused || undefined}
+          aria-describedby={refused ? ruleId : undefined}
+          autoComplete="off"
+          className={cn("tabular", className)}
+          value={text ?? (value === undefined ? "" : show(value))}
+          onChange={(e) => {
+            setText(e.target.value);
+            if (refused && parse(e.target.value) !== null) setRefused(false);
+          }}
+          onBlur={(e) => commit(e.currentTarget)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") commit(e.currentTarget);
+            if (e.key === "Escape") {
+              // a half-typed date is only in the DOM, which React doesn't touch while the value stays the same
+              e.currentTarget.value = value === undefined ? "" : show(value);
+              reset();
+            }
+          }}
+        />
+        {suffix && <span className="text-sm text-muted-foreground">{suffix}</span>}
+      </div>
+      {refused && (
+        <p id={ruleId} role="alert" className="mt-1 max-w-56 text-xs text-danger">
+          Nicht gespeichert. {rule}
+        </p>
+      )}
     </div>
   );
 }
@@ -130,18 +164,29 @@ type FieldProps<T> = { labelledBy?: string; value: T | undefined; onChange: (v: 
 export function MoneyInput(p: FieldProps<number>) {
   const parse = (s: string) => {
     const v = parseMoneyToCents(s);
-    return v === null || v < 0 ? null : v;
+    return v === null || v < 0 || v > MAX_ANSWER_CENTS ? null : v;
   };
-  return <CommitInput {...p} show={formatCentsPlain} parse={parse} inputMode="decimal" suffix="€" className="w-36 text-right" />;
+  return <CommitInput {...p} show={formatCentsPlain} parse={parse} rule="Erlaubt ist ein Betrag ab 0, z. B. 1.234,56." inputMode="decimal" suffix="€" className="w-36 text-right" />;
 }
 
 export function IntegerInput({ min, max, suffix, ...p }: FieldProps<number> & { min: number; max: number; suffix?: string }) {
   const parse = (s: string) => (/^\d{1,4}$/.test(s.trim()) && Number(s) >= min && Number(s) <= max ? Number(s) : null);
-  return <CommitInput {...p} show={String} parse={parse} inputMode="numeric" suffix={suffix} className="w-20 text-right" />;
+  return <CommitInput {...p} show={String} parse={parse} rule={`Erlaubt ist eine ganze Zahl von ${min} bis ${max}.`} inputMode="numeric" suffix={suffix} className="w-20 text-right" />;
 }
 
 export function DateInput({ min, max, ...p }: FieldProps<string> & { min: string; max: string }) {
-  return <CommitInput {...p} type="date" min={min} max={max} show={(v) => v} parse={(s) => (s >= min && s <= max ? s : null)} className="w-40" />;
+  return (
+    <CommitInput
+      {...p}
+      type="date"
+      min={min}
+      max={max}
+      show={(v) => v}
+      parse={(s) => (s >= min && s <= max ? s : null)}
+      rule={`Erlaubt ist ein ganzes Datum von ${formatDate(min)} bis ${formatDate(max)}.`}
+      className="w-40"
+    />
+  );
 }
 
 /** Card of the page: title, one line of explanation, content. */

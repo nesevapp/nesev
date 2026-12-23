@@ -7,6 +7,9 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
+import type { Allowance } from "../../shared/allowances";
+import type { DisposalKind } from "../../shared/assets";
+import type { TaxFilingKind } from "../../shared/tax-filings";
 import type { DocumentStatus, DocumentType, NumberedType, TemplateDocType } from "../../shared/documents";
 import type { TaxMode } from "../../shared/tax";
 import type { EInvoiceFormat } from "../../shared/einvoice";
@@ -604,7 +607,7 @@ export const fixedAssets = sqliteTable(
     /** proceeds net of VAT (only for "sold") */
     disposalProceedsCents: integer("disposal_proceeds_cents"),
     /** "sold": book value → E1a KZ 9210, proceeds → KZ 9060; "scrapped": book value → KZ 9130. Null = not disposed */
-    disposalKind: text("disposal_kind").$type<"sold" | "scrapped">(),
+    disposalKind: text("disposal_kind").$type<DisposalKind>(),
     /** nesev invoice the asset was sold with: its revenue events carry the proceeds and the VAT (no double counting) */
     disposalDocumentId: integer("disposal_document_id").references((): AnySQLiteColumn => documents.id, { onDelete: "set null" }),
     /** sale without a nesev invoice: VAT rate charged on the proceeds and the day the money came in (null = open) */
@@ -613,7 +616,7 @@ export const fixedAssets = sqliteTable(
     /** bought used: no Investitionsfreibetrag / investitionsbedingter Gewinnfreibetrag */
     isUsed: integer("is_used", { mode: "boolean" }).notNull().default(false),
     /** allowance claimed for this asset: Investitionsfreibetrag (normal / Öko) or investitionsbedingter Gewinnfreibetrag */
-    allowance: text("allowance").$type<"none" | "ifb" | "ifb_eco" | "gfb">().notNull().default("none"),
+    allowance: text("allowance").$type<Allowance>().notNull().default("none"),
     notes: str("notes"),
     ...timestamps,
   },
@@ -758,7 +761,7 @@ export const taxFilings = sqliteTable(
   "tax_filings",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
-    kind: text("kind").$type<"uva" | "zm" | "year">().notNull(),
+    kind: text("kind").$type<TaxFilingKind>().notNull(),
     /** "2026-01" | "2026-Q1" | "2026" (kind "year") */
     periodKey: text("period_key").notNull(),
     /** day it was filed in FinanzOnline ("YYYY-MM-DD") */

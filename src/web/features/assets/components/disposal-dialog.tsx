@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { type KeyboardEvent, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { afaForYear, afaShare, bookValueAtYearEnd, businessDisposalOf, DISPOSAL_TAX_RATES_BP, type DisposalKind, disposalBookValueKz, formatAssetNumber, HALF_BUSINESS_SHARE_BP, isBusinessProperty, usedMoreThanSixMonths } from "@shared/assets";
-import { todayIso } from "@shared/dates";
+import { formatDate, todayIso } from "@shared/dates";
 import { expenseTaxCents } from "@shared/expenses";
 import { formatBp, formatCents } from "@shared/money";
 import { assetDisposalSchema } from "@shared/schemas/asset";
@@ -22,7 +22,7 @@ type Rate = (typeof DISPOSAL_TAX_RATES_BP)[number];
 
 /** Sold (with a nesev invoice or entered by hand) or scrapped; also edits an existing disposal. */
 export function DisposalDialog({ asset, open, onOpenChange }: { asset: Asset; open: boolean; onOpenChange: (open: boolean) => void }) {
-  const dispose = useDisposeAsset();
+  const dispose = useDisposeAsset((err) => toast.error(apiErrorMessage(err)));
   const { data: taxStatus } = useQuery(taxStatusQuery);
   const [kind, setKind] = useState<DisposalKind>("sold");
   const [date, setDate] = useState(todayIso());
@@ -58,7 +58,14 @@ export function DisposalDialog({ asset, open, onOpenChange }: { asset: Asset; op
     ...(sold && !linked ? { disposalTaxRateBp: taxRateBp, disposalPaidAt: paidAt || null } : {}),
   };
   const tooMuch = linked && invoice != null && proceeds > invoice.netCents;
-  const valid = validDate && (!linked || invoice != null) && !tooMuch && assetDisposalSchema.safeParse(json).success;
+  /** why it can't be saved yet; shown next to the button */
+  const problem = !validDate
+    ? "Zum Speichern fehlt ein gültiges Datum."
+    : linked && !invoice
+      ? "Zum Speichern noch die Rechnung auswählen."
+      : tooMuch
+        ? "Der Erlös ist höher als der Nettobetrag der Rechnung."
+        : (assetDisposalSchema.safeParse(json).error?.issues[0]?.message ?? null);
 
   const year = Number(date.slice(0, 4));
   const preview = validDate ? { ...afaForYear({ ...asset, disposalDate: date }, year), start: bookValueAtYearEnd({ ...asset, disposalDate: null }, year - 1) } : null;
@@ -75,7 +82,6 @@ export function DisposalDialog({ asset, open, onOpenChange }: { asset: Asset; op
           toast.success(`Anlage ${formatAssetNumber(asset.number)} als ${sold ? "verkauft" : "ausgeschieden"} erfasst`);
           onOpenChange(false);
         },
-        onError: (err) => toast.error(apiErrorMessage(err)),
       },
     );
 
@@ -103,7 +109,7 @@ export function DisposalDialog({ asset, open, onOpenChange }: { asset: Asset; op
           <div className="grid gap-2">
             <Label htmlFor="disposal-date">{sold ? "Verkauft am" : "Ausgeschieden am"}</Label>
             <Input id="disposal-date" type="date" className="tabular" value={date} min={asset.inServiceDate} onChange={(e) => setDate(e.target.value)} />
-            {!validDate && <p className="text-xs text-destructive">Datum ab der Inbetriebnahme ({asset.inServiceDate}) angeben.</p>}
+            {!validDate && <p className="text-xs text-destructive">Datum ab der Inbetriebnahme ({formatDate(asset.inServiceDate)}) angeben.</p>}
           </div>
 
           {sold && (
@@ -196,11 +202,16 @@ export function DisposalDialog({ asset, open, onOpenChange }: { asset: Asset; op
             </div>
           )}
         </div>
+        {problem && (
+          <p id="disposal-problem" className="text-xs text-warning sm:text-right" aria-live="polite">
+            {problem}
+          </p>
+        )}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Abbrechen
           </Button>
-          <Button onClick={submit} disabled={!valid || dispose.isPending}>
+          <Button onClick={submit} disabled={!!problem || dispose.isPending} aria-describedby={problem ? "disposal-problem" : undefined}>
             {asset.disposalDate ? "Speichern" : "Ausscheiden"}
           </Button>
         </DialogFooter>
@@ -209,17 +220,29 @@ export function DisposalDialog({ asset, open, onOpenChange }: { asset: Asset; op
   );
 }
 
+/** Radio group: one tab stop, the arrow keys move the choice. */
 function Choice<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: { value: T; label: string }[]; onChange: (v: T) => void }) {
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const next = (options.findIndex((o) => o.value === value) + step + options.length) % options.length;
+    onChange(options[next]!.value);
+    e.currentTarget.querySelectorAll<HTMLElement>("[role=radio]")[next]?.focus();
+  };
   return (
-    <div role="radiogroup" aria-label={label} className="grid grid-cols-2 rounded-md border p-0.5 text-sm">
+    <div role="radiogroup" aria-label={label} onKeyDown={onKeyDown} className="grid grid-cols-2 rounded-md border p-0.5 text-sm">
       {options.map((o) => (
         <button
           key={o.value}
           type="button"
           role="radio"
           aria-checked={value === o.value}
+          tabIndex={value === o.value ? 0 : -1}
           onClick={() => onChange(o.value)}
-          className={cn("rounded px-2 py-1", value === o.value ? "bg-secondary font-medium" : "text-muted-foreground hover:text-foreground")}
+          className={cn(
+            "rounded px-2 py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring/50", value === o.value ? "bg-secondary font-medium" : "text-muted-foreground hover:text-foreground",
+          )}
         >
           {o.label}
         </button>

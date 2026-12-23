@@ -28,10 +28,14 @@ import { th } from "./components";
 
 const dayOf = (timestamp: string) => formatDate(toIsoDate(new Date(timestamp)));
 
-/** Day the period was filed on, or null (not filed, or reopened for a correction). */
-export function useFiled(kind: TaxFilingKind, period: string | undefined): string | null {
+/**
+ * Day the period was filed on; null = not filed, or reopened for a correction. Undefined = not known: still loading, or
+ * the request failed (FilingPanel shows the error), so don't present the period as unfiled.
+ */
+export function useFiled(kind: TaxFilingKind, period: string | undefined): string | null | undefined {
   const { data } = useQuery({ ...taxFilingStatusQuery(kind, period ?? ""), enabled: !!period });
-  return period && data?.state === "filed" ? data.filing!.filedOn : null;
+  if (!period) return null;
+  return data && (data.state === "filed" ? data.filing!.filedOn : null);
 }
 
 /**
@@ -52,11 +56,16 @@ export function FilingPanel({
   euIn021?: boolean;
   figures: FilingFigures;
 }) {
-  const { data } = useQuery(taxFilingStatusQuery(kind, period));
+  const { data, error } = useQuery(taxFilingStatusQuery(kind, period));
   const [dialog, setDialog] = useState<"file" | "reopen" | null>(null);
-  if (!data) return null;
-  const { state, filing, blocker } = data;
   const name = filingName(kind, period);
+  if (!data)
+    return error ? (
+      <p role="alert" className="rounded-lg border border-danger-border bg-danger-muted px-4 py-3 text-sm text-danger">
+        {name}: Ob schon abgegeben wurde, ist gerade nicht bekannt. {apiErrorMessage(error)}
+      </p>
+    ) : null;
+  const { state, filing, blocker } = data;
   const ended = data.period.to < data.today;
   if (state === "open" && !ended) return null;
   // „nicht nötig“ only when nothing was ever reported: taking back a reported amount needs a corrected ZM (with 0)
@@ -97,7 +106,7 @@ export function FilingPanel({
         )}
         {filing && (
           <div className="ml-auto flex flex-wrap items-center gap-2">
-            <FilingHistory history={data.history} />
+            <FilingHistory kind={kind} history={data.history} />
             {state === "filed" ? (
               <Button variant="outline" size="sm" onClick={() => setDialog("reopen")}>
                 <PencilLine /> Korrigieren
@@ -185,7 +194,8 @@ function Comparison({ data }: { data: TaxFilingStatus }) {
   );
 }
 
-function FilingHistory({ history }: { history: TaxFiling[] }) {
+/** Newest first. A ZM without rows was only confirmed as not needed, unless amounts had been reported before. */
+function FilingHistory({ kind, history }: { kind: TaxFilingKind; history: TaxFiling[] }) {
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -194,9 +204,11 @@ function FilingHistory({ history }: { history: TaxFiling[] }) {
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80 space-y-3 text-sm">
-        {history.map((f) => (
+        {history.map((f, i) => (
           <div key={f.id} className="space-y-0.5">
-            <div className="font-medium tabular">Abgegeben am {formatDate(f.filedOn)}</div>
+            <div className="font-medium tabular">
+              {history.slice(i).every((x) => isEmptyZm(kind, x.figures)) ? "Keine ZM nötig, bestätigt am" : "Abgegeben am"} {formatDate(f.filedOn)}
+            </div>
             <div className="text-xs text-muted-foreground">Eingetragen am {dayOf(f.createdAt)}</div>
             {f.note && <div className="text-xs whitespace-pre-wrap">{f.note}</div>}
             {f.reopenedAt && (
@@ -240,7 +252,11 @@ function FileDialog({
   const [note, setNote] = useState("");
   // as shown when the dialog was opened: a refetch behind it must not slip in figures nobody looked at
   const [shown] = useState(figures);
-  const create = useCreateTaxFiling();
+  const create = useCreateTaxFiling((err) => {
+    toast.error(apiErrorMessage(err));
+    // the figures (or the filing state) are newer than this dialog: the hook refetches, the user checks the page
+    if (isConflict(err)) onClose();
+  });
   const key = keyFigure(data.kind, shown);
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -250,11 +266,6 @@ function FileDialog({
         onSuccess: () => {
           toast.success(nothing ? `${name}: keine Meldung nötig, bestätigt` : `${name} als abgegeben markiert`);
           onClose();
-        },
-        onError: (err) => {
-          toast.error(apiErrorMessage(err));
-          // the figures (or the filing state) are newer than this dialog: the hook refetches, the user checks the page
-          if (isConflict(err)) onClose();
         },
       },
     );
@@ -312,7 +323,8 @@ function FileDialog({
 
 function ReopenDialog({ filing, name, onClose }: { filing: TaxFiling; name: string; onClose: () => void }) {
   const [reason, setReason] = useState("");
-  const reopen = useReopenTaxFiling();
+  const reopen = useReopenTaxFiling((err) => toast.error(apiErrorMessage(err)));
+  const confirmed = isEmptyZm(filing.kind, filing.figures);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     reopen.mutate(
@@ -322,7 +334,6 @@ function ReopenDialog({ filing, name, onClose }: { filing: TaxFiling; name: stri
           toast.success(`${name} kann jetzt korrigiert werden`);
           onClose();
         },
-        onError: (err) => toast.error(apiErrorMessage(err)),
       },
     );
   };
@@ -332,8 +343,9 @@ function ReopenDialog({ filing, name, onClose }: { filing: TaxFiling; name: stri
         <DialogHeader>
           <DialogTitle>{name} korrigieren</DialogTitle>
           <DialogDescription>
-            Öffnet den Zeitraum für Änderungen. Die Meldung vom {formatDate(filing.filedOn)} bleibt im Verlauf, und nesev zeigt den
-            Unterschied zu den gemeldeten Zahlen. Die Berichtigung muss danach auch in FinanzOnline eingereicht werden.
+            {confirmed
+              ? `Öffnet den Zeitraum für Änderungen. Die Bestätigung vom ${formatDate(filing.filedOn)} bleibt im Verlauf. Kommen dadurch EU-Umsätze dazu, muss die ZM in FinanzOnline eingereicht werden.`
+              : `Öffnet den Zeitraum für Änderungen. Die Meldung vom ${formatDate(filing.filedOn)} bleibt im Verlauf, und nesev zeigt den Unterschied zu den gemeldeten Zahlen. Die Berichtigung muss danach auch in FinanzOnline eingereicht werden.`}
           </DialogDescription>
         </DialogHeader>
         <form className="grid gap-4" onSubmit={submit}>

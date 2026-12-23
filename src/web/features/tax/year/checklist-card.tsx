@@ -4,16 +4,21 @@ import { Link } from "@tanstack/react-router";
 import { Check, ChevronRight, CircleAlert, Info } from "lucide-react";
 import { docLink } from "@/features/documents/config";
 import { cn } from "@/lib/utils";
-import { type ChecklistLink, type YearChecklist, yearChecklistQuery } from "@/sdk";
+import { apiErrorMessage, type ChecklistLink, type YearChecklist, yearChecklistQuery } from "@/sdk";
 import { cardOf } from "./cards";
 
 type Item = YearChecklist["items"][number];
 
 /** „Bereit für den Jahresabschluss?“: open points first, what is fine stays folded away. */
 export function ChecklistCard({ year }: { year: number }) {
-  const { data } = useQuery(yearChecklistQuery(year));
+  const { data, error } = useQuery(yearChecklistQuery(year));
   const [showOk, setShowOk] = useState(false);
-  if (!data) return null;
+  if (!data)
+    return error ? (
+      <p role="alert" className="rounded-lg border border-danger-border bg-danger-muted px-4 py-3 text-sm text-danger">
+        Die Checkliste für {year} konnte nicht geladen werden: {apiErrorMessage(error)}
+      </p>
+    ) : null;
   const order = { todo: 0, info: 1, ok: 2 };
   const items = [...data.items].sort((a, b) => order[a.state] - order[b.state]);
   const open = items.filter((i) => i.state !== "ok");
@@ -80,7 +85,7 @@ function Row({ item: i }: { item: Item }) {
                 <TargetLink link={l} />
               </li>
             ))}
-            {i.more > 0 && <li className="text-muted-foreground">und {i.more} weitere</li>}
+            {i.more > 0 && <li className="text-muted-foreground">und {i.more} {i.more === 1 ? "weiterer Punkt" : "weitere Punkte"}</li>}
           </ul>
         )}
       </div>

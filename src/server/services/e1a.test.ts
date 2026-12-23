@@ -175,6 +175,18 @@ describe("Beilage E 1a", () => {
     expect(computeE1a(t.db, 2024, TODAY)).toMatchObject({ supported: false });
   });
 
+  test("Betriebskosten and repairs in 9230, only rent in 9180", () => {
+    const t = setup();
+    t.invoice(t.at, 5000, "2025-02-10", "2025-02-20");
+    t.cost("Vermieter", "miete", 600, "2025-03-01");
+    t.cost("Energie AG", "betriebskosten", 200, "2025-03-01");
+    t.cost("Tischler", "instandhaltung", 100, "2025-03-01");
+    t.answer(BASE);
+    // 5,000 − 600 − 300 = 4,100; 15 % = 615
+    expect(amounts(t.e1a())).toMatchObject({ "9180": 600, "9230": 300, "9221": 615 });
+    expect(amounts(t.e1a())).not.toHaveProperty("9150");
+  });
+
   test("BMF checks", () => {
     const t = referenceYear();
     t.link();
@@ -228,6 +240,37 @@ describe("year-end checklist", () => {
     c = list(t, { lastBackup: "2026-05-30" });
     expect(c.todo).toBe(0);
     expect(c.state).toMatchObject({ questions: "ok", uva: "ok", zm: "ok", backup: "ok" });
+  });
+
+  test("furniture next to the Arbeitsplatzpauschale: pointed out, computers aren't named", () => {
+    const t = setup();
+    t.invoice(t.at, 1000, "2025-02-10", "2025-02-20");
+    t.cost("Notebookshop", "hardware_gwg", 800, "2025-03-01");
+    const chair = t.cost("Bürostuhl24", "hardware_gwg", 400, "2025-03-02");
+    const desk = createAsset(t.db, { name: "Schreibtisch", acquisitionDate: "2025-04-10", inServiceDate: "2025-04-10", costCents: 180_000, usefulLifeYears: 10 });
+    const item = () => list(t).item("home-furniture");
+    const home: TaxYearPatch = { ...BASE, worksAtHome: true, claimsStudy: false, otherBusinessRoom: "no", otherJobWorkplace: false };
+    t.answer(BASE);
+    expect(item()).toBeUndefined(); // not at home
+    t.answer(home);
+    expect(item()).toMatchObject({ state: "info", title: "2 Belege sehen nach Möbeln aus", links: [{ target: { kind: "expense", id: chair } }, { target: { kind: "asset", id: desk.id } }] });
+    expect(item()!.detail).toContain("Das große Arbeitsplatzpauschale deckt die Einrichtung zu Hause ab");
+    t.answer({ otherJobWorkplace: true, otherJobIncomeCents: 2_000_000 });
+    expect(item()!.detail).toMatch(/kleinen Arbeitsplatzpauschale .* bis \D*300,00/);
+    for (const other of [{ claimsStudy: true }, { claimsStudy: false, otherBusinessRoom: "all" }, { otherBusinessRoom: "no", profitMethod: "basis" }] as TaxYearPatch[]) {
+      t.answer(other);
+      expect(item()).toBeUndefined();
+    }
+  });
+
+  test("a year without amounts in nesev is never done", () => {
+    const t = setup();
+    for (const year of [2024, 2027]) {
+      t.invoice(t.at, 1000, `${year}-02-10`, `${year}-02-20`);
+      const c = yearChecklist(t.db, year, { today: "2028-06-01" });
+      expect(c.items.find((i) => i.key === "unsupported")).toMatchObject({ state: "todo", detail: expect.stringContaining(`Für ${year} kennt nesev`) });
+      expect(c.todo).toBeGreaterThan(0);
+    }
   });
 
   test("a filed UVA whose figures moved; one that isn't due yet is only a hint", () => {

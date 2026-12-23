@@ -1,20 +1,21 @@
 import { asc, eq } from "drizzle-orm";
 import { formatDate } from "../../shared/dates";
-import { formatCents } from "../../shared/money";
-import { SMALL_BUSINESS_LIMIT_CENTS } from "../../shared/small-business";
+import { centsToDecimal, formatCents } from "../../shared/money";
+import { SMALL_BUSINESS_LIMIT_CENTS, SMALL_BUSINESS_LIMIT_SINCE } from "../../shared/small-business";
 import { parseFigures, type UvaFigures } from "../../shared/tax-filings";
-import { nextWorkingDay, parsePeriod, type TaxPeriod, type VatPeriod } from "../../shared/tax-report";
+import { annualDueDate, parsePeriod, type TaxPeriod, type VatPeriod } from "../../shared/tax-report";
 import { type KzAmounts, reconcileU1, U1_KZ, U1_PERIOD_STATE_LABELS, type U1PeriodInput, type U1PeriodState, type U1Reconciliation } from "../../shared/u1";
 import { businessPeriod } from "../../shared/year-end";
 import type { DbOrTx } from "../db/client";
 import { documents, taxFilings } from "../db/schema";
-import { annualXml, annualXmlErrors, blockElement, kzElement } from "./annual-xml";
+import { annualXml, annualXmlErrors } from "./annual-xml";
 import { csvAmount, toCsv } from "./export";
 import { getSettings } from "./settings";
 import { smallBusinessNetTurnover } from "./small-business";
 import { computeUva, type UvaReport, uvaSourceRow } from "./tax";
-import { RC_INPUT_VAT_ADVICE, type SteuernummerResult, type XmlMeta, xmlAmount } from "./tax-xml";
+import type { SteuernummerResult, XmlMeta } from "./tax-xml";
 import { getAnswers } from "./tax-years";
+import { incompleteSaleErrors, vatBlocks, vatSumErrors } from "./vat-form";
 
 // Umsatzsteuererklärung (U 1): the UVA engine (tax.ts computeUva) run over the calendar year with `annual`.
 // Sources: form U 1 2025 (20.08.2025), Ausfüllhilfe U 1a 2025 (03.10.2025), BMF XSD and "Prüfungen Jahreserklärung"
@@ -25,7 +26,7 @@ import { getAnswers } from "./tax-years";
 //   schema every KZ but 000 may be negative (type kzvorz), and the form asks for minus signs. So a quarter with more
 //   credit notes than turnover simply offsets within the year. Only if a whole year's group is negative and the BMF
 //   rules refuse that (000 ≥ 0, exempt turnover ≤ 000 − 021, 071 ≤ 070, 065 only with 070, 066 ≤ 057) does it go through
-//   KZ 090/067 as in the UVA.
+//   KZ 090/067 as in the UVA. 067 raises what is payable, like 090 (095 = tax − Vorsteuer + 067 + 090).
 // - Credit notes for turnover of an earlier year: only their tax, in KZ 090. U 1a note 35: "Entgeltsberichtigungen
 //   betreffend Umsätze vorangegangener Veranlagungszeiträume ..., wobei der Steuerbetrag (und nicht die
 //   Bemessungsgrundlage) einzutragen ist"; those of the same year are part of KZ 000. The UVA subtracts both from the base.
@@ -69,7 +70,7 @@ export function computeU1(db: DbOrTx, year: number): U1Report {
     lines: r.lines.map((l) => ({ ...l, label: labels.get(l.kz) ?? l.label })),
     info: r.info.map((i) => ({ ...i, hint: i.hint.replace("nicht in der UVA", "nicht in der U 1") })),
     ...obligation(db, year, r),
-    dueDate: nextWorkingDay(`${year + 1}-06-30`),
+    dueDate: annualDueDate(year),
     warnings,
   };
 }
@@ -84,7 +85,14 @@ function obligation(db: DbOrTx, year: number, r: Pick<UvaReport, "smallBusiness"
       reason: `Auch als Kleinunternehmer ist eine U 1 nötig, weil Umsatzsteuer geschuldet wird (${formatCents(r.resultCents)}), z. B. für Leistungen aus dem Ausland (Reverse Charge, KZ 057). Vorsteuer steht dafür nicht zu.`,
     };
   }
-  if (smallBusinessNetTurnover(db, year) > SMALL_BUSINESS_LIMIT_CENTS) {
+  const turnover = smallBusinessNetTurnover(db, year);
+  if (year < SMALL_BUSINESS_LIMIT_SINCE) {
+    return {
+      required: true,
+      reason: `Für ${year} galt eine andere Kleinunternehmergrenze als heute, nesev kennt nur die ab ${SMALL_BUSINESS_LIMIT_SINCE}. Ob du als Kleinunternehmer eine U 1 abgeben musst, hängt von deinen Umsätzen ab (${formatCents(turnover)}): Bitte die damalige Grenze prüfen oder das Finanzamt fragen.`,
+    };
+  }
+  if (turnover > SMALL_BUSINESS_LIMIT_CENTS) {
     return { required: true, reason: `Auch als Kleinunternehmer ist eine U 1 nötig, weil die Umsätze über ${formatCents(SMALL_BUSINESS_LIMIT_CENTS)} liegen (§ 21 Abs. 6 UStG).` };
   }
   return {
@@ -200,25 +208,10 @@ export function u1View(db: DbOrTx, year: number, today: string): U1View {
  */
 export function u1XmlErrors(r: U1Report, fastnr: SteuernummerResult, today: string): string[] {
   const errors = annualXmlErrors("U1", r.year, fastnr, today);
-  for (const s of r.incompleteSales) {
-    errors.push(`Anlagenverkauf ${s.number} ${s.name} ist unvollständig: Ohne USt-Satz und Zahlungsdatum fehlt der Erlös in der U 1. In der Anlage unter „Ausscheiden bearbeiten“ ergänzen.`);
-  }
+  errors.push(...incompleteSaleErrors(r.incompleteSales, "U 1"));
   const v = (kz: string) => r.lines.find((l) => l.kz === kz)?.amountCents ?? 0;
-  const sum = (...ks: string[]) => ks.reduce((s, k) => s + v(k), 0);
-  const taxable = v("000") - v("021");
-  const exempt = sum("011", "017", "016");
-  const rated = sum("022", "029", "006", "037");
-  if (v("000") < 0) errors.push(`KZ 000 ist negativ (${xmlAmount(v("000"))}): FinanzOnline erlaubt hier nur 0 oder mehr.`);
-  if (exempt > taxable) errors.push("Die steuerfreien Umsätze (KZ 011/016/017) sind größer als KZ 000 abzüglich KZ 021.");
-  else if (rated !== taxable - exempt) {
-    errors.push(`KZ 022 + 029 + 006 + 037 (${xmlAmount(rated)}) ≠ KZ 000 − 021 − steuerfreie Umsätze (${xmlAmount(taxable - exempt)}): FinanzOnline würde die Datei ablehnen.`);
-  }
-  if ((v("065") || v("071")) && !v("070")) errors.push("KZ 065 bzw. 071 ohne innergemeinschaftliche Erwerbe in KZ 070.");
-  if (v("071") > v("070")) errors.push("KZ 071 ist größer als KZ 070.");
-  const acquisitions = sum("072", "073", "008", "088");
-  if (acquisitions !== v("070") - v("071")) errors.push(`KZ 072 + 073 + 008 + 088 (${xmlAmount(acquisitions)}) ≠ KZ 070 − 071 (${xmlAmount(v("070") - v("071"))}).`);
-  if (v("066") && !v("057")) errors.push(`KZ 066 (Vorsteuer Reverse Charge) ohne Steuerschuld in KZ 057. ${RC_INPUT_VAT_ADVICE}`);
-  else if (v("066") > v("057")) errors.push(`KZ 066 (Vorsteuer Reverse Charge) ist größer als die Steuerschuld in KZ 057. ${RC_INPUT_VAT_ADVICE}`);
+  if (v("000") < 0) errors.push(`KZ 000 ist negativ (${centsToDecimal(v("000"))}): FinanzOnline erlaubt hier nur 0 oder mehr.`);
+  errors.push(...vatSumErrors(r.lines));
   // in the rules for 2025; no longer in those for 2026 (04.12.2026)
   if (r.year <= 2025 && v("016") && v("060")) {
     errors.push(
@@ -230,23 +223,8 @@ export function u1XmlErrors(r: U1Report, fastnr: SteuernummerResult, today: stri
 
 /** U1 upload file. Call u1XmlErrors first; this function doesn't validate. FinanzOnline computes the taxes and KZ 095. */
 export function u1Xml(r: U1Report, meta: XmlMeta): string {
-  const values = amountsOf(r.lines);
-  const kz = (k: string) => kzElement(k, values[k] ?? 0, { zero: k === "000" });
-  return annualXml({
-    form: "U1",
-    year: r.year,
-    meta,
-    body: [
-      blockElement("LIEFERUNGEN_LEISTUNGEN_EIGENVERBRAUCH", [
-        ...["000", "021"].map(kz),
-        blockElement("STEUERFREI", ["011", "017", "016"].map(kz)),
-        blockElement("VERSTEUERT", ["022", "029", "006", "037", "056", "057"].map(kz)),
-      ]),
-      blockElement("INNERGEMEINSCHAFTLICHE_ERWERBE", [...["070", "071"].map(kz), blockElement("VERSTEUERT_IGE", ["072", "073", "008", "088"].map(kz))]),
-      blockElement("VORSTEUER", ["060", "061", "065", "066", "067", "090"].map(kz)),
-      // KAMMERUMLAGE is optional and left out (see header)
-    ],
-  });
+  // KAMMERUMLAGE is optional and left out (see header)
+  return annualXml({ form: "U1", year: r.year, meta, body: vatBlocks(r.lines) });
 }
 
 // ── CSV ─────────────────────────────────────────────────────────────────────────

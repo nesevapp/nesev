@@ -1,17 +1,19 @@
 // Kleinunternehmerregelung (§ 6 Abs. 1 Z 27 UStG), rules since 1.1.2025:
 // - Exempt if the turnover of the previous calendar year did not exceed € 55.000 and that of the current year
-//   does not exceed it. The limit is a gross amount (Bruttoumsatz).
+//   does not exceed it. VAT isn't part of that turnover (§ 4 Abs. 10 UStG); an exempt invoice counts in full.
 // - Tolerance: exceeding the limit by at most 10 % (≤ € 60.500) in the current year keeps the exemption until
 //   the end of that year; next year it no longer applies (the previous year is then over the limit).
 // - Above € 60.500 the exemption ends at once: the invoice that crosses the line already carries VAT.
 // - The turnover counts by the time of supply (Leistungszeitpunkt), also for Istbesteuerung: the date the
 //   money comes in doesn't matter (VwGH; BFG RV/5100868/2012; see docs/architecture.md "Dashboard" for sources).
-// Turnover here = gross of finalized invoices − finalized credit notes taxable in Austria (no EU reverse charge /
+// Turnover here = net of finalized invoices − finalized credit notes taxable in Austria (no EU reverse charge /
 // third country), by service date (see services/small-business.ts).
 // Sales of fixed assets (Hilfsgeschäfte) are left out. A planning aid only; some other turnover (certain exempt sales)
 // doesn't count towards the limit either, which nesev can't tell apart.
 
 export const SMALL_BUSINESS_LIMIT_CENTS = 5_500_000;
+/** first year of these limits */
+export const SMALL_BUSINESS_LIMIT_SINCE = 2025;
 /** limit + 10 % tolerance */
 export const SMALL_BUSINESS_TOLERANCE_CENTS = 6_050_000;
 /** share of the limit from which the dashboard warns */
@@ -34,13 +36,13 @@ export interface SmallBusinessLimit {
   year: number;
   limitCents: number;
   toleranceCents: number;
-  /** gross turnover of `year` so far, by service date */
+  /** net turnover of `year` so far, by service date */
   turnoverCents: number;
   /** part of turnoverCents already paid (for comparison only; doesn't affect the limit) */
   receivedCents: number;
   /** turnover + projected runs of active recurring invoices until 31.12. (current year only, else = turnover) */
   projectedCents: number;
-  /** gross turnover of the previous year */
+  /** net turnover of the previous year */
   previousYearCents: number;
   level: SmallBusinessLevel;
   projectedLevel: SmallBusinessLevel;

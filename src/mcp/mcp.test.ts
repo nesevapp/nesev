@@ -267,8 +267,11 @@ describe("tools", () => {
     expect(uva.data.lines.find((l: Data) => l.code === "022")).toMatchObject({ amount: { cents: 107000 }, tax: { cents: 21400 } });
     expect(uva.text).toContain("keine Steuerberatung");
 
-    const ear = await callTool("get_tax_report", { kind: "ear" });
-    expect(ear.data.lines.filter((l: Data) => l.code === "9040")).toHaveLength(1);
+    // paid five days ago (test/seed.ts), which in the first days of January is the previous year
+    const paidYear = Number(addDays(todayIso(), -5).slice(0, 4));
+    const paid = await callTool("get_tax_report", { kind: "ear", year: paidYear });
+    expect(paid.data.lines.filter((l: Data) => l.code === "9040")).toHaveLength(1);
+    const ear = await callTool("get_tax_report", { kind: "ear" }); // this year: the incomplete expense is from today
     expect(ear.data.warnings.some((w: string) => w.includes("unvollständige"))).toBe(true);
   });
 });

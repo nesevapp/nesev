@@ -61,33 +61,36 @@ function useOnSaved() {
   };
 }
 
-export function useCreateAsset() {
+// `onError` also runs when the dialog or page is gone before the answer arrives; the per-call one doesn't.
+export function useCreateAsset(onError?: (err: Error) => void) {
   const onSaved = useOnSaved();
-  return useMutation({ mutationFn: (json: AssetCreateInput) => assetsApi.create(json), onSuccess: onSaved });
+  return useMutation({ mutationFn: (json: AssetCreateInput) => assetsApi.create(json), onSuccess: onSaved, onError });
 }
 
-export function useUpdateAsset() {
+export function useUpdateAsset(onError?: (err: Error) => void) {
   const onSaved = useOnSaved();
   return useMutation({
     mutationFn: ({ id, json }: { id: number; json: AssetUpdateInput }) => assetsApi.update(id, json),
     onSuccess: onSaved,
+    onError,
   });
 }
 
-export function useDisposeAsset() {
+export function useDisposeAsset(onError?: (err: Error) => void) {
   const onSaved = useOnSaved();
   return useMutation({
     mutationFn: ({ id, json }: { id: number; json: AssetDisposalInput }) => assetsApi.dispose(id, json),
     onSuccess: onSaved,
+    onError,
   });
 }
 
-export function useUndoAssetDisposal() {
+export function useUndoAssetDisposal(onError?: (err: Error) => void) {
   const onSaved = useOnSaved();
-  return useMutation({ mutationFn: (id: number) => assetsApi.undoDisposal(id), onSuccess: onSaved });
+  return useMutation({ mutationFn: (id: number) => assetsApi.undoDisposal(id), onSuccess: onSaved, onError });
 }
 
-export function useDeleteAsset() {
+export function useDeleteAsset(onError?: (err: Error) => void) {
   const qc = useQueryClient();
   const invalidate = useInvalidate();
   return useMutation({
@@ -96,6 +99,7 @@ export function useDeleteAsset() {
       qc.removeQueries({ queryKey: assetQuery(id).queryKey });
       void invalidate("assets");
     },
+    onError,
   });
 }
 

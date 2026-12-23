@@ -29,8 +29,9 @@ export function AssetPage({ asset }: { asset: Asset }) {
   const navigate = useNavigate();
   const [dialog, setDialog] = useState<"edit" | "dispose" | "delete" | null>(null);
   const allowance = useQuery({ ...assetAllowanceQuery(asset.id), enabled: asset.allowance !== "none" });
-  const undo = useUndoAssetDisposal();
-  const remove = useDeleteAsset();
+  const showError = (err: Error) => toast.error(apiErrorMessage(err));
+  const undo = useUndoAssetDisposal(showError);
+  const remove = useDeleteAsset(showError);
   const thisYear = Number(todayIso().slice(0, 4));
   const close = (open: boolean) => !open && setDialog(null);
 
@@ -40,7 +41,6 @@ export function AssetPage({ asset }: { asset: Asset }) {
         toast.success(`Anlage ${formatAssetNumber(asset.number)} gelöscht`);
         void navigate({ to: "/assets" });
       },
-      onError: (err) => toast.error(apiErrorMessage(err)),
     });
 
   return (
@@ -70,7 +70,7 @@ export function AssetPage({ asset }: { asset: Asset }) {
                 variant="outline"
                 size="sm"
                 disabled={undo.isPending}
-                onClick={() => undo.mutate(asset.id, { onSuccess: () => toast.success("Ausscheiden rückgängig gemacht"), onError: (err) => toast.error(apiErrorMessage(err)) })}
+                onClick={() => undo.mutate(asset.id, { onSuccess: () => toast.success("Ausscheiden rückgängig gemacht") })}
               >
                 <RotateCcw /> Ausscheiden rückgängig
               </Button>
@@ -116,7 +116,13 @@ export function AssetPage({ asset }: { asset: Asset }) {
               {allowance.data?.amountCents != null && (
                 <>
                   : <span className="tabular">{formatCents(allowance.data.amountCents)}</span> im Jahr {asset.acquisitionDate.slice(0, 4)}
+                  {allowance.data.preliminary && " (vorläufig)"}
                 </>
+              )}
+              {allowance.data?.preliminary && (
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  Endgültig erst, wenn der Jahresabschluss {asset.acquisitionDate.slice(0, 4)} fertig ist.
+                </span>
               )}
               <span className="mt-0.5 block text-xs text-muted-foreground">Bis {formatDate(retentionEnd(asset.acquisitionDate))} im Betrieb behalten.</span>
             </Item>

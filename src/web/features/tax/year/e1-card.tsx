@@ -1,17 +1,16 @@
-import { type ReactNode, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertCircle } from "lucide-react";
 import { formatDate } from "@shared/dates";
 import { E1_FORM_YEAR, E1_GATES, type E1Report } from "@shared/e1";
 import { formatCents } from "@shared/money";
 import type { TaxYearAnswers } from "@shared/schemas/tax-year";
-import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
-import { apiErrorMessage, e1FinanzOnlineQuery, e1Query, e1XmlUrl, type TaxYearPatch } from "@/sdk";
-import { CopyButton, Warnings } from "../components";
-import { AnnualUploadSteps, FinanzOnlinePopover } from "../finanzonline-button";
+import { Table, TableBody } from "@/components/ui/table";
+import { apiErrorMessage, e1Query, type TaxYearPatch } from "@/sdk";
+import { CopyButton, CopyText, Warnings } from "../components";
+import { AnnualFileButton } from "../finanzonline-button";
 import { Group } from "./answers-card";
-import { CopyText } from "./e1a-card";
 import { IntegerInput, Question, YearCard, YesNo } from "./fields";
+import { FormRow } from "./form-table";
 
 /** Einkommensteuererklärung (E 1): is it the simple case, the two values next to the Beilage E 1a, file for FinanzOnline. */
 export function E1Card({ year, answers: a, save }: { year: number; answers: TaxYearAnswers; save: (patch: TaxYearPatch) => void }) {
@@ -22,7 +21,7 @@ export function E1Card({ year, answers: a, save }: { year: number; answers: TaxY
       id="e1"
       title="Einkommensteuererklärung (E 1)"
       hint={`Einkommensteuer für ${year}, mit der Beilage E 1a. Elektronisch abzugeben bis ${formatDate(data.dueDate)}.`}
-      action={data.supported && <E1FileButton year={year} />}
+      action={data.supported && <AnnualFileButton form="e1" year={year} />}
     >
       {data.supported ? (
         <div className="space-y-4">
@@ -103,54 +102,37 @@ function Values({ r }: { r: E1Report }) {
     <div className="overflow-hidden rounded-lg border">
       <Table>
         <TableBody>
-          <Row
-            kz={r.profit?.kz ?? ""}
+          <FormRow
+            kz={r.profit?.kz}
             label={r.profit?.label ?? "Einkünfte aus dem Betrieb"}
             note={r.profit?.source ?? "Zuerst oben die Art der Tätigkeit beantworten."}
-            value={
-              r.profit ? (
-                <>
-                  {formatCents(r.profit.amountCents)}
-                  <CopyButton cents={r.profit.amountCents} label={`KZ ${r.profit.kz}`} />
-                </>
-              ) : (
-                <span className="pr-8 text-warning">offen</span>
-              )
-            }
-          />
-          <Row
+          >
+            {r.profit ? (
+              <>
+                {formatCents(r.profit.amountCents)}
+                <CopyButton cents={r.profit.amountCents} label={`KZ ${r.profit.kz}`} />
+              </>
+            ) : (
+              <span className="pr-8 text-warning">offen</span>
+            )}
+          </FormRow>
+          <FormRow
             kz="13.1"
             label="Anzahl der inländischen gehalts- oder pensionsauszahlenden Stellen"
             note={r.employers ? "Den Lohnzettel übermittelt dein Arbeitgeber, du legst ihn nicht bei." : "Ohne Anstellung oder Pension: 0 eintragen."}
-            value={
-              r.employers === null ? (
-                <span className="pr-8 text-warning">offen</span>
-              ) : (
-                <>
-                  {r.employers}
-                  <CopyText value={String(r.employers)} label="Anzahl" />
-                </>
-              )
-            }
-          />
+          >
+            {r.employers === null ? (
+              <span className="pr-8 text-warning">offen</span>
+            ) : (
+              <>
+                {r.employers}
+                <CopyText value={String(r.employers)} label="Anzahl" />
+              </>
+            )}
+          </FormRow>
         </TableBody>
       </Table>
     </div>
-  );
-}
-
-function Row({ kz, label, note, value }: { kz: string; label: string; note: string; value: ReactNode }) {
-  return (
-    <TableRow className="hover:bg-transparent">
-      <TableCell className="w-16 py-1.5 align-baseline tabular">{kz}</TableCell>
-      <TableCell className="py-1.5 align-baseline whitespace-normal">
-        {label}
-        <span className="block text-xs text-muted-foreground">{note}</span>
-      </TableCell>
-      <TableCell className="py-1.5 text-right align-baseline tabular">
-        <span className="inline-flex items-center gap-0.5">{value}</span>
-      </TableCell>
-    </TableRow>
   );
 }
 
@@ -172,15 +154,5 @@ function NotCovered() {
         nesev berechnet keine Einkommensteuer. Bezeichnungen laut Formular {E1_FORM_YEAR}. Name, Adresse und Familienstand stehen nicht in der Datei, prüf sie in FinanzOnline.
       </p>
     </div>
-  );
-}
-
-function E1FileButton({ year }: { year: number }) {
-  const [open, setOpen] = useState(false);
-  const check = useQuery({ ...e1FinanzOnlineQuery(year), enabled: open });
-  return (
-    <FinanzOnlinePopover label="E 1" href={e1XmlUrl(year)} check={check} open={open} setOpen={setOpen}>
-      {(fastnr) => <AnnualUploadSteps fastnr={fastnr} />}
-    </FinanzOnlinePopover>
   );
 }

@@ -6,6 +6,8 @@
 // 2027 is left out on purpose: the Arbeitsplatzpauschale is repealed for business years starting after 31.12.2026
 // (§ 124b Z 495 EStG, BGBl I 62/2026) and the form isn't published yet.
 
+import { SMALL_BUSINESS_LIMIT_CENTS, SMALL_BUSINESS_TOLERANCE_CENTS } from "./small-business";
+
 /**
  * Last calendar year with an Arbeitsplatzpauschale: for business years starting after 31.12.2026, § 4 Abs 4 Z 8 EStG
  * (BGBl I 62/2026, § 124b Z 495) only allows ergonomic furniture, up to 300 a year.
@@ -31,6 +33,8 @@ export interface TaxYearParams {
   };
   /** Investitionsfreibetrag, § 11 Abs 1 Z 2 EStG: at most from this cost per business year (1/12 per month) */
   investmentCostCapCents: number;
+  /** months of the year with the raised IFB rates (§ 124b Z 480 EStG: costs after 31.10.2025 and before 1.1.2027) */
+  raisedIfbMonths: number;
   /** Gewinnfreibetrag, § 10 Abs 1 Z 2 EStG; the first tier is the Grundfreibetrag */
   profitTiers: readonly [ProfitTier, ...ProfitTier[]];
   /** Basispauschalierung, § 17 Abs 1 and 2 EStG */
@@ -62,7 +66,7 @@ export interface TaxYearParams {
  * the next 175,000, 4.5 % of the next 230,000; together at most 4,950 + 18,850 + 12,250 + 10,350 = 46,400, the figure
  * the BMF plausibility rules check.
  */
-const PROFIT_TIERS = [
+export const PROFIT_TIERS = [
   { widthCents: 3_300_000, rateBp: 1500 },
   { widthCents: 14_500_000, rateBp: 1300 },
   { widthCents: 17_500_000, rateBp: 700 },
@@ -73,8 +77,8 @@ const PROFIT_TIERS = [
 const SMALL = {
   standard: { rateBp: 4500, capCents: 2_475_000 },
   service: { rateBp: 2000, capCents: 1_100_000 },
-  turnoverLimitCents: 5_500_000,
-  toleranceCents: 6_050_000,
+  turnoverLimitCents: SMALL_BUSINESS_LIMIT_CENTS,
+  toleranceCents: SMALL_BUSINESS_TOLERANCE_CENTS,
   lockYears: 3,
 } as const;
 
@@ -84,6 +88,7 @@ const PARAMS: Record<number, TaxYearParams> = {
     // § 4 Abs 4 Z 8 lit b EStG for 2025: 13,308 (E 2 Anm. 42; Anm. 44 still prints the 2024 figure)
     workplace: { bigCents: 120_000, smallCents: 30_000, otherIncomeLimitCents: 1_330_800, furnitureCents: 30_000 },
     investmentCostCapCents: 100_000_000,
+    raisedIfbMonths: 2,
     profitTiers: PROFIT_TIERS,
     // § 124b Z 474 EStG: 2025 = 13.5 % / 43,200 and 6 % / 19,200, turnover 320,000
     basis: {
@@ -101,6 +106,7 @@ const PARAMS: Record<number, TaxYearParams> = {
     // § 4 Abs 4 Z 8 lit b EStG as adjusted for inflation: 13,539 (BGBl II 191/2025; § 124b Z 481)
     workplace: { bigCents: 120_000, smallCents: 30_000, otherIncomeLimitCents: 1_353_900, furnitureCents: 30_000 },
     investmentCostCapCents: 100_000_000,
+    raisedIfbMonths: 12,
     profitTiers: PROFIT_TIERS,
     // § 17 Abs 1 and Abs 2 Z 2 EStG "ab der Veranlagung 2026"
     basis: {

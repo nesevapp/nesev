@@ -23,8 +23,9 @@ import { U1Card } from "./u1-card";
  */
 export function YearSection({ year, setYear }: { year: number; setYear: (y: number) => void }) {
   const { data, isPlaceholderData, error } = useQuery(taxYearQuery(year));
-  const update = useUpdateTaxYear(year);
-  const save = (patch: TaxYearPatch) => update.mutate(patch, { onError: (err) => toast.error(apiErrorMessage(err)) });
+  // in the hook, not per call: those callbacks are dropped when the next answer is saved or the page is left
+  const update = useUpdateTaxYear(year, (err) => toast.error(`Nicht gespeichert: ${apiErrorMessage(err)}`));
+  const save = (patch: TaxYearPatch) => update.mutate(patch);
   if (!data) return error ? <p className="text-sm text-danger">{apiErrorMessage(error)}</p> : null;
   const { report, answers } = data;
   const open = report.supported ? report.questions.filter((q) => q.scope === "e1a") : [];
@@ -83,7 +84,7 @@ export function YearSection({ year, setYear }: { year: number; setYear: (y: numb
             <FilingPanel
               kind="year"
               period={String(year)}
-              warnings={[...blockers, ...[...open, ...employers].map((q) => `Offen: ${q.text}`), ...warnings]}
+              warnings={[...(report.supported ? [] : [report.reason]), ...blockers, ...[...open, ...employers].map((q) => `Offen: ${q.text}`), ...warnings]}
               figures={data.figures}
             />
           )}

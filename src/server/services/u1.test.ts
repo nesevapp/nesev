@@ -12,6 +12,7 @@ import { updateSettings } from "./settings";
 import { computeUva, uvaValues } from "./tax";
 import { createTaxFiling, guardFilings, reopenTaxFiling, taxFilingStatus } from "./tax-filings";
 import { setTaxStatus } from "./tax-status";
+import { uvaXml } from "./tax-xml";
 import { patchAnswers, taxYearView } from "./tax-years";
 import { validateAnnual } from "./test-annual-xsd";
 import { computeU1, u1Csv, u1View, u1Xml, u1XmlErrors, uvaPeriodKeys } from "./u1";
@@ -162,7 +163,9 @@ describe("year vs. quarters", () => {
     expect(t.kz(2025)).toEqual({ "060": 14_000, "095": -14_000 });
     const c = u1View(t.db, 2025, TODAY).reconciliation;
     expect(c.balanceCents).toBe(0);
-    expect(c.differences.map((d) => [d.kz, d.differenceCents])).toEqual([["060", -6_000], ["067", 6_000]]);
+    expect(c.differences.map((d) => [d.kz, d.differenceCents])).toEqual([["060", -6_000], ["067", -6_000]]);
+    // the UVA of that quarter: +60 in 067, i.e. 60 to pay
+    expect(uvaValues(computeUva(t.db, parsePeriod("2025-Q2")!))).toEqual({ "067": { amount: 6_000, tax: null }, "095": { amount: 6_000, tax: null } });
   });
 
   test("a rate that is negative over the year stays signed, the file is valid", async () => {
@@ -194,8 +197,8 @@ describe("year vs. quarters", () => {
     t.expense("2025-03-01", "ig_acquisition", "hardware_gwg", -10_000);
     t.expense("2025-03-01", "reverse_charge", "software_abos", -20_000, 2000, { businessShareBp: 7000 });
     const r = computeU1(t.db, 2025);
-    // 090: −20 −40; 067: −20 −28
-    expect(t.kz(2025)).toEqual({ "067": -4_800, "090": -6_000, "095": -1_200 });
+    // 090: −20 −40 (less tax owed); 067: +20 +28 (less Vorsteuer); −60 + 48 = −12
+    expect(t.kz(2025)).toEqual({ "067": 4_800, "090": -6_000, "095": -1_200 });
     expect(u1XmlErrors(r, FASTNR, TODAY)).toEqual([]);
     expect((await validateAnnual(2025, u1Xml(r, META))) ?? "ok").toBe("ok");
   });
@@ -234,7 +237,7 @@ describe("year vs. quarters", () => {
     expect(t.kz(2025)).toEqual({ "000": 800_000, "016": 300_000, "022": [500_000, 100_000], "057": 2_000, "060": 10_000, "095": 92_000 });
     const r = u1View(t.db, 2025, TODAY);
     expect(r).toMatchObject({ required: true, smallBusiness: false });
-    expect(r.warnings).toEqual([expect.stringContaining("Wechsel zur Sollbesteuerung am 01.07.2025: Die Besteuerungsart darf nur zum Beginn eines Jahres")]);
+    expect(r.warnings).toEqual([expect.stringContaining("Wechsel zur Sollbesteuerung am 01.07.2025: Die Besteuerungsart darf nur zum Beginn eines Jahres"), expect.stringContaining("KZ 063")]);
     expect(r.reconciliation.liveCents).toBe(92_000);
     expect(r.reconciliation.periods.map((p) => p.state)).toEqual(["open", "not_needed", "open", "open"]);
     // BMF rule of 2025: KZ 016 and 060 exclude each other; not in the 2026 rules
@@ -267,6 +270,18 @@ describe("Kleinunternehmer all year", () => {
     const t = setup("cash", true);
     t.doc("2025-02-10", [[5_800_000, 0]], { taxMode: "SMALL_BUSINESS", paidAt: "2025-02-20" });
     expect(computeU1(t.db, 2025)).toMatchObject({ required: true, reason: expect.stringContaining("55.000,00") });
+  });
+});
+
+describe("Kleinunternehmer before 2025", () => {
+  test("no claim about the limit of 55.000, which is only valid from 2025", () => {
+    const t = setup("cash", true);
+    t.doc("2024-02-10", [[3_800_000, 0]], { taxMode: "SMALL_BUSINESS", paidAt: "2024-02-20" }); // over the 35.000 of 2024
+    const r = computeU1(t.db, 2024);
+    expect(r.required).toBe(true);
+    expect(r.reason).toContain("Für 2024 galt eine andere Kleinunternehmergrenze");
+    expect(r.reason).toContain("38.000,00");
+    expect(r.reason).not.toContain("55.000");
   });
 });
 
@@ -535,11 +550,20 @@ test("CSV: Kennzahlen, comparison, documents", () => {
   }
 });
 
+/** KZ 095 as FinanzOnline computes it: the form's own signs and rates, from nothing but the file. */
+function payableOf(xml: string): number {
+  const v = (kz: string) => Math.round(Number(xml.match(new RegExp(`<KZ${kz} [^>]*>([^<]*)<`))?.[1] ?? 0) * 100);
+  const tax = (kz: string, percent: number) => Math.sign(v(kz)) * Math.round((Math.abs(v(kz)) * percent) / 100);
+  const owed = tax("022", 20) + tax("029", 10) + tax("006", 13) + tax("037", 19) + v("056") + v("057") + tax("072", 20) + tax("073", 10) + tax("008", 13) + tax("088", 19);
+  return owed - v("060") - v("061") - v("065") - v("066") + v("067") + v("090");
+}
+
 test("random years: valid against both schemas, no BMF error, every difference explained, year = sum of the periods", async () => {
   let seed = 7;
   const rnd = (n: number) => (seed = (seed * 48_271) % 2_147_483_647) % n;
   const files: Record<number, string[]> = { 2025: [], 2026: [] };
   let differences = 0;
+  let corrected = 0;
   for (let run = 0; run < 120; run++) {
     const year = run % 2 ? 2026 : 2025;
     const t = setup(rnd(2) ? "cash" : "accrual", rnd(5) === 0);
@@ -557,6 +581,12 @@ test("random years: valid against both schemas, no BMF error, every difference e
       const kind = (["domestic", "domestic", "reverse_charge", "ig_acquisition", "import"] as const)[rnd(5)]!;
       t.expense(day(), kind, "hardware_gwg", (rnd(80_000) + 1) * (rnd(6) ? 1 : -1), [2000, 1000, kind === "ig_acquisition" ? 0 : 1300][rnd(3)]!);
     }
+    for (const q of [1, 2, 3, 4]) {
+      const uva = computeUva(t.db, parsePeriod(`${year}-Q${q}`)!);
+      corrected += uva.lines.find((l) => l.kz === "067")!.amountCents ? 1 : 0;
+      expect({ run, q, payable: payableOf(uvaXml(uva, META)) }).toEqual({ run, q, payable: uva.resultCents });
+      expect(uva.vatCents - uva.inputVatCents).toBe(uva.resultCents);
+    }
     for (const q of [1, 2, 3, 4]) if (rnd(3)) t.fileUva(`${year}-Q${q}`, rnd(4) === 0, "2027-02-01");
     const r = u1View(t.db, year, "2027-02-01");
     const c = r.reconciliation;
@@ -568,8 +598,11 @@ test("random years: valid against both schemas, no BMF error, every difference e
     }
     const errors = u1XmlErrors(r, FASTNR, "2027-02-01");
     expect({ run, errors }).toEqual({ run, errors: [] });
-    files[year]!.push(u1Xml(r, META));
+    const xml = u1Xml(r, META);
+    expect({ run, payable: payableOf(xml) }).toEqual({ run, payable: r.resultCents });
+    files[year]!.push(xml);
   }
   expect(differences).toBeGreaterThan(100);
+  expect(corrected).toBeGreaterThan(20);
   for (const year of [2025, 2026]) expect((await validateAnnual(year, files[year]!)) ?? "ok").toBe("ok");
 }, 60_000);

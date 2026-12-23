@@ -13,7 +13,8 @@
 //   Not when force majeure or an official intervention was the reason (same provisions).
 
 import { isBusinessProperty } from "./assets";
-import { roundHalfAwayFromZero, BP_SCALE } from "./money";
+import { roundHalfAwayFromZero, BP_SCALE, formatCents } from "./money";
+import { PROFIT_TIERS } from "./tax-params";
 
 export const ALLOWANCES = ["none", "ifb", "ifb_eco", "gfb"] as const;
 export type Allowance = (typeof ALLOWANCES)[number];
@@ -73,20 +74,20 @@ export const CAR_COST_CAP_CENTS = 4_000_000;
 export const ALLOWANCE_CONDITIONS: Record<Exclude<Allowance, "none">, string[]> = {
   ifb: [
     "Kein Auto (außer mit 0 g CO₂), kein Gebäude und keine Anlage, die fossile Energie direkt nutzt.",
-    "Bei einem Auto mit 0 g CO₂ zählen höchstens 40.000 € der Kosten. nesev kürzt das nicht selbst.",
+    `Bei einem Auto mit 0 g CO₂ zählen höchstens ${formatCents(CAR_COST_CAP_CENTS)} der Kosten. nesev kürzt das nicht selbst.`,
     "Software und andere unkörperliche Güter nur aus den Bereichen Digitalisierung, Ökologisierung oder Gesundheit, und nie, wenn du sie entgeltlich weiterlizenzierst.",
     "Nicht möglich, wenn du die Ausgaben pauschalierst.",
   ],
   ifb_eco: [
     "Nur für Investitionen, die laut Öko-IFB-Verordnung zur Ökologisierung zählen: Liste dort nachsehen.",
-    "Bei einem Auto (nur mit 0 g CO₂) zählen höchstens 40.000 € der Kosten. nesev kürzt das nicht selbst.",
+    `Bei einem Auto (nur mit 0 g CO₂) zählen höchstens ${formatCents(CAR_COST_CAP_CENTS)} der Kosten. nesev kürzt das nicht selbst.`,
     "Kein Gebäude und keine Anlage, die fossile Energie direkt nutzt.",
     "Nicht möglich, wenn du die Ausgaben pauschalierst.",
   ],
   gfb: [
     "Nur körperliche Wirtschaftsgüter: keine Software, keine Rechte.",
     "Kein Auto (auch kein E-Auto), kein Kauf von einem Unternehmen, das du beherrschst.",
-    "Wirkt nur, wenn der Gewinn über 33.000 € liegt und du die Ausgaben nicht pauschalierst.",
+    `Wirkt nur, wenn der Gewinn über ${formatCents(PROFIT_TIERS[0].widthCents)} liegt und du die Ausgaben nicht pauschalierst.`,
   ],
 };
 
@@ -99,3 +100,10 @@ export function retentionEnd(acquisitionDate: string): string {
 }
 
 export const isRecaptured = (a: { acquisitionDate: string; disposalDate: string | null }) => a.disposalDate != null && a.disposalDate <= retentionEnd(a.acquisitionDate);
+
+/**
+ * Is the allowance of this asset taxed again in `year`? Disposed of in it within four years, and acquired in an earlier
+ * year: bought and gone in the same year means nothing was claimed.
+ */
+export const recapturedIn = (a: { allowance: Allowance; acquisitionDate: string; disposalDate: string | null }, year: number) =>
+  a.allowance !== "none" && !!a.disposalDate?.startsWith(String(year)) && Number(a.acquisitionDate.slice(0, 4)) < year && isRecaptured(a);

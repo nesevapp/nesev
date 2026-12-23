@@ -1,8 +1,14 @@
-import { PERIOD_KEY_RE } from "../tax-report";
+import { PERIOD_KEY_RE, parsePeriod } from "../tax-report";
 import { parseFigures, TAX_FILING_KINDS } from "../tax-filings";
 import { z } from "./zod";
 
-const periodKey = z.string().regex(PERIOD_KEY_RE, "Zeitraum im Format JJJJ, JJJJ-MM oder JJJJ-Qn erwartet");
+const periodKey = z
+  .string()
+  .regex(PERIOD_KEY_RE, "Zeitraum im Format JJJJ, JJJJ-MM oder JJJJ-Qn erwartet")
+  .refine((key) => {
+    const year = parsePeriod(key)?.year;
+    return year === undefined || (year >= 2000 && year <= 2100); // malformed: reported by the regex already
+  }, "Das Jahr muss zwischen 2000 und 2100 liegen");
 
 /** POST /api/tax-filings. The figures are computed by the server; period and date checks run there too. */
 export const taxFilingCreateSchema = z.object({

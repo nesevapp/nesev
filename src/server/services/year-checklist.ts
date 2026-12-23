@@ -1,4 +1,5 @@
-import { and, asc, between, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, between, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { afaForYear, formatAssetNumber } from "../../shared/assets";
 import { formatDate, todayIso } from "../../shared/dates";
 import { DOCUMENT_TYPE_LABELS } from "../../shared/documents";
 import { categoryLabel, isExpenseIncomplete } from "../../shared/expenses";
@@ -7,10 +8,11 @@ import { openE1Gates } from "../../shared/e1";
 import type { E1aResult } from "../../shared/e1a-report";
 import { parsePeriod, periodKeyFor, periodKind, type TaxPeriod } from "../../shared/tax-report";
 import { DEFAULT_TAX_STATUS, TAX_STATUS_BEGINNING } from "../../shared/tax-status";
+import { taxParams } from "../../shared/tax-params";
 import type { YearEndQuestion } from "../../shared/year-end";
 import type { DbOrTx } from "../db/client";
-import { bankTransactions, clients, documents, expenseLines, expenses, recurringExpensePayments, taxFilings, taxStatusPeriods } from "../db/schema";
-import { expensesWithoutAsset } from "./assets";
+import { bankTransactions, clients, documents, expenseLines, expenses, fixedAssets, recurringExpensePayments, taxFilings, taxStatusPeriods } from "../db/schema";
+import { assetInput, expensesWithoutAsset } from "./assets";
 import { computeE1a } from "./e1a";
 import { getSettings } from "./settings";
 import { computeEar, computeZm, type EarReport } from "./tax";
@@ -145,8 +147,9 @@ function build(db: DbOrTx, year: number, today: string, lastBackup: string | nul
       ...(e1View ? openE1Gates(getAnswers(db, year)) : []).map((g) => ({ field: g.field, text: g.label })),
     ];
     if (e1.length) add("questions-e1", "info", "Für die Einkommensteuererklärung noch offen", "", e1.map((q) => ({ label: q.text, target: { kind: "question", field: q.field } })));
-    formErrors(computeE1a(db, year, today), add);
-  }
+    formErrors(computeE1a(db, year, today, { ear, report }), add);
+    if (report.method === "actual") homeFurniture(db, year, ear, report.workplace.kind, add);
+  } else add("unsupported", "todo", `Den Jahresabschluss ${year} kann nesev nicht berechnen`, report.reason);
 
   // ── receipts and assets ──
   const incomplete = ofYear.filter(isExpenseIncomplete);
@@ -210,6 +213,50 @@ function formErrors(e1a: E1aResult, add: Add) {
   if (!e1a.supported) return;
   const errors = e1a.errors.filter((e) => e.kind === "form");
   if (errors.length) add("form", "todo", "FinanzOnline würde die Beilage E 1a so nicht annehmen", errors.map((e) => e.text).join(" "), [{ label: "Beilage E 1a", target: { kind: "e1a" } }]);
+}
+
+const FURNITURE_RE = /möbel|moebel|\bmöbl|schreibtisch|arbeitstisch|bürotisch|\btisch\b|stuhl|sessel|hocker|\bregal|kommode|schrank|lampe|leuchte|beleuchtung|einrichtungsgegenst|büroeinrichtung|teppich|ikea|xxxlutz|kika\b/i;
+
+/**
+ * Furniture for the home next to the Arbeitsplatzpauschale: the large one covers it, next to the small one only
+ * ergonomic furniture counts, up to a yearly amount and through its own question (§ 4 Abs 4 Z 8, § 20 Abs 1 Z 2 lit d
+ * EStG). nesev can't tell where a desk stands, so this only points at what looks like furniture.
+ */
+function homeFurniture(db: DbOrTx, year: number, ear: EarReport, place: "big" | "small" | "none", add: Add) {
+  if (place === "none") return;
+  const booked = ear.groups.flatMap((g) => g.categories).filter((c) => ["hardware_gwg", "buero", "sonstiges"].includes(c.key));
+  const gwg = new Set(booked.filter((c) => c.key === "hardware_gwg").flatMap((c) => (c.expenses ?? []).map((e) => e.id)));
+  const ids = [...new Set(booked.flatMap((c) => (c.expenses ?? []).map((e) => e.id)))];
+  const rows = ids.length
+    ? db
+        .select({ id: expenses.id, number: expenses.number, supplier: expenses.supplierName, notes: expenses.notes, text: sql<string>`coalesce(group_concat(${expenseLines.description}, ' '), '')` })
+        .from(expenses)
+        .leftJoin(expenseLines, eq(expenseLines.expenseId, expenses.id))
+        .where(inArray(expenses.id, ids))
+        .groupBy(expenses.id)
+        .orderBy(asc(expenses.issueDate), asc(expenses.id))
+        .all()
+    : [];
+  const assets = db.select().from(fixedAssets).orderBy(asc(fixedAssets.number)).all().filter((a) => {
+    const afa = afaForYear(assetInput(a), year);
+    return afa.afaCents + afa.disposalCents > 0;
+  });
+  if (!gwg.size && !assets.length) return;
+  const links: ChecklistLink[] = [
+    ...rows.filter((e) => FURNITURE_RE.test(`${e.supplier} ${e.text} ${e.notes}`)).map((e): ChecklistLink => ({ label: [e.supplier, e.number].filter(Boolean).join(", ") || "Beleg", target: { kind: "expense", id: e.id } })),
+    ...assets.filter((a) => FURNITURE_RE.test(a.name)).map((a): ChecklistLink => ({ label: `${formatAssetNumber(a.number)} ${a.name}`, target: { kind: "asset", id: a.id } })),
+  ];
+  add(
+    "home-furniture",
+    "info",
+    links.length ? `${count(links.length, "Beleg sieht", "Belege sehen")} nach Möbeln aus` : "Möbel für zu Hause gebucht?",
+    `${
+      place === "big"
+        ? "Das große Arbeitsplatzpauschale deckt die Einrichtung zu Hause ab: Schreibtisch, Sessel oder Lampe für die Wohnung dürfen nicht zusätzlich als Ausgabe oder Anlage gebucht sein."
+        : `Neben dem kleinen Arbeitsplatzpauschale zählen nur ergonomische Möbel, bis ${formatCents(taxParams(year)!.workplace.furnitureCents)} im Jahr und über die Frage „Ergonomische Möbel“, nicht als Ausgabe oder Anlage.`
+    } Computer, Monitore und anderes Arbeitsgerät bleiben absetzbar.`,
+    links,
+  );
 }
 
 /** Payment dates of the year. The AfA isn't one: it runs every month. */
@@ -318,7 +365,7 @@ function monthsOf(p: TaxPeriod): string[] {
 }
 
 /** Costs that typically recur (EStR 2000 Rz 4630 names rent, insurance premiums, …). */
-const REGULAR_CATEGORIES = ["svs", "miete", "versicherung", "telefon_internet", "software_abos"];
+const REGULAR_CATEGORIES = ["svs", "miete", "betriebskosten", "versicherung", "telefon_internet", "software_abos"];
 
 /**
  * Regular payments around New Year (§ 19 Abs 1 Z 1 and Abs 2 EStG): paid „kurze Zeit“ before or after the year they

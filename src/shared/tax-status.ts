@@ -73,6 +73,11 @@ export class TaxStatusTimeline {
     return this.periods.flatMap((p, i) => (i > 0 && p.vatBasis !== this.periods[i - 1]!.vatBasis ? [{ date: p.validFrom, to: p.vatBasis }] : []));
   }
 
+  /** Changes between Kleinunternehmer and regular taxation, oldest first: `to` applies from `date` on. */
+  smallBusinessChanges(): { date: string; to: "small" | "regular" }[] {
+    return this.periods.flatMap((p, i) => (i > 0 && p.smallBusiness !== this.periods[i - 1]!.smallBusiness ? [{ date: p.validFrom, to: p.smallBusiness ? ("small" as const) : ("regular" as const) }] : []));
+  }
+
   /** Kleinunternehmer on every day of [from, to]. */
   smallBusinessThroughout(from: string, to: string): boolean {
     return this.during(from, to).every((s) => s.smallBusiness);
@@ -82,6 +87,20 @@ export class TaxStatusTimeline {
   smallBusinessSometime(from: string, to: string): boolean {
     return this.during(from, to).some((s) => s.smallBusiness);
   }
+}
+
+/**
+ * What a change means for input VAT already (not) deducted (§ 12 Abs 10, 11, 13 UStG): fixed assets within four calendar
+ * years after the year of first use by a fifth per year (real estate: 19 years, a twentieth), unless that is at most € 60 per
+ * asset and year; goods and services not used yet at once and in full. German, for the UVA/U 1 warning and the dialog.
+ */
+export function smallBusinessChangeNote({ date, to }: { date: string; to: "small" | "regular" }): string {
+  const small = to === "small";
+  return (
+    `Wechsel ${small ? "zur Kleinunternehmerregelung" : "von der Kleinunternehmerregelung zur Regelbesteuerung"} am ${formatDate(date)}: ` +
+    (small ? "Bereits abgezogene Vorsteuer musst du anteilig zurückzahlen" : "Bisher nicht abgezogene Vorsteuer steht dir anteilig nachträglich zu") +
+    " (§ 12 Abs. 10 bis 13 UStG): für Anlagen, die im Jahr des Wechsels vor höchstens vier Jahren in Verwendung genommen wurden, je Jahr ein Fünftel (entfällt bis 60 € je Anlage und Jahr; Grundstücke länger), für noch nicht verwendete Waren und Leistungen sofort und zur Gänze."
+  );
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;

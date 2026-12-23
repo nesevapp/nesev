@@ -165,6 +165,7 @@ test("every mutating route is classified (guarded, or why it can't change report
 const SCRIPT = `
 import { app } from "./src/server/app";
 import { db } from "./src/server/db";
+import { bankAccounts, bankTransactions } from "./src/server/db/schema";
 import { seedSeller } from "./src/server/services/test-seller";
 import { setTaxStatus } from "./src/server/services/tax-status";
 seedSeller(db);
@@ -174,12 +175,19 @@ const call = async (method, path, body) => {
   const res = await app.request("http://localhost/api" + path, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
   return { status: res.status, body: await res.json() };
 };
-const year = new Date().getFullYear() - 1;
+// fixed, not "last year": tax-params has no amounts for later years, and an unsupported year has no year-end figures
+const year = 2025;
 const step = async (name, ...args) => { const r = await call(...args); out[name] = { status: r.status, error: r.body.error }; return r.body; };
 const client = await step("client", "POST", "/clients", { type: "company", name: "Wien GmbH", country: "AT" });
 const inv = await step("invoice", "POST", "/documents", { type: "invoice", clientId: client.id, issueDate: year + "-02-10", items: [{ title: "Arbeit", quantity: 1000, unitPriceCents: 100000, taxRateBp: 2000 }] });
 await step("finalize", "POST", "/documents/" + inv.id + "/finalize");
 await step("paid", "POST", "/documents/" + inv.id + "/status", { action: "paid", paidAt: year + "-02-20" });
+// a second invoice, paid by a bank booking
+const inv2 = await step("invoice2", "POST", "/documents", { type: "invoice", clientId: client.id, issueDate: year + "-05-10", items: [{ title: "Arbeit", quantity: 1000, unitPriceCents: 10000, taxRateBp: 2000 }] });
+await step("finalize2", "POST", "/documents/" + inv2.id + "/finalize");
+const account = db.insert(bankAccounts).values({ name: "Giro" }).returning().get().id;
+const booking = db.insert(bankTransactions).values({ accountId: account, bookingDate: year + "-05-20", amountCents: 12000, importHash: "a" }).returning().get().id;
+await step("match", "POST", "/bank/transactions/" + booking + "/match", { allocations: [{ documentId: inv2.id, amountCents: 12000 }] });
 const asset = { name: "Laptop", acquisitionDate: year + "-03-01", inServiceDate: year + "-03-01", costCents: 300000, usefulLifeYears: 3 };
 const a = await step("asset", "POST", "/assets", asset);
 const yearFiling = async () => ({ kind: "year", periodKey: String(year), filedOn: year + 1 + "-01-01", expected: (await call("GET", "/tax-years/" + year)).body.figures });
@@ -191,6 +199,8 @@ await step("fileStale", "POST", "/tax-filings", stale);
 const filing = await step("file", "POST", "/tax-filings", await yearFiling());
 await step("fileAgain", "POST", "/tax-filings", await yearFiling());
 await step("status:unpaid", "POST", "/documents/" + inv.id + "/status", { action: "unpaid", removeAllocations: true });
+// also when the payment is a bank allocation that the request removes
+await step("status:unpaidBank", "POST", "/documents/" + inv2.id + "/status", { action: "unpaid", removeAllocations: true });
 await step("asset:create", "POST", "/assets", asset);
 await step("asset:update", "PUT", "/assets/" + a.id, { usefulLifeYears: 5 });
 await step("asset:notes", "PUT", "/assets/" + a.id, { notes: "ok" });
@@ -226,14 +236,14 @@ describe("over HTTP", () => {
     const line = run.stdout.toString().split("\n").find((l) => l.startsWith("RESULT"));
     if (!line) throw new Error(run.stderr.toString());
     out = JSON.parse(line.slice("RESULT".length));
-    for (const name of ["client", "invoice", "finalize", "paid", "asset", "file"]) {
+    for (const name of ["client", "invoice", "finalize", "paid", "invoice2", "finalize2", "match", "asset", "file"]) {
       if (out[name]!.status >= 300) throw new Error(`setup step ${name}: ${JSON.stringify(out[name])}`);
     }
   }, 60_000);
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   test("asset and status routes are guarded, answers are 409 with the German reason", () => {
-    for (const name of ["status:unpaid", "asset:create", "asset:update", "asset:dispose", "asset:delete", "asset:undoDisposal", "answers:change", "answers:form", "answers:employers"]) {
+    for (const name of ["status:unpaid", "status:unpaidBank", "asset:create", "asset:update", "asset:dispose", "asset:delete", "asset:undoDisposal", "answers:change", "answers:form", "answers:employers"]) {
       expect({ name, status: out[name]!.status }).toEqual({ name, status: 409 });
       expect(out[name]!.error).toContain("Jahreserklärung");
       expect(out[name]!.error).toContain("Korrigieren");

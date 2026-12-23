@@ -106,7 +106,8 @@ describe("Arbeitsplatzpauschale", () => {
   });
   test("booked rent next to it warns", () => {
     const a = { ...NO_PLACE, ...home, otherJobWorkplace: false };
-    expect(run(ear(2026, { "9040": 100, "9180": 50 }, { miete: 50 }), a).warnings.join()).toContain("Miete & Betriebskosten");
+    expect(run(ear(2026, { "9040": 100, "9180": 50 }, { miete: 50 }), a).warnings.join()).toMatch(/„Miete & Pacht“ sind \D*50,00/);
+    expect(run(ear(2026, { "9040": 100, "9180": 50, "9230": 20 }, { miete: 50, betriebskosten: 20 }), a).warnings.join()).toMatch(/„Miete & Pacht“ und „Betriebskosten & Energie“ sind \D*70,00/);
   });
 });
 
@@ -251,6 +252,18 @@ describe("taxed again within four years", () => {
     expect(r.questions.map((q) => q.field)).toContain("recaptureGfbCents");
     expect(kz(run(ear(2026, { "9040": 1000 }), { ...NO_PLACE, recaptureGfbCents: 300_00 }, [g], { claimed: [[1, null]] }))["9234"]).toBe(300);
   });
+  test("one amount known, one not: the question and the answer are about the total of both", () => {
+    const older = { ...sold, id: 2, number: "AV-0002", name: "Server", acquisitionDate: "2024-05-01" };
+    const go = (a: TaxYearAnswers = {}) => run(ear(2026, { "9040": 1000 }), { ...NO_PLACE, ...a }, [sold, older], { claimed: [[1, 3000_00], [2, null]] });
+    const asked = go().questions.filter((q) => q.field === "recaptureIfbCents");
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.text).toMatch(/AV-0001 Tisch, AV-0002 Server insgesamt .* Für AV-0002 Server kann nesev .*enthalten: AV-0001 \D*3\.000,00/);
+    expect(kz(go())["9337"]).toBe(3000);
+    expect(kz(go({ recaptureIfbCents: 5000_00 }))["9337"]).toBe(5000);
+    expect(go({ recaptureIfbCents: 5000_00 }).warnings).toEqual([]);
+    // only the unknown part entered: less than what nesev already knows
+    expect(go({ recaptureIfbCents: 2000_00 }).warnings.join()).toMatch(/Eingetragen sind \D*2\.000,00.*AV-0001 Tisch sind es laut nesev \D*3\.000,00/);
+  });
   test("an entered amount only counts while something is taxed again; a stale one is shown", () => {
     const stale = run(ear(2026, { "9040": 1000 }), { ...NO_PLACE, recaptureIfbCents: 300_00, recaptureGfbCents: 100_00 });
     expect(kz(stale)).toEqual({ "9040": 1000, "9221": 150 });
@@ -278,6 +291,20 @@ describe("flat rates", () => {
     expect(r.result.corrections).toEqual([]);
     expect(r.warnings.join()).toContain("stehen Investitionsfreibetrag und investitionsbedingter Gewinnfreibetrag nicht zu");
   });
+  test("an IFB is taxed again next to a flat rate too", () => {
+    const gone = asset({ acquisitionDate: "2025-05-01", allowance: "ifb", disposalDate: "2026-04-01", disposalKind: "sold" });
+    const r = run(ear(2026, { "9040": 10_000 }), { ...NO_PLACE, profitMethod: "basis" }, [gone], { claimed: [[1, 200_00]] });
+    // 10,000 − 1,500 + 200 = 8,700; 15 % = 1,305
+    expect(kz(r)).toEqual({ "9040": 10_000, "9259": 1500, "9337": 200, "9221": 1305 });
+    expect(r.result.taxProfitCents).toBe(7_395_00);
+    // 20 % flat: 10,000 − 2,000 + 200 = 8,200 − 1,230
+    expect(method(r, "small_service")).toMatchObject({ corrections: [{ kz: null, amountCents: 200_00 }], taxProfitCents: 6_970_00 });
+  });
+  test("reimbursed travel: not in the base of the Kleinunternehmerpauschalierung, but a cost", () => {
+    const r = run(ear(2026, { "9040": 10_800, "9160": 800 }, { reise: 800 }), { ...NO_PLACE, reimbursedTravelCents: 800_00 });
+    // base 10,800 − 800 = 10,000 → 2,000; 10,800 − 800 − 2,000 = 8,000
+    expect(method(r, "small_service").profitCents).toBe(8_000_00);
+  });
   test("6 %, 13.5 % in 2025, and the caps", () => {
     const flat = (year: number, turnover: number, basisRate: "standard" | "reduced") => kz(run(ear(year, { "9040": turnover }), { ...NO_PLACE, profitMethod: "basis", basisRate }))["9259"];
     expect([flat(2026, 10_000, "reduced"), flat(2025, 10_000, "standard")]).toEqual([600, 1350]);
@@ -300,6 +327,9 @@ describe("flat rates", () => {
     expect([elig(420_000_00), elig(420_000_01), elig(null)]).toEqual([true, false, null]);
     expect(elig(null, { wholeYear: false, businessFrom: "2026-03-10" })).toBe(true);
     expect(elig(null, { previousTurnoverCents: 420_000_01 })).toBe(false);
+    // 2025: 320,000 (§ 124b Z 474 EStG)
+    const in2025 = (previousTurnoverCents: number) => method(run(ear(2025, { "9040": 1 }), NO_PLACE, [], { ctx: { previousTurnoverCents } }), "basis_standard").eligible;
+    expect([in2025(320_000_00), in2025(320_000_01)]).toEqual([true, false]);
   });
   test("previous turnover from nesev: said so, and to be confirmed when nesev's data starts within that year", () => {
     const at = (dataFrom: string, over: TaxYearAnswers = {}, ctx: Partial<YearEndContext> = {}) => {
@@ -339,6 +369,18 @@ describe("flat rates", () => {
     expect(at(2026, 2025, 2025)).toEqual([true, true]); // still in use last year
     expect(run(ear(2026, { "9040": 1 }), NO_PLACE, [], { ctx: { earlierMethods: [{ year: 2025, method: "basis" }] } }).warnings.join()).toContain("erst ab 2031");
   });
+  test("lock-in from the answered year, without anything about it in nesev", () => {
+    const at = (a: TaxYearAnswers) => {
+      const r = run(ear(2026, { "9040": 1 }), { ...NO_PLACE, ...a });
+      return [method(r, "basis_standard").eligible, method(r, "small_service").eligible];
+    };
+    // last used 2020 → again from 2026; 2021 → 2027
+    expect(at({ leftBasisYear: 2020 })).toEqual([true, true]);
+    expect(at({ leftBasisYear: 2021 })).toEqual([false, true]);
+    // three years: last used 2022 → again from 2026; 2023 → 2027
+    expect(at({ leftSmallYear: 2022 })).toEqual([true, true]);
+    expect(at({ leftSmallYear: 2023 })).toEqual([true, false]);
+  });
   test("Kleinunternehmerpauschalierung: 20 % for services, 45 % else, caps, only for comparison", () => {
     const small = (branchCode: string, turnover: number) => {
       const r = run(ear(2026, { "9040": turnover, "9225": 1000, "9230": 9 }), { ...NO_PLACE, branchCode });
@@ -355,12 +397,16 @@ describe("flat rates", () => {
   test("Kleinunternehmer limits to the cent", () => {
     const e = (currentCents: number, previousCents: number) => method(run(ear(2026, { "9040": 1 }), NO_PLACE, [], { ctx: { smallBusinessTurnover: { currentCents, previousCents } } }), "small_service").eligible;
     expect([e(60_500_00, 55_000_00), e(60_500_01, 0), e(0, 55_000_01)]).toEqual([true, false, false]);
+    // the entered turnover of the previous year replaces nesev's
+    const entered = (previousTurnoverCents: number, previousCents: number) =>
+      method(run(ear(2026, { "9040": 1 }), { ...NO_PLACE, previousTurnoverCents }, [], { ctx: { smallBusinessTurnover: { currentCents: 0, previousCents } } }), "small_service").eligible;
+    expect([entered(55_000_01, 10_000_00), entered(55_000_00, 60_000_00)]).toEqual([false, true]);
   });
 });
 
 test("Vorsteuerpauschale: 1.8 %, capped per year", () => {
   const at = (p: typeof P25, eur: number) => compareInputVat(p, { turnoverCents: eur * EUR, actualCents: 0, separateCents: 0 }).flatCents / EUR;
-  expect([at(P26, 50_000), at(P25, 400_000), at(P26, 420_001), at(P26, -5)]).toEqual([900, 5760, 7560, 0]);
+  expect([at(P26, 50_000), at(P25, 50_000), at(P25, 400_000), at(P26, 420_001), at(P26, -5)]).toEqual([900, 900, 5760, 7560, 0]);
 });
 
 describe("freelance all year, employed for part of it", () => {

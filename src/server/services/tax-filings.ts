@@ -154,17 +154,18 @@ function movedRows(filing: TaxFiling, before: FilingFigures, after: FilingFigure
 /**
  * Hint before finalizing an EU reverse-charge document: its period's UVA is filed (these services aren't in it, so the
  * lock lets the document through), but no ZM is marked as filed, and the document changes that ZM. Null otherwise.
+ * `zmDate`: the document's date for the ZM (serviceDateOf in services/tax.ts).
  */
-export function openZmWarning(db: DbOrTx, issueDate: string): string | null {
+export function openZmWarning(db: DbOrTx, zmDate: string): string | null {
   const covers = (f: TaxFilingRow) => {
     const p = parsePeriod(f.periodKey)!;
-    return issueDate >= p.from && issueDate <= p.to;
+    return zmDate >= p.from && zmDate <= p.to;
   };
   const filings = db.select().from(taxFilings).where(isNull(taxFilings.reopenedAt)).all().filter(covers);
   const uva = filings.find((f) => f.kind === "uva");
   if (!uva || filings.some((f) => f.kind === "zm")) return null;
   const zm = filingName("zm", uva.periodKey);
-  return `Der Beleg ändert die ${zm}: Die UVA für diesen Zeitraum ist abgegeben, die ZM ist in nesev nicht als abgegeben markiert. Falls du sie schon eingereicht hast, danach berichtigen; sonst muss dieser Umsatz noch hinein. Oder das Belegdatum ändern.`;
+  return `Der Beleg ändert die ${zm}: Die UVA für diesen Zeitraum ist abgegeben, die ZM ist in nesev nicht als abgegeben markiert. Falls du sie schon eingereicht hast, danach berichtigen; sonst muss dieser Umsatz noch hinein. Maßgeblich ist das Ende des Leistungszeitraums, sonst das Belegdatum.`;
 }
 
 // ── Filing, reopening, status ───────────────────────────────────────────────────

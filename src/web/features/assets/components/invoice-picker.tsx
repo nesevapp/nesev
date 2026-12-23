@@ -9,6 +9,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { cn } from "@/lib/utils";
 import { documentsQuery } from "@/sdk";
 
+const MAX_SHOWN = 50;
+
 export interface PickedInvoice {
   id: number;
   number: string;
@@ -23,7 +25,7 @@ export function InvoicePicker({ value, onChange, id }: { value: PickedInvoice | 
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const { data, isPending } = useQuery({ ...documentsQuery({ type: "invoice", q: q.trim() || undefined }), enabled: open });
-  const invoices = (data ?? []).filter((d) => d.status !== "draft" && d.number && d.taxMode !== "EU_REVERSE_CHARGE" && d.taxMode !== "THIRD_COUNTRY").slice(0, 50);
+  const invoices = (data ?? []).filter((d) => d.status !== "draft" && d.number && d.taxMode !== "EU_REVERSE_CHARGE" && d.taxMode !== "THIRD_COUNTRY");
   return (
     <Popover
       modal
@@ -50,7 +52,7 @@ export function InvoicePicker({ value, onChange, id }: { value: PickedInvoice | 
           <CommandInput value={q} onValueChange={setQ} placeholder="Nummer, Kunde, Titel…" />
           <CommandList>
             <CommandEmpty>{isPending ? "Lädt…" : "Keine fertiggestellte Inlandsrechnung gefunden."}</CommandEmpty>
-            {invoices.map((d) => (
+            {invoices.slice(0, MAX_SHOWN).map((d) => (
               <CommandItem
                 key={d.id}
                 value={String(d.id)}
@@ -71,6 +73,11 @@ export function InvoicePicker({ value, onChange, id }: { value: PickedInvoice | 
               </CommandItem>
             ))}
           </CommandList>
+          {invoices.length > MAX_SHOWN && (
+            <p className="border-t px-3 py-2 text-xs text-muted-foreground">
+              {MAX_SHOWN} von {invoices.length} Rechnungen. Für die übrigen nach Nummer, Kunde oder Titel suchen.
+            </p>
+          )}
         </Command>
       </PopoverContent>
     </Popover>

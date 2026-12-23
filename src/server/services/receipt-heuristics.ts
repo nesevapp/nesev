@@ -296,7 +296,8 @@ const CATEGORY_KEYWORDS: [ExpenseCategoryKey, RegExp][] = [
   ["versicherung", /versicherung|polizze|prämie|uniqa|generali|allianz|wiener städtische|zurich|grawe/i],
   ["svs", /\bsvs\b|sozialversicherung der selbständigen/i],
   ["bankgebuehren", /kontoführung|kontofuehrung|bankgebühr|spesen|paypal fee|stripe fee|transaktionsgebühr/i],
-  ["miete", /miete|betriebskosten|coworking|büroraum/i],
+  ["miete", /miete|coworking|büroraum/i], // before the next one: rent usually includes Betriebskosten
+  ["betriebskosten", /betriebskosten|hausverwaltung|stromrechnung|energiekosten|fernwärme|erdgas/i],
   ["wareneinkauf", /wareneinkauf|großhandel|metro|material|lieferung von waren/i],
 ];
 

@@ -20,9 +20,13 @@ export function plainAmount(cents: number): string {
   return `${sign}${Math.floor(abs / 100)},${String(abs % 100).padStart(2, "0")}`;
 }
 
+/** Amount with a copy button in the format FinanzOnline takes. */
 export function CopyButton({ cents, label, className }: { cents: number; label: string; className?: string }) {
+  return <CopyText value={plainAmount(cents)} label={label} className={className} />;
+}
+
+export function CopyText({ value, label, className }: { value: string; label: string; className?: string }) {
   const [done, setDone] = useState(false);
-  const value = plainAmount(cents);
   return (
     <Button
       type="button"

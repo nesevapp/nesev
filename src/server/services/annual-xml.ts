@@ -1,4 +1,7 @@
-import { type SteuernummerResult, type XmlMeta, infoDaten, escapeXml, xmlAmount } from "./tax-xml";
+import { blockElement, infoDaten, renderAll, textElement, type XmlElement, type XmlMeta } from "./bmf-xml";
+import type { SteuernummerResult } from "./tax-xml";
+
+export { blockElement, kzElement, textElement, type XmlElement } from "./bmf-xml";
 
 // Envelope of the BMF upload file "Jahreserklärungen" (JAHR_ERKL), shared by the annual returns (U1, E1).
 // Sources: bmf.gv.at → FinanzOnline → Informationen für Softwarehersteller → Jahreserklärungen, per year:
@@ -10,33 +13,6 @@ import { type SteuernummerResult, type XmlMeta, infoDaten, escapeXml, xmlAmount 
 export const ANNUAL_XML_YEARS: readonly number[] = [2025, 2026];
 
 export type AnnualForm = "U1" | "E1";
-
-export interface XmlElement {
-  tag: string;
-  type?: "kz" | "datum" | "jahrmonat";
-  content: string | XmlElement[];
-}
-
-/** An element with text, or null for an empty text (left out). */
-export const textElement = (tag: string, value: string, type?: XmlElement["type"]): XmlElement | null => (value ? { tag, type, content: escapeXml(value) } : null);
-
-/** A Kennzahl; zero is left out unless `zero` (mandatory or meaningful 0). `tag` for amounts without a number (e.g. KUE). */
-export function kzElement(kz: string, cents: number, { zero = false, tag = `KZ${kz}` }: { zero?: boolean; tag?: string } = {}): XmlElement | null {
-  return cents === 0 && !zero ? null : { tag, type: "kz", content: xmlAmount(cents) };
-}
-
-/** A block; left out when nothing in it is filled. */
-export function blockElement(tag: string, children: readonly (XmlElement | null)[]): XmlElement | null {
-  const content = children.filter((c) => c !== null);
-  return content.length ? { tag, content } : null;
-}
-
-function render(e: XmlElement, depth: number): string {
-  const indent = "\t".repeat(depth);
-  const open = `${indent}<${e.tag}${e.type ? ` type="${e.type}"` : ""}>`;
-  if (typeof e.content === "string") return `${open}${e.content}</${e.tag}>`;
-  return [open, ...e.content.map((c) => render(c, depth + 1)), `${indent}</${e.tag}>`].join("\n");
-}
 
 export interface AnnualReturn {
   form: AnnualForm;
@@ -64,7 +40,7 @@ export function annualXml({ form, year, meta, general = [], body }: AnnualReturn
     '\t<JAHRESERKLAERUNG art="JAHR_ERKL">',
     `\t\t<ERKLAERUNG art="${form}">`,
     "\t\t\t<SATZNR>1</SATZNR>",
-    ...[generalData, ...body].filter((e) => e !== null).map((e) => render(e, 3)),
+    ...renderAll([generalData, ...body], 3),
     "\t\t</ERKLAERUNG>",
     "\t</JAHRESERKLAERUNG>",
     "</ERKLAERUNGS_UEBERMITTLUNG>",
