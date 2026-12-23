@@ -31,7 +31,7 @@ import type { ExpenseLineInput } from "../../shared/schemas/expense";
 import { TAX_MODE_LABELS, TAX_MODES } from "../../shared/tax";
 import { call, idParam } from "../api";
 import { bullets, deDate, eur, euroAmount, isoDate, join, Money, money, percent } from "../format";
-import { taxRateBp, taxRateInput } from "../inputs";
+import { CATEGORY_HINT, taxRateBp, taxRateInput } from "../inputs";
 import { CHANGES_STATE, CREATES, defineTool, type ToolContext, ToolError } from "../tool";
 import { ClientDetail, clientDetail } from "./clients";
 import { ExpenseDetail, expenseDetail } from "./expenses";
@@ -78,7 +78,7 @@ const clientShow = (field: ClientField, v: unknown) =>
 type ApiLine = Omit<ExpenseLineInput, "businessShareBp"> & { businessShareBp?: number };
 
 const lineInput = z.object({
-  category: z.enum(EXPENSE_CATEGORY_KEYS),
+  category: z.enum(EXPENSE_CATEGORY_KEYS).describe(CATEGORY_HINT),
   description: z.string().trim().max(500).optional(),
   net: euroAmount.optional().describe("net in euros (give net or gross)"),
   gross: euroAmount.optional().describe("amount incl. VAT in euros (give net or gross)"),
@@ -299,7 +299,7 @@ export function registerRecordWriteTools(server: McpServer, ctx: ToolContext) {
         vatTreatment: z.enum(VAT_TREATMENTS).optional(),
         description: z.string().trim().max(500).optional(),
         notes: z.string().max(5000).optional(),
-        category: z.enum(EXPENSE_CATEGORY_KEYS).optional().describe("EAR category for all lines"),
+        category: z.enum(EXPENSE_CATEGORY_KEYS).optional().describe(`EAR category for all lines. ${CATEGORY_HINT}`),
         lines: z.array(lineInput).min(1).max(200).optional(),
       }),
       output: ExpenseDetail.extend({ changes: z.array(Change) }),
@@ -311,7 +311,11 @@ export function registerRecordWriteTools(server: McpServer, ctx: ToolContext) {
       const before = await call(ctx.api.expenses[":id"].$get({ param: idParam(id) }));
       const treatment = fields.vatTreatment ?? before.vatTreatment;
       let next: ApiLine[] | undefined = lines ? buildLines(lines, treatment, toApiLines(before)) : treatment !== before.vatTreatment ? adaptLines(toApiLines(before), before.vatTreatment, treatment) : undefined;
-      if (category) next = withCategory(next ?? toApiLines(before), category);
+      if (category) {
+        const given = next;
+        // a share given for a line stays
+        next = withCategory(next ?? toApiLines(before), category).map((l, i) => (lines?.[i]?.deductiblePercent !== undefined ? { ...l, deductibleBp: given![i]!.deductibleBp } : l));
+      }
       const after = await call(ctx.api.expenses[":id"].$put({ param: idParam(id), json: { ...given, ...(next && { lines: next }) } }));
       const changes = expenseChanges(before, after);
       const hint =

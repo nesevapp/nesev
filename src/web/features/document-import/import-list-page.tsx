@@ -18,11 +18,11 @@ import {
   useAnalyzeDocumentImports,
   useCancelDocumentImport,
   useDismissDocumentImports,
-  useUndoDocumentImport,
   useUploadDocumentImports,
 } from "@/sdk";
 import { DropOverlay, useWindowFileDrag } from "@/features/expenses/components/file-drop";
 import { formatBytes, ImportStatusBadge, NumberingHint } from "./import-ui";
+import { UndoImportDialog } from "./imported-document";
 
 const EMPTY: DocumentImportListItem[] = [];
 const OPEN = new Set(["new", "queued", "running", "analyzed", "failed"]);
@@ -49,7 +49,7 @@ export function ImportListPage() {
   const analyze = useAnalyzeDocumentImports();
   const cancel = useCancelDocumentImport();
   const dismiss = useDismissDocumentImports();
-  const undo = useUndoDocumentImport();
+  const [confirmUndo, setConfirmUndo] = useState(false);
   const busy = upload.isPending || analyze.isPending || dismiss.isPending;
 
   useEffect(() => {
@@ -107,13 +107,6 @@ export function ImportListPage() {
         setSelected(new Set());
         toast.success(dismissed === 1 ? "Verworfen" : `${dismissed} verworfen`);
       },
-      onError: (err) => toast.error(apiErrorMessage(err)),
-    });
-
-  const onUndo = (item: DocumentImportListItem) =>
-    item.documentId &&
-    undo.mutate(item.documentId, {
-      onSuccess: () => toast.success(`Import von ${item.documentNumber ?? item.fileName} rückgängig gemacht`, { description: "Die PDF liegt wieder zum Import bereit." }),
       onError: (err) => toast.error(apiErrorMessage(err)),
     });
 
@@ -254,10 +247,11 @@ export function ImportListPage() {
                       {active.kind === "credit_note" ? "Storno öffnen" : "Rechnung öffnen"}
                     </Link>
                   </Button>
-                  <Button size="sm" variant="ghost" disabled={undo.isPending} onClick={() => onUndo(active)}>
+                  <Button size="sm" variant="ghost" onClick={() => setConfirmUndo(true)}>
                     <Undo2 />
                     Import rückgängig machen
                   </Button>
+                  <UndoImportDialog documentId={active.documentId} number={active.documentNumber ?? active.fileName} open={confirmUndo} onOpenChange={setConfirmUndo} />
                 </>
               )}
               {targets.length > 0 && (

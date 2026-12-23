@@ -31,7 +31,7 @@ export interface TaxPeriod {
   label: string;
 }
 
-const MONTH_NAMES = [
+export const MONTH_NAMES = [
   "Jänner", "Februar", "März", "April", "Mai", "Juni",
   "Juli", "August", "September", "Oktober", "November", "Dezember",
 ];
@@ -148,6 +148,11 @@ export function uvaDueDate(period: TaxPeriod): string {
 export function zmDueDate(period: TaxPeriod): string {
   const end = new Date(Number(period.to.slice(0, 4)), Number(period.to.slice(5, 7)) - 1, 1);
   return nextWorkingDay(toIsoDate(new Date(end.getFullYear(), end.getMonth() + 2, 0)));
+}
+
+/** Electronic annual returns (U 1, E 1): 30 June of the next year (§ 134 Abs 1 BAO), shifted the same way (§ 108 Abs 3 BAO). */
+export function annualDueDate(year: number): string {
+  return nextWorkingDay(`${year + 1}-06-30`);
 }
 
 // ── U 30 Kennzahlen ─────────────────────────────────────────────────────────────

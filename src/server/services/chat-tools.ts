@@ -1,6 +1,6 @@
 import { CONFIRM_TOOLS, type ChatLink, type ChatToolResult, type ChatUiAction, resultCards, TOOL_GROUP_META, TOOL_GROUPS, type ToolGroup } from "../../shared/chat";
 import { todayIso } from "../../shared/dates";
-import { categoryLabel, VAT_TREATMENT_SHORT_LABELS, type VatTreatment } from "../../shared/expenses";
+import { categoryLabel, CAPITALIZED_CATEGORY, deductedTwiceText, VAT_TREATMENT_SHORT_LABELS, type VatTreatment } from "../../shared/expenses";
 import { formatCents, parseMoneyToCents } from "../../shared/money";
 import { TAX_MODE_LABELS, type TaxMode } from "../../shared/tax";
 import { buildCards, cardNote } from "./chat-cards";
@@ -146,7 +146,7 @@ export const GROUP_ROUTES: Record<Exclude<ToolGroup, "core" | "ui">, { words: Re
   },
   expenses: {
     words:
-      /ausgabe|beleg|quittung|kassenbon|rechnungsfoto|einkauf|eingangsrechnung|lieferant|fixkost|miete|versicherung|\bsvs\b|abo\b|abonnement|kategori|erkennung|\bocr\b|\ber-?\s?\d|\beingang\b/,
+      /ausgabe|beleg|quittung|kassenbon|rechnungsfoto|einkauf|eingangsrechnung|lieferant|fixkost|miete|leasing|versicherung|\bsvs\b|abo\b|abonnement|kategori|erkennung|\bocr\b|\ber-?\s?\d|\beingang\b/,
     weak: /kosten/,
     paths: /^\/(expenses|fixed-costs)\b/,
   },
@@ -386,8 +386,15 @@ export function documentLookup(host: ToolHost): DocumentLookup {
   };
 }
 
-/** The lookups for the real tool host (MCP read tools). */
-export function confirmLookups(host: ToolHost): ConfirmLookups {
+/** The lookups for the real tool host (MCP read tools). One summary may ask for the same record twice: read once. */
+export function confirmLookups(source: ToolHost): ConfirmLookups {
+  const read = new Map<string, ReturnType<ToolHost["call"]>>();
+  const call: ToolHost["call"] = (name, args) => {
+    const key = `${name} ${JSON.stringify(args)}`;
+    if (!read.has(key)) read.set(key, source.call(name, args));
+    return read.get(key)!;
+  };
+  const host: ToolHost = { ...source, call };
   return {
     document: documentLookup(host),
     read: (tool, args) => structuredOf(host, tool, args),
@@ -439,8 +446,11 @@ export async function confirmSummary(name: string, args: Record<string, unknown>
   const doc = async (id: number | null, fallback: string, amount?: "gross" | "open") =>
     id ? ((await l.document(id, amount)) ?? `${fallback} id ${id}`) : fallback;
   switch (name) {
-    case "finalize_document":
-      return `${await doc(num(args.id), "Dokument")} finalisieren – vergibt die Nummer und erzeugt das PDF, danach unveränderbar`;
+    case "finalize_document": {
+      const hints = (l.read && num(args.id) ? await l.read("get_document", { id: num(args.id) }) : null)?.finalizeHints;
+      const check = Array.isArray(hints) && hints.length ? `. Vorher prüfen: ${hints.join(" ")}` : "";
+      return `${await doc(num(args.id), "Dokument")} finalisieren – vergibt die Nummer und erzeugt das PDF, danach unveränderbar${check}`;
+    }
     case "mark_document_sent":
       return `${await doc(num(args.id), "Dokument")} als versendet markieren (es wird nichts verschickt)`;
     case "mark_invoice_paid": {
@@ -663,7 +673,10 @@ async function recordSummary(name: string, args: Record<string, unknown>, read: 
         const more = args.lines.length > MAX_ITEMS_SHOWN ? `, … (+${args.lines.length - MAX_ITEMS_SHOWN})` : "";
         diffs.push(`Positionen ersetzen: ${before ? `${before} → ` : ""}${args.lines.length} neue Position(en) (${items.join(", ")}${more})`);
       }
-      return `${expenseName(e, id)} ändern: ${diffText(diffs)}`;
+      const cats = typeof args.category === "string" ? [args.category] : Array.isArray(args.lines) ? args.lines.map((x: Record<string, unknown>) => x.category) : null;
+      const assets = Array.isArray(e?.assets) ? e.assets.map((a: Record<string, any>) => `${a.number} ${a.name}`) : [];
+      const twice = cats?.length && assets.length && !cats.includes(CAPITALIZED_CATEGORY) ? `. Achtung: ${deductedTwiceText("all", assets)}` : "";
+      return `${expenseName(e, id)} ändern: ${diffText(diffs)}${twice}`;
     }
     case "mark_expense_paid": {
       const id = num(args.id);

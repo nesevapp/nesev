@@ -98,7 +98,12 @@ export function AssetsPage({ year, setYear }: { year?: number; setYear: (year: n
                     <span className="truncate">{r.name}</span>
                     {r.disposedThisYear && (
                       <span className="inline-flex h-5 shrink-0 items-center rounded-full border px-2 text-xs text-muted-foreground">
-                        ausgeschieden {formatDate(r.disposalDate)}
+                        {r.disposalKind === "sold" ? "verkauft" : "ausgeschieden"} {formatDate(r.disposalDate)}
+                      </span>
+                    )}
+                    {r.disposalIncomplete && (
+                      <span className="shrink-0 text-xs text-warning" title="Der Erlös ist in EAR und UVA nicht enthalten: in der Anlage „Ausscheiden bearbeiten“">
+                        Zahlungsdatum/USt-Satz fehlt
                       </span>
                     )}
                   </span>
@@ -154,7 +159,7 @@ export function AssetsPage({ year, setYear }: { year?: number; setYear: (year: n
             {formatCents(t.privateAfaCents)} privat.
           </p>
         )}
-        {t.proceedsCents > 0 && <p>Erlöse aus Anlagenverkauf {data.year}: {formatCents(t.proceedsCents)} — als Einnahme erfassen.</p>}
+        {t.proceedsCents > 0 && <p>Erlöse aus Anlagenverkauf {data.year}: {formatCents(t.proceedsCents)} netto — in der EAR bei Zahlung unter KZ 9060.</p>}
         {data.hiddenCount > 0 && (
           <p>
             {data.hiddenCount} weitere {data.hiddenCount === 1 ? "Anlage ist" : "Anlagen sind"} erst später in Betrieb oder schon vor {data.year} ausgeschieden.

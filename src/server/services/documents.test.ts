@@ -20,8 +20,8 @@ import {
   settleInvoice,
   updateDocument,
 } from "./documents";
-import { updateSettings } from "./settings";
-import { setTaxStatus } from "./tax-status";
+import { updateSettings } from "./settings-write";
+import { setTaxStatus } from "./tax-status-write";
 import { seedSeller } from "./test-seller";
 
 const item = (over: Partial<DocumentItemInput> = {}): DocumentItemInput => ({

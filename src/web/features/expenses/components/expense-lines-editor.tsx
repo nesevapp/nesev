@@ -283,6 +283,9 @@ export function ExpenseLinesEditor({
   );
 }
 
+/** § 12 Abs 2 Z 1 lit b UStG: only the business share counts as bought for the business if the Finanzamt is told in time. */
+const NOTICE_HINT = "Die anteilige Zuordnung bis Jahresende dem Finanzamt schriftlich melden (§ 12 Abs. 2 Z 1 lit. b UStG).";
+
 /** Below a line with a Privatanteil: what stays private and what is Betriebsausgabe. */
 function PrivateShareNote({
   line,
@@ -295,6 +298,7 @@ function PrivateShareNote({
 }) {
   const split = splitExpenseLine(line, treatment, smallBusiness);
   const noVatShare = treatment !== "none" && !smallBusiness && line.taxCents !== 0 && line.businessShareBp < MIN_BUSINESS_SHARE_FOR_VAT_BP && split.deductibleCents !== 0;
+  const notice = split.deductibleCents !== 0 && !noVatShare && line.businessShareBp > 0;
   if (isCapitalized(line.category)) {
     // capitalized in full; the share applies to the AfA (carried into the asset), the VAT of the private part is private
     return (
@@ -307,6 +311,7 @@ function PrivateShareNote({
             · Vorsteuer {formatCents(split.deductibleCents)} · USt. privat {formatCents(split.privateCents)}
           </>
         )}
+        {notice && <span className="block">{NOTICE_HINT}</span>}
       </p>
     );
   }
@@ -315,6 +320,7 @@ function PrivateShareNote({
       {formatBp(FULL_BUSINESS_SHARE_BP - line.businessShareBp)} privat: {formatCents(split.privateCents)} · Betriebsausgabe{" "}
       {formatCents(split.costCents)}
       {treatment !== "none" && !smallBusiness && <> · Vorsteuer {formatCents(split.deductibleCents)}</>}
+      {notice && <span className="block">{NOTICE_HINT}</span>}
       {noVatShare && (
         <span className="block text-warning">
           Unter 10 % betrieblicher Nutzung ist kein Vorsteuerabzug möglich (§ 12 Abs 2 UStG) – ggf. „VSt. %“ auf 0 setzen.

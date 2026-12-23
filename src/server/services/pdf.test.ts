@@ -14,7 +14,7 @@ import {
   renderDocumentPdfWith,
   resolveTemplate,
 } from "./pdf";
-import { updateSettings } from "./settings";
+import { updateSettings } from "./settings-write";
 
 const seller = {
   companyName: "Muster GmbH",

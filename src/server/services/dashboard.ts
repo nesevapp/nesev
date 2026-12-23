@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, gte, inArray, lt, ne, sql } from "drizzle-orm";
+import { businessDisposalOf } from "../../shared/assets";
 import { todayIso } from "../../shared/dates";
 import { missingSellerFields } from "../../shared/seller";
 import type { DocumentStatus, DocumentType } from "../../shared/documents";
@@ -7,6 +8,7 @@ import type { SmallBusinessLimit } from "../../shared/small-business";
 import type { DbOrTx } from "../db/client";
 import { clients, documents, expenseLines, expenses, settings } from "../db/schema";
 import { afaEntries, ASSET_CATEGORY, monthlyAfa } from "./assets";
+import { loadAssetSales, manualSales } from "./asset-sales";
 import { creditedCentsSql, invoicePaymentStates, openCentsSql } from "./bank";
 import { getSmallBusinessLimit } from "./small-business";
 import { loadTaxStatus } from "./tax-status";
@@ -14,7 +16,9 @@ import type { TaxStatusTimeline } from "../../shared/tax-status";
 
 // Dashboard aggregation (GET /api/dashboard?year=). All sums are integer cents.
 // - Revenue = net of non-draft invoices minus net of non-draft credit notes (credit notes store
-//   positive amounts), bucketed by issueDate.
+//   positive amounts), bucketed by issueDate, plus fixed assets sold without a nesev invoice (by disposal date;
+//   nothing for one with less than 50 % business use, like in the EAR): their write-off is in the expenses below, so the result shows both sides. A sale
+//   with a linked invoice is already in the invoices (in full, also with less than 50 % business use).
 // - Open invoices = final/sent invoices with something left to pay (gross − credit notes − bank payments > 0);
 //   overdue = those with dueDate < today (see isOverdue). Their sums are that open amount.
 // - Paid = invoices by paidAt, gross minus credit notes (an invoice settled by credit note brought in nothing).
@@ -142,6 +146,10 @@ function monthlyRevenue(db: DbOrTx, years: number[]): Map<number, number[]> {
     const [y, m] = r.ym.split("-").map(Number);
     const bucket = out.get(y!);
     if (bucket) bucket[m! - 1] = r.cents;
+  }
+  for (const s of manualSales(loadAssetSales(db))) {
+    const bucket = out.get(Number(s.disposalDate.slice(0, 4)));
+    if (bucket) bucket[Number(s.disposalDate.slice(5, 7)) - 1]! += businessDisposalOf(s.proceedsCents, s.businessShareBp);
   }
   return out;
 }

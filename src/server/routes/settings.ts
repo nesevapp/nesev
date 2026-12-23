@@ -10,7 +10,8 @@ import { db } from "../db";
 import { sniffLogo, svgProblem } from "../lib/logo-file";
 import { ASSETS_DIR, DATA_DIR } from "../lib/paths";
 import { validate } from "../lib/validate";
-import { getSettings, numberingOverview, settingsTaxStatusConflict, updateNumbering, updateSettings } from "../services/settings";
+import { getSettings, numberingOverview, settingsTaxStatusConflict, updateNumbering } from "../services/settings";
+import { updateSettings } from "../services/settings-write";
 
 const MAX_LOGO_BYTES = 5 * 1024 * 1024;
 const TYPE_ERROR = "Nur PNG, JPG, SVG oder WebP erlaubt";

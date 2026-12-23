@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { type Control, useForm, useFormContext, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
@@ -561,23 +561,32 @@ function GeneratedInvoices({ recurring }: { recurring: Recurring }) {
           </TableHeader>
           <TableBody>
             {recurring.invoices.map((d) => (
-              <TableRow key={d.id}>
-                <TableCell>
-                  <Link {...docLink("invoice", d.id)} className="font-medium tabular underline-offset-4 hover:underline">
-                    {d.number ?? "Entwurf"}
-                  </Link>
-                </TableCell>
-                <TableCell className="tabular">{formatDate(d.issueDate)}</TableCell>
-                <TableCell className="tabular text-muted-foreground">
-                  {d.servicePeriodStart ? `${formatDate(d.servicePeriodStart)}–${formatDate(d.servicePeriodEnd)}` : "–"}
-                </TableCell>
-                <TableCell className={d.overdue ? "tabular text-danger" : "tabular"}>{formatDate(d.dueDate)}</TableCell>
-                <TableCell className="text-right tabular">{formatCents(d.grossCents)}</TableCell>
-                <TableCell>
-                  <StatusBadge status={d.status} overdue={d.overdue} />
-                  {d.paidAt && <span className="ml-2 text-xs text-muted-foreground tabular">{formatDate(d.paidAt)}</span>}
-                </TableCell>
-              </TableRow>
+              <Fragment key={d.id}>
+                <TableRow className={d.zmWarning ? "border-b-0" : undefined}>
+                  <TableCell>
+                    <Link {...docLink("invoice", d.id)} className="font-medium tabular underline-offset-4 hover:underline">
+                      {d.number ?? "Entwurf"}
+                    </Link>
+                  </TableCell>
+                  <TableCell className="tabular">{formatDate(d.issueDate)}</TableCell>
+                  <TableCell className="tabular text-muted-foreground">
+                    {d.servicePeriodStart ? `${formatDate(d.servicePeriodStart)}–${formatDate(d.servicePeriodEnd)}` : "–"}
+                  </TableCell>
+                  <TableCell className={d.overdue ? "tabular text-danger" : "tabular"}>{formatDate(d.dueDate)}</TableCell>
+                  <TableCell className="text-right tabular">{formatCents(d.grossCents)}</TableCell>
+                  <TableCell>
+                    <StatusBadge status={d.status} overdue={d.overdue} />
+                    {d.paidAt && <span className="ml-2 text-xs text-muted-foreground tabular">{formatDate(d.paidAt)}</span>}
+                  </TableCell>
+                </TableRow>
+                {d.zmWarning && (
+                  <TableRow className="hover:bg-transparent">
+                    <TableCell colSpan={6} className="pt-0 text-xs whitespace-normal text-warning">
+                      <p className="sticky left-2 max-w-prose">{d.zmWarning}</p>
+                    </TableCell>
+                  </TableRow>
+                )}
+              </Fragment>
             ))}
           </TableBody>
         </Table>

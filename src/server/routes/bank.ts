@@ -125,7 +125,7 @@ const app = new Hono()
     (c) => {
       const { accountId, mode } = c.req.valid("json");
       const effective = mode ?? (accountId ? requireAccount(db, accountId).autoMatch : "safe");
-      return c.json({ matched: autoMatch(db, { mode: effective, accountId }) });
+      return c.json(autoMatch(db, { mode: effective, accountId }));
     },
   )
   /** Open invoices (direction=in) or expenses (out) for the manual matching dialog, scored against a transaction. */
