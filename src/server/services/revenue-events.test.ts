@@ -169,5 +169,5 @@ describe("credit notes after a payment (cash basis)", () => {
       // money: what came in minus what went out (or was set off)
       expect(all.reduce((t, e) => t + e.amountCents, 0)).toBe(inv.grossCents - credited);
     }
-  });
+  }, 60_000); // 250 databases: over 5 s on a slow CI runner
 });
