@@ -511,6 +511,39 @@ describe("ZM and cancelled invoices", () => {
     expect([total(db, "2026-Q1"), total(db, "2026-Q2")]).toEqual([200000, -100000]);
     expect([warned("2026-Q1"), warned("2026-Q2"), warned("2026-Q3")]).toEqual([1, 1, 0]);
   });
+
+  test("storno by several credit notes: only once they add up to the whole invoice", () => {
+    const { db, de, doc } = setup();
+    const march = { ...eu(de.id), servicePeriodStart: "2026-03-01", servicePeriodEnd: "2026-03-31" };
+    const inv = doc([{ net: 100000 }], { ...march, issueDate: "2026-04-02" });
+    const credit = (net: number, number: string, issueDate: string) => doc([{ net }], { ...eu(de.id), type: "credit_note", number, parentId: inv.id, issueDate });
+    credit(60000, "GS-1", "2026-03-31"); // still in the quarter of the service
+    doc([{ net: 100000 }], { ...march, number: "RE-NEU", issueDate: "2026-04-05" });
+    const warned = (key: string) => computeZm(db, parsePeriod(key)!).warnings.filter((w) => w.includes("stornieren zusammen"));
+    expect(warned("2026-Q1")).toEqual([]);
+    credit(40000, "GS-2", "2026-04-05");
+    // Q1: 1,000 − 600 + 1,000; Q2: −400
+    expect([total(db, "2026-Q1"), total(db, "2026-Q2")]).toEqual([140000, -40000]);
+    for (const key of ["2026-Q1", "2026-Q2"]) {
+      expect(warned(key)).toHaveLength(1);
+      expect(warned(key)[0]).toContain(`GS-1 und GS-2 stornieren zusammen ${inv.number}, und RE-NEU hat dasselbe Leistungsdatum`);
+    }
+    expect(warned("2026-Q1")[0]).toContain("nesev zählt GS-2 am 05.04.2026");
+  });
+
+  test("reissued to another client: same amount and service, since the storno; not two clients with the same fee", () => {
+    const { db, de, doc } = setup();
+    const fr = db.insert(clients).values({ number: 9, name: "Paris SARL", country: "FR", uid: "FR12345678901" }).returning().get();
+    const service = { servicePeriodStart: "2026-03-01", servicePeriodEnd: "2026-03-31" };
+    const inv = doc([{ net: 100000 }], { ...eu(de.id), ...service, issueDate: "2026-04-01" });
+    doc([{ net: 100000 }], { ...eu(fr.id), ...service, issueDate: "2026-04-01" }); // the same monthly fee
+    doc([{ net: 100000 }], { ...eu(de.id), type: "credit_note", number: "GS-1", parentId: inv.id, issueDate: "2026-04-10" });
+    const warned = (key: string) => computeZm(db, parsePeriod(key)!).warnings.filter((w) => w.includes("GS-1 storniert"));
+    doc([{ net: 90000 }], { ...eu(fr.id), ...service, issueDate: "2026-04-11" }); // another amount
+    expect([warned("2026-Q1"), warned("2026-Q2")]).toEqual([[], []]);
+    doc([{ net: 100000 }], { ...eu(fr.id), ...service, number: "RE-FR", issueDate: "2026-04-10" });
+    for (const key of ["2026-Q1", "2026-Q2"]) expect(warned(key)[0]).toContain("RE-FR an Paris SARL hat denselben Betrag und dasselbe Leistungsdatum");
+  });
 });
 
 describe("EAR", () => {

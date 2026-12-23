@@ -37,7 +37,7 @@ import type { DbOrTx } from "../db/client";
 import { bankMatches, bankTransactions, clients, documentItems, documents, expenseLines, expenses } from "../db/schema";
 import { businessDisposalOf, disposalBookValueKz, formatAssetNumber, GWG_LIMIT_CENTS, HALF_BUSINESS_SHARE_BP, isBusinessProperty } from "../../shared/assets";
 import { type AssetSale, type IncompleteSale, loadAssetSales, manualSales, manualSaleVatDate, splitAssetParts, toIncompleteSale } from "./asset-sales";
-import { afaEntries, ASSET_CATEGORY, assetCreditText, expensesWithoutAsset, monthlyAfa } from "./assets";
+import { afaEntries, ASSET_CATEGORY, assetCreditText, type DeductedTwice, expensesDeductedTwice, expensesWithoutAsset, monthlyAfa } from "./assets";
 import { csvAmount, toCsv } from "./export";
 import { getSettings } from "./settings";
 import { smallBusinessChangeNote, type TaxStatusTimeline } from "../../shared/tax-status";
@@ -1185,21 +1185,41 @@ export function normalizeUid(uid: string): string {
 }
 
 /**
- * An invoice cancelled in full and issued again for the same service: the new one counts in the period of the service, the
- * storno at its own date, so one period has the service twice and the other a negative amount. It may also be a refund and
- * a second service of the same day, so this only warns, in both periods.
+ * An invoice cancelled in full (by one credit note or several) and issued again for the same service: the new one counts in
+ * the period of the service, the storno at its own date, so one period has the service twice and the other a negative
+ * amount. "Again" = same service date and
+ * - the same client (UID or name), issued since the first invoice, or
+ * - another client with the same amount, issued since the cancellation (two clients with the same monthly fee are normal).
+ * It may also be a refund and a second service of the same day, so this only warns, in both periods.
  */
 function replacedInvoiceWarnings(docs: readonly LoadedDoc[], period: TaxPeriod): string[] {
   const invoices = docs.filter((d) => d.ref.type === "invoice" && d.ref.taxMode === "EU_REVERSE_CHARGE");
-  const byId = new Map(invoices.map((d) => [d.ref.id, d]));
-  const clientOf = (d: LoadedDoc) => normalizeUid(d.ref.clientUid) || d.ref.clientName;
-  return docs.flatMap((cn) => {
-    const old = cn.ref.type === "credit_note" && cn.parentId != null ? byId.get(cn.parentId) : undefined;
-    if (!old || cn.totals.grossCents !== old.totals.grossCents || inRange(cn.ref.serviceDate, period) === inRange(old.ref.serviceDate, period)) return [];
-    const again = invoices.find((d) => d.ref.id !== old.ref.id && d.ref.issueDate >= old.ref.issueDate && d.ref.serviceDate === old.ref.serviceDate && clientOf(d) === clientOf(old));
+  const creditsOf = new Map<number, LoadedDoc[]>();
+  for (const d of docs) if (d.ref.type === "credit_note" && d.parentId != null) creditsOf.set(d.parentId, [...(creditsOf.get(d.parentId) ?? []), d]);
+  const gross = (list: readonly LoadedDoc[]) => list.reduce((t, d) => t + d.totals.grossCents, 0);
+  const cancelled = (d: LoadedDoc) => d.totals.grossCents > 0 && gross(creditsOf.get(d.ref.id) ?? []) === d.totals.grossCents;
+  const sameClient = (a: LoadedDoc, b: LoadedDoc) => {
+    const uid = normalizeUid(a.ref.clientUid);
+    return (uid !== "" && uid === normalizeUid(b.ref.clientUid)) || a.ref.clientName.trim().toLowerCase() === b.ref.clientName.trim().toLowerCase();
+  };
+  return invoices.filter(cancelled).flatMap((old) => {
+    const credits = creditsOf.get(old.ref.id)!;
+    const elsewhere = credits.filter((c) => inRange(c.ref.serviceDate, period) !== inRange(old.ref.serviceDate, period));
+    if (!elsewhere.length) return [];
+    const since = credits.map((c) => c.ref.issueDate).sort()[0]!;
+    const candidates = invoices.filter((d) => {
+      if (d === old || d.ref.serviceDate !== old.ref.serviceDate) return false;
+      return sameClient(d, old) ? d.ref.issueDate >= old.ref.issueDate : d.totals.grossCents === old.totals.grossCents && d.ref.issueDate >= since;
+    });
+    const again = candidates.find((d) => !cancelled(d)) ?? candidates[0];
     if (!again) return [];
+    const list = (x: string[]) => (x.length > 1 ? `${x.slice(0, -1).join(", ")} und ${x.at(-1)}` : x[0]!);
+    const many = credits.length > 1;
+    const counted = list([...new Set(elsewhere.map((c) => formatDate(c.ref.serviceDate)))]);
+    const which = many ? list(elsewhere.map((c) => c.ref.number)) : "sie";
+    const match = sameClient(again, old) ? "hat dasselbe Leistungsdatum" : `an ${again.ref.clientName} hat denselben Betrag und dasselbe Leistungsdatum`;
     return [
-      `${cn.ref.number} storniert ${old.ref.number}, und ${again.ref.number} hat dasselbe Leistungsdatum. Ist das nur eine korrigierte Rechnung für dieselbe Leistung, gehört die Gutschrift in den Zeitraum der Leistung (${formatDate(old.ref.serviceDate)}). nesev zählt sie am ${formatDate(cn.ref.serviceDate)}: Dann ist die Leistung in einem Zeitraum doppelt und im anderen abgezogen. Trag die Beträge in diesem Fall direkt in FinanzOnline richtig ein.`,
+      `${list(credits.map((c) => c.ref.number))} ${many ? "stornieren zusammen" : "storniert"} ${old.ref.number}, und ${again.ref.number} ${match}. Ist das nur eine korrigierte Rechnung für dieselbe Leistung, ${many ? "gehören die Gutschriften" : "gehört die Gutschrift"} in den Zeitraum der Leistung (${formatDate(old.ref.serviceDate)}). nesev zählt ${which} am ${counted}: Dann ist die Leistung in einem Zeitraum doppelt und im anderen abgezogen. Trag die Beträge in diesem Fall direkt in FinanzOnline richtig ein.`,
     ];
   });
 }
@@ -1331,6 +1351,8 @@ export interface EarReport {
   incompleteSales: IncompleteSale[];
   /** expenses of the year booked as GWG above the limit (each line also a warning) */
   gwgOverLimit: { id: number; number: string }[];
+  /** expenses deducted at once and again through their assets' AfA, if either counts in the year (each also a warning) */
+  deductedTwice: DeductedTwice[];
 }
 
 export function computeEar(source: TaxSource, year: number, options: EarOptions = {}): EarReport {
@@ -1413,9 +1435,11 @@ export function computeEar(source: TaxSource, year: number, options: EarOptions 
   };
   const privateBy = new Map<string, EarPrivateRow>();
   const gwgInYear = new Set<number>();
+  const expensedInYear = new Set<number>();
   for (const e of expensePaymentEvents(data)) {
     if (e.date < from || e.date > to) continue;
     if (e.category === ASSET_CATEGORY) continue; // capitalized: counts through the AfA below
+    expensedInYear.add(e.expense.id);
     if (e.category === GWG_CATEGORY) gwgInYear.add(e.expense.id);
     // Nettomethode: business share of net + non-deductible tax; Kleinunternehmer (at the Belegdatum): no Vorsteuer
     // at all. The Privatanteil is no Betriebsausgabe (Privatentnahme), listed separately.
@@ -1523,6 +1547,9 @@ export function computeEar(source: TaxSource, year: number, options: EarOptions 
     }
     warnings.push(`${e.number || e.supplierName}: Anlagegut (${formatCents(e.netCents)} netto) nicht als Ausgabe enthalten, aber noch nicht im Anlagenverzeichnis — im Anlagenverzeichnis anlegen, damit die AfA berücksichtigt wird.`);
   }
+  const afaIds = new Set(afa.map((a) => a.id));
+  const twice = expensesDeductedTwice(db, status).filter((e) => expensedInYear.has(e.id) || e.assets.some((a) => afaIds.has(a.id)));
+  warnings.push(...twice.map((e) => e.warning));
   // GWG lines above the limit are expensed in full like the user booked them, but they should be capitalized
   // (§ 13 EStG: Anschaffungskosten = net + non-deductible VAT; Kleinunternehmer: gross).
   const gwgOverLimit = new Map<number, string>();
@@ -1615,6 +1642,7 @@ export function computeEar(source: TaxSource, year: number, options: EarOptions 
     warnings: [...warnings, ...incompleteExpenseWarning(data, from, to)],
     incompleteSales: incomplete,
     gwgOverLimit: [...gwgOverLimit].map(([id, number]) => ({ id, number })),
+    deductedTwice: twice,
   };
 }
 

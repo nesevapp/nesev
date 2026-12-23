@@ -15,11 +15,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import {
+  type AffectedFiling,
   apiErrorMessage,
   isConflict,
   type TaxFiling,
   type TaxFilingKind,
   type TaxFilingStatus,
+  taxFilingEffectsQuery,
   taxFilingStatusQuery,
   useCreateTaxFiling,
   useReopenTaxFiling,
@@ -231,6 +233,52 @@ function keyFigure(kind: TaxFilingKind, figures: FilingFigures) {
   return find(kind === "uva" ? "095" : "total");
 }
 
+/** Waits for the answer before the user confirms, but never keeps them from going on when it fails. */
+const useEffects = (kind: TaxFilingKind, period: string, euIn021 = false) => useQuery(taxFilingEffectsQuery(kind, period, euIn021));
+
+/** Other filed reports that filing or reopening this one changes; nothing if there are none. */
+function EffectsNote({ query: { data, isPending, isError }, reopen }: { query: ReturnType<typeof useEffects>; reopen: boolean }) {
+  if (isPending) return <p className="text-sm text-muted-foreground">Auswirkung auf andere abgegebene Meldungen wird geprüft …</p>;
+  if (isError) return <p className="text-sm text-warning">Ob sich dadurch andere abgegebene Meldungen ändern, konnte nicht geprüft werden. Bitte danach ansehen.</p>;
+  const changed = data.filter((f) => !f.restored);
+  const restored = data.filter((f) => f.restored);
+  const list = (items: AffectedFiling[]) => (
+    <ul className="mt-1 list-disc space-y-0.5 pl-4">
+      {items.map((f) => (
+        <li key={f.text}>{f.text}</li>
+      ))}
+    </ul>
+  );
+  return (
+    <>
+      {changed.length > 0 && (
+        <div role="alert" className="rounded-md border border-warning-border bg-warning-muted px-3 py-2 text-sm text-warning">
+          <p>Das ändert auch {changed.length === 1 ? "eine andere abgegebene Meldung" : "andere abgegebene Meldungen"}:</p>
+          {list(changed)}
+          <p className="mt-1">
+            {reopen
+              ? "nesev rechnet dort mit den Werten aus dieser Abgabe. Markierst du die Berichtigung wieder als abgegeben, wird neu gerechnet. Prüfe die Meldung danach und gib sie berichtigt ab, falls sie dann noch abweicht."
+              : "Die Meldung weicht dann von der Abgabe ab. Prüfe sie und gib sie berichtigt ab, falls der neue Wert stimmt."}
+          </p>
+        </div>
+      )}
+      {restored.length > 0 && (
+        <div className="rounded-md border bg-muted/30 px-3 py-2 text-sm">
+          <p>Danach {restored.length === 1 ? "stimmt diese Meldung" : "stimmen diese Meldungen"} wieder mit der Abgabe überein:</p>
+          {list(restored)}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Success toast; stays longer when other filed reports have changed. */
+function doneToast(text: string, affected: AffectedFiling[]) {
+  const changed = affected.filter((f) => !f.restored);
+  if (!changed.length) return void toast.success(text);
+  toast.warning(text, { description: `Geändert hat sich auch: ${changed.map((f) => f.text).join(", ")}. Bitte dort prüfen.`, duration: 15_000 });
+}
+
 function FileDialog({
   data,
   name,
@@ -252,21 +300,21 @@ function FileDialog({
   const [note, setNote] = useState("");
   // as shown when the dialog was opened: a refetch behind it must not slip in figures nobody looked at
   const [shown] = useState(figures);
-  const create = useCreateTaxFiling((err) => {
-    toast.error(apiErrorMessage(err));
-    // the figures (or the filing state) are newer than this dialog: the hook refetches, the user checks the page
-    if (isConflict(err)) onClose();
+  const create = useCreateTaxFiling({
+    onSuccess: ({ affected }) => doneToast(nothing ? `${name}: keine Meldung nötig, bestätigt` : `${name} als abgegeben markiert`, affected),
+    onError: (err) => toast.error(apiErrorMessage(err)),
   });
+  const effects = useEffects(data.kind, data.period.key, data.kind === "uva" && euIn021);
   const key = keyFigure(data.kind, shown);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     create.mutate(
       { kind: data.kind, periodKey: data.period.key, filedOn, note, euServicesIn021: data.kind === "uva" && euIn021, expected: { ...shown } },
       {
-        onSuccess: () => {
-          toast.success(nothing ? `${name}: keine Meldung nötig, bestätigt` : `${name} als abgegeben markiert`);
-          onClose();
-        },
+        // per call, so a late answer doesn't close a dialog that was opened again meanwhile
+        onSuccess: onClose,
+        // the figures (or the filing state) are newer than this dialog: the hook refetches, the user checks the page
+        onError: (err) => isConflict(err) && onClose(),
       },
     );
   };
@@ -299,6 +347,7 @@ function FileDialog({
               </ul>
             </div>
           )}
+          <EffectsNote query={effects} reopen={false} />
           <div className="grid gap-1.5">
             <Label htmlFor="filed-on">{nothing ? "Bestätigt am" : "Abgegeben am"}</Label>
             <Input id="filed-on" type="date" value={filedOn} max={data.today} onChange={(e) => setFiledOn(e.target.value)} className="tabular" required />
@@ -311,7 +360,7 @@ function FileDialog({
             <Button type="button" variant="outline" onClick={onClose}>
               Abbrechen
             </Button>
-            <Button type="submit" disabled={create.isPending}>
+            <Button type="submit" disabled={create.isPending || effects.isPending}>
               {nothing ? "Keine ZM nötig" : "Als abgegeben markieren"}
             </Button>
           </DialogFooter>
@@ -323,19 +372,15 @@ function FileDialog({
 
 function ReopenDialog({ filing, name, onClose }: { filing: TaxFiling; name: string; onClose: () => void }) {
   const [reason, setReason] = useState("");
-  const reopen = useReopenTaxFiling((err) => toast.error(apiErrorMessage(err)));
+  const reopen = useReopenTaxFiling({
+    onSuccess: ({ affected }) => doneToast(`${name} kann jetzt korrigiert werden`, affected),
+    onError: (err) => toast.error(apiErrorMessage(err)),
+  });
+  const effects = useEffects(filing.kind, filing.periodKey);
   const confirmed = isEmptyZm(filing.kind, filing.figures);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    reopen.mutate(
-      { id: filing.id, reason },
-      {
-        onSuccess: () => {
-          toast.success(`${name} kann jetzt korrigiert werden`);
-          onClose();
-        },
-      },
-    );
+    reopen.mutate({ id: filing.id, reason }, { onSuccess: onClose });
   };
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -349,6 +394,7 @@ function ReopenDialog({ filing, name, onClose }: { filing: TaxFiling; name: stri
           </DialogDescription>
         </DialogHeader>
         <form className="grid gap-4" onSubmit={submit}>
+          <EffectsNote query={effects} reopen />
           <div className="grid gap-1.5">
             <Label htmlFor="reopen-reason">Grund</Label>
             <Textarea id="reopen-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={1000} required placeholder="z. B. Rechnung nachträglich erhalten" />
@@ -357,7 +403,7 @@ function ReopenDialog({ filing, name, onClose }: { filing: TaxFiling; name: stri
             <Button type="button" variant="outline" onClick={onClose}>
               Abbrechen
             </Button>
-            <Button type="submit" disabled={reopen.isPending || !reason.trim()}>
+            <Button type="submit" disabled={reopen.isPending || effects.isPending || !reason.trim()}>
               Zeitraum öffnen
             </Button>
           </DialogFooter>

@@ -102,15 +102,18 @@ function allFigures(db: DbOrTx, filings: readonly TaxFiling[]): FilingFigures[] 
 
 const activeFilings = (db: DbOrTx) => db.select().from(taxFilings).where(isNull(taxFilings.reopenedAt)).all().map(toFiling);
 
+/** "Jahreserklärung 2026 (abgegeben am 10.06.2027; KZ 9234: 5.850,00 € → 0,00 €)" */
+function movedText(f: TaxFiling, moved: readonly FilingComparisonRow[]): string {
+  // name the cause rather than a total that follows from it
+  const m = moved.find((r) => r.key !== "095" && !["summary", "yearResult", "e1"].includes(r.section)) ?? moved[0]!;
+  const when = isEmptyZm(f.kind, f.figures) ? "abgeschlossen" : "abgegeben";
+  if (m.text) return `${filingName(f.kind, f.periodKey)} (${when} am ${formatDate(f.filedOn)}; ${m.label}: ${m.text.reported} → ${m.text.current})`;
+  const name = f.kind === "uva" || (f.kind === "year" && m.label.startsWith("KZ ")) ? m.label.split(" ").slice(0, 2).join(" ") : m.label;
+  return `${filingName(f.kind, f.periodKey)} (${when} am ${formatDate(f.filedOn)}; ${name}: ${formatCents(m.reportedCents)} → ${formatCents(m.currentCents)})`;
+}
+
 function lockMessage(hits: { filing: TaxFiling; moved: FilingComparisonRow[] }[]): string {
-  const list = hits.map(({ filing: f, moved }) => {
-    // name the cause rather than a total that follows from it
-    const m = moved.find((r) => r.key !== "095" && !["summary", "yearResult", "e1"].includes(r.section)) ?? moved[0]!;
-    const when = isEmptyZm(f.kind, f.figures) ? "abgeschlossen" : "abgegeben";
-    if (m.text) return `${filingName(f.kind, f.periodKey)} (${when} am ${formatDate(f.filedOn)}; ${m.label}: ${m.text.reported} → ${m.text.current})`;
-    const name = f.kind === "uva" || (f.kind === "year" && m.label.startsWith("KZ ")) ? m.label.split(" ").slice(0, 2).join(" ") : m.label;
-    return `${filingName(f.kind, f.periodKey)} (${when} am ${formatDate(f.filedOn)}; ${name}: ${formatCents(m.reportedCents)} → ${formatCents(m.currentCents)})`;
-  });
+  const list = hits.map(({ filing, moved }) => movedText(filing, moved));
   const many = hits.length > 1;
   return (
     `Nicht gespeichert: Die Änderung würde ${many ? "bereits abgegebene Meldungen" : "eine bereits abgegebene Meldung"} verändern: ${list.join(", ")}. ` +
@@ -222,19 +225,84 @@ function movedRows(filing: TaxFiling, before: FilingFigures, after: FilingFigure
 /**
  * Hint before finalizing an EU reverse-charge document: its period's UVA is filed (these services aren't in it, so the
  * lock lets the document through), but no ZM is marked as filed, and the document changes that ZM. Null otherwise.
- * `zmDate`: the document's date for the ZM (serviceDateOf in services/tax.ts).
+ * `zmDate`: the document's date for the ZM (serviceDateOf in services/tax.ts). `finalizedAt`: for a document that is
+ * already final, only if it became so after the UVA was marked as filed.
  */
-export function openZmWarning(db: DbOrTx, zmDate: string): string | null {
+export function openZmWarning(db: DbOrTx, zmDate: string, finalizedAt?: string | null): string | null {
   const covers = (f: TaxFilingRow) => {
     const p = parsePeriod(f.periodKey)!;
     return zmDate >= p.from && zmDate <= p.to;
   };
   const filings = db.select().from(taxFilings).where(isNull(taxFilings.reopenedAt)).all().filter(covers);
   const uva = filings.find((f) => f.kind === "uva");
-  if (!uva || filings.some((f) => f.kind === "zm")) return null;
+  if (!uva || filings.some((f) => f.kind === "zm") || (finalizedAt && finalizedAt < uva.createdAt)) return null;
   const zm = filingName("zm", uva.periodKey);
   return `Der Beleg ändert die ${zm}: Die UVA für diesen Zeitraum ist abgegeben, die ZM ist in nesev nicht als abgegeben markiert. Falls du sie schon eingereicht hast, danach berichtigen; sonst muss dieser Umsatz noch hinein. Maßgeblich ist das Ende des Leistungszeitraums, sonst das Belegdatum.`;
 }
+
+// ── Effect of filing and reopening on other filings ─────────────────────────────
+//
+// Filing or reopening a period changes no record, but later years look at it: the Gewinnfreibetrag to add back (KZ 9234)
+// is the one the earlier year was filed with, and the U 1 looks at the filed UVAs. Never refused, because reopening has
+// to be possible at any time; the user is told before (filingEffects) and after (`affected`).
+
+/** Another active filing whose current figures move. */
+export interface AffectedFiling {
+  /** filing, date and the figure that moves (movedText) */
+  text: string;
+  /** afterwards the figures are the reported ones again */
+  restored: boolean;
+}
+
+/** Runs `write` and compares the other active filings before and after it. `reopening`: the filing it reopens. */
+function withEffects<T>(tx: DbOrTx, reopening: number | null, write: () => T): { result: T; affected: AffectedFiling[] } {
+  const others = activeFilings(tx).filter((f) => f.id !== reopening);
+  if (!others.length) return { result: write(), affected: [] };
+  const before = allFigures(tx, others);
+  const result = write();
+  const after = allFigures(tx, others);
+  const affected = others.flatMap((f, i) => {
+    const moved = movedRows(f, before[i]!, after[i]!);
+    return moved.length ? [{ text: movedText(f, moved), restored: changedRows(compareFigures(f.kind, f.figures, after[i]!)).length === 0 }] : [];
+  });
+  return { result, affected };
+}
+
+const DRY_RUN = Symbol("roll back a dry run");
+
+/**
+ * What filing the period now, or reopening it if it is filed, does to other active filings. Does it in a transaction
+ * that is always rolled back.
+ */
+export function filingEffects(db: DbOrTx, q: { kind: TaxFilingKind; period: string; euServicesIn021?: boolean }): AffectedFiling[] {
+  const period = parsePeriod(q.period)!;
+  let affected: AffectedFiling[] = [];
+  try {
+    db.transaction((tx) => {
+      const active = filingsOfKind(tx, q.kind).find((r) => r.periodKey === period.key && !r.reopenedAt);
+      affected = withEffects(tx, active?.id ?? null, () => {
+        if (active) return markReopened(tx, active.id, "");
+        const figures = liveFigures(tx, q.kind, period, q.kind === "uva" && !!q.euServicesIn021);
+        return insertFiling(tx, { kind: q.kind, periodKey: period.key, filedOn: todayIso(), note: "" }, figures);
+      }).affected;
+      throw DRY_RUN;
+    });
+  } catch (err) {
+    if (err !== DRY_RUN) throw err;
+  }
+  return affected;
+}
+
+const insertFiling = (tx: DbOrTx, row: { kind: TaxFilingKind; periodKey: string; filedOn: string; note: string }, figures: FilingFigures): TaxFilingRow =>
+  tx.insert(taxFilings).values({ ...row, figures: figures as unknown as Record<string, unknown> }).returning().get();
+
+const markReopened = (tx: DbOrTx, id: number, reason: string): TaxFilingRow =>
+  tx
+    .update(taxFilings)
+    .set({ reopenedAt: new Date().toISOString(), reopenReason: reason })
+    .where(and(eq(taxFilings.id, id), isNull(taxFilings.reopenedAt)))
+    .returning()
+    .get();
 
 // ── Filing, reopening, status ───────────────────────────────────────────────────
 
@@ -258,7 +326,10 @@ function filingBlocker(kind: TaxFilingKind, period: TaxPeriod, rows: TaxFilingRo
 const filingsOfKind = (db: DbOrTx, kind: TaxFilingKind) =>
   db.select().from(taxFilings).where(eq(taxFilings.kind, kind)).orderBy(asc(taxFilings.id)).all();
 
-export function createTaxFiling(db: DbOrTx, input: TaxFilingCreate, today = todayIso()): TaxFiling {
+/** The filing, and the other active filings whose figures moved with it. */
+export type FiledResult = TaxFiling & { affected: AffectedFiling[] };
+
+export function createTaxFiling(db: DbOrTx, input: TaxFilingCreate, today = todayIso()): FiledResult {
   const period = parsePeriod(input.periodKey)!;
   return db.transaction((tx) => {
     const rows = filingsOfKind(tx, input.kind);
@@ -273,30 +344,19 @@ export function createTaxFiling(db: DbOrTx, input: TaxFilingCreate, today = toda
     const figures = liveFigures(tx, input.kind, period, input.kind === "uva" && input.euServicesIn021);
     // only what the user has seen gets frozen (another tab, an import or the assistant may have changed something)
     if (!sameFigures(input.kind, parseFigures(input.kind, input.expected), figures)) throw conflict("Werte haben sich geändert, bitte neu prüfen.");
-    return toFiling(
-      tx
-        .insert(taxFilings)
-        .values({ kind: input.kind, periodKey: period.key, filedOn: input.filedOn, note: input.note, figures: figures as unknown as Record<string, unknown> })
-        .returning()
-        .get(),
-    );
+    const { result, affected } = withEffects(tx, null, () => insertFiling(tx, { kind: input.kind, periodKey: period.key, filedOn: input.filedOn, note: input.note }, figures));
+    return { ...toFiling(result), affected };
   });
 }
 
 /** „Korrigieren“: unlocks the period. The filing stays in the history; the corrected one is filed as a new row. */
-export function reopenTaxFiling(db: DbOrTx, id: number, reason: string): TaxFiling {
+export function reopenTaxFiling(db: DbOrTx, id: number, reason: string): FiledResult {
   return db.transaction((tx) => {
     const row = tx.select().from(taxFilings).where(eq(taxFilings.id, id)).get();
     if (!row) throw new HTTPException(404, { message: "Meldung nicht gefunden" });
     if (row.reopenedAt) throw conflict("Diese Meldung wurde bereits zur Korrektur geöffnet.");
-    return toFiling(
-      tx
-        .update(taxFilings)
-        .set({ reopenedAt: new Date().toISOString(), reopenReason: reason })
-        .where(and(eq(taxFilings.id, id), isNull(taxFilings.reopenedAt)))
-        .returning()
-        .get(),
-    );
+    const { result, affected } = withEffects(tx, id, () => markReopened(tx, id, reason));
+    return { ...toFiling(result), affected };
   });
 }
 

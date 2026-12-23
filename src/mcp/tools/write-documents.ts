@@ -126,9 +126,11 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ToolContext) 
       annotations: CHANGES_STATE,
     },
     async ({ id }) => {
+      const { warnings } = await call(ctx.api.documents[":id"]["finalize-warnings"].$get({ param: idParam(id) }));
       const doc = await call(ctx.api.documents[":id"].finalize.$post({ param: idParam(id) }));
       const pdfNote = doc.pdfPath ? "" : " Achtung: Das PDF konnte nicht erzeugt werden (in der Web-App erneut öffnen).";
-      return withDetail(ctx, id, `Finalisiert: ${doc.number}.${pdfNote}`);
+      const d = await withDetail(ctx, id, [`Finalisiert: ${doc.number}.${pdfNote}`, ...warnings.map((w) => `Hinweis: ${w}`)].join("\n"));
+      return { text: d.text, data: { ...d.data, finalizeHints: warnings } };
     },
   );
 

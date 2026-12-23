@@ -376,9 +376,14 @@ describe("write tools", () => {
     expect(existsSync(fin.data.pdf.path)).toBe(true);
     expect(fin.text).toContain(`Finalisiert: ${fin.data.number}`);
 
-    const second = await callTool("create_invoice_draft", { clientId, items: [{ title: "Nachtrag", quantity: 1, unit: "Pauschal", unitPrice: 50 }] });
+    const second = await callTool("create_invoice_draft", { clientId, taxMode: "SMALL_BUSINESS", items: [{ title: "Nachtrag", quantity: 1, unit: "Pauschal", unitPrice: 50 }] });
     const fin2 = await callTool("finalize_document", { id: second.data.id });
     expect(seq(fin2.data.number)).toBe(maxSeq + 2);
+    // the hints of the finalize dialog: on the draft and in the result
+    expect(second.data.finalizeHints.join()).toContain("Laut Steuerstatus gilt");
+    expect(fin2.data.finalizeHints).toEqual(second.data.finalizeHints);
+    expect(fin2.text).toContain("Hinweis: Laut Steuerstatus gilt");
+    expect(fin.data.finalizeHints).toEqual([]);
 
     const locked = await callTool("update_document_draft", { id: invoiceId, title: "geändert" });
     expect(locked.isError).toBe(true);
@@ -719,6 +724,10 @@ describe("record tools (updates, fixed costs, assets)", () => {
     const created = await callTool("create_expense", { supplierName: "Office Shop", issueDate: `${year}-03-02`, lines: [{ category: "buero", net: 100 }] });
     const id = created.data.id;
 
+    // the deductible share follows the category: no input VAT on car leasing
+    const car = await callTool("create_expense", { supplierName: "Autobank", issueDate: `${year}-03-02`, lines: [{ category: "kfz_leasing", net: 100 }] });
+    expect(car.data.lines[0]).toMatchObject({ deductiblePercent: 0, deductibleVat: { cents: 0 }, businessExpense: { cents: 12000 } });
+
     const cat = await callTool("update_expense", { id, supplierInvoiceNumber: "R-1", category: "werbung" });
     expect(cat.isError).toBeFalsy();
     expect(cat.data).toMatchObject({ supplierInvoiceNumber: "R-1", supplier: "Office Shop", net: { cents: 10000 }, tax: { cents: 2000 } });
@@ -871,6 +880,13 @@ describe("record tools (updates, fixed costs, assets)", () => {
     expect(fromExpense.data.schedule[0]).toMatchObject({ year, afa: { cents: 12500 } });
     expect(fromExpense.data.schedule.reduce((s: number, y: Data) => s + y.afa.cents, 0)).toBe(100000);
     expect((await callTool("create_asset", { expenseId: e.data.id, usefulLifeYears: 4 })).text).toContain("schon vollständig als Anlagen erfasst");
+
+    // the category moved away from anlagen: deducted at once and through the AfA
+    const moved = await callTool("update_expense", { id: e.data.id, category: "hardware_gwg" });
+    expect(moved.data.warning).toContain(`Abschreibung von ${fromExpense.data.number} `);
+    expect(moved.text).toContain("Achtung: Die Kosten zählen doppelt");
+    expect(moved.data.assets).toMatchObject([{ id: fromExpense.data.id }]);
+    expect((await callTool("update_expense", { id: e.data.id, category: "anlagen" })).data.warning).toBeNull();
 
     const chair = await callTool("create_asset", { name: "Bürostuhl", cost: "1.500,00", acquisitionDate: `${year}-03-01`, usefulLifeYears: 10 });
     expect(chair.data).toMatchObject({ inServiceDate: `${year}-03-01`, annualAfa: { cents: 15000 }, halfYearFirst: false, gwg: false, expense: null });

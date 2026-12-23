@@ -47,7 +47,10 @@ import { cityLine, DOC_CONFIG } from "./config";
 export function DocumentView({ doc }: { doc: Document }) {
   const config = DOC_CONFIG[doc.type];
   const { data: settings } = useQuery(settingsQuery);
-  const changeStatus = useChangeDocumentStatus();
+  const changeStatus = useChangeDocumentStatus({
+    onSuccess: () => toast.success("Status aktualisiert"),
+    onError: (err) => toast.error(apiErrorMessage(err)),
+  });
   const derive = useDeriveAndOpen();
   const remind = useRemindAndOpen();
   const [paidOpen, setPaidOpen] = useState(false);
@@ -64,13 +67,7 @@ export function DocumentView({ doc }: { doc: Document }) {
   const runAction = (action: StatusAction, opts: { removeAllocations?: boolean } = {}) =>
     changeStatus.mutate(
       { id: doc.id, json: { action, ...opts } },
-      {
-        onSuccess: () => {
-          setResetOpen(false);
-          toast.success("Status aktualisiert");
-        },
-        onError: (err) => toast.error(apiErrorMessage(err)),
-      },
+      { onSuccess: () => setResetOpen(false) },
     );
 
   const onAction = (action: StatusAction) => {

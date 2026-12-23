@@ -280,12 +280,21 @@ Sources: form E 1a 2025 with its Ausfüllhilfe E 2, BMF schema and „Prüfungen
     interest income are „übrige Erträge“ (E 2 2025 Anm. 23). nesev can't record them, so profit, Gewinnfreibetrag and the
     E 1 file would be too low; the E1a card says so and that the return then has to be typed in by hand.
 47. **Kennzahlen nesev doesn't separate.** Interest on business loans belongs in KZ 9220 (Anm. 45), maintenance of an
-    own business building in 9150 (Anm. 33.1, buildings only); both end up in 9230 (Anm. 53). „Miete, Pacht & Leasing“ is KZ 9180,
+    own business building in 9150 (Anm. 33.1, buildings only); both end up in 9230 (Anm. 53). „Miete & Pacht“ is KZ 9180,
     which is rent, lease and leasing without heating, electricity, cleaning and Betriebskosten (Anm. 37): those have the
     category „Betriebskosten & Energie“ (9230). Costs booked under the category when it was still called „Miete &
     Betriebskosten“ stay in 9180 until they are moved. „Provisionen & Lizenzgebühren“ is
-    KZ 9190 (Anm. 38). Open: whether software subscriptions are Lizenzgebühren (9190) or other costs; nesev has them in
+    KZ 9190 (Anm. 38). „Kfz-Leasing“ is KZ 9180 too, not 9170 (Anm. 36), but a category of its own: like every car cost it has
+    no input VAT by default (§ 12 Abs 2 Z 2 lit b UStG names Anschaffung, Miete and Betrieb of cars; Z 2a lets it in for
+    0 g CO2/km), and it isn't a cost of the home. Not computed: the Leasingaktivposten and the limit for expensive cars. Open: whether software subscriptions are Lizenzgebühren (9190) or other costs; nesev has them in
     9230. The profit is the same either way.
+
+48. **Erwerbsschwelle of a Kleinunternehmer** (Art. 1 Abs 4–6 UStG, Anhang Binnenmarkt; leaflet U 1a 2025 point 21). Goods
+    from other EU countries are an ig. Erwerb only if they exceeded 11.000 € net in the previous year or do so this year,
+    from the purchase that crosses it on. Services, new vehicles and excise goods (alcohol, tobacco, energy) don't count;
+    the last two are always taxed. Waiving the threshold binds for two years, and using a UID applied for on that ground
+    is a waiver. nesev only explains: it knows neither a waiver nor which purchases were goods. The checklist therefore adds
+    up everything from EU suppliers without reverse charge, as recorded (with foreign VAT if booked gross), from 8.800 € on.
 
 ## UVA: open questions
 

@@ -13,22 +13,16 @@ import { apiErrorMessage, documentPaymentsQuery, useChangeDocumentStatus } from 
 export function MarkPaidDialog({ invoice, onClose }: { invoice: { id: number; number: string | null; grossCents: number }; onClose: () => void }) {
   const [paidAt, setPaidAt] = useState(todayIso());
   const { data: payments } = useQuery(documentPaymentsQuery(invoice.id));
-  const changeStatus = useChangeDocumentStatus();
+  const changeStatus = useChangeDocumentStatus({
+    onSuccess: (doc) => toast.success(`${doc.number ?? "Rechnung"} als bezahlt markiert`),
+    onError: (err) => toast.error(`${invoice.number ?? "Rechnung"}: ${apiErrorMessage(err)}`),
+  });
   const openCents = payments?.openCents ?? invoice.grossCents;
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!paidAt) return;
-    changeStatus.mutate(
-      { id: invoice.id, json: { action: "paid", paidAt } },
-      {
-        onSuccess: () => {
-          toast.success(`${invoice.number ?? "Rechnung"} als bezahlt markiert`);
-          onClose();
-        },
-        onError: (err) => toast.error(apiErrorMessage(err)),
-      },
-    );
+    changeStatus.mutate({ id: invoice.id, json: { action: "paid", paidAt } }, { onSuccess: onClose });
   };
 
   return (

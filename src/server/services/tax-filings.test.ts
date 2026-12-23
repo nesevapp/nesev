@@ -10,19 +10,20 @@ import { parsePeriod, type VatBasis } from "../../shared/tax-report";
 import { importCommitSchema } from "../../shared/schemas/document-import";
 import { createTestDb, type Db, type DbOrTx } from "../db/client";
 import { bankAccounts, bankMatches, bankTransactions, clients, documentItems, documents, expenses, fixedAssets, numberSequences, taxFilings } from "../db/schema";
-import { createAsset, deleteAsset, updateAsset } from "./assets";
+import { createAsset, deleteAsset, disposeAsset, updateAsset } from "./assets";
 import { applyMatch, autoMatch, removeDocumentAllocations, unmatch } from "./bank-matching";
 import { updateClient } from "./client-write";
 import { commitImport as commitDocumentImport, stageImportFile, undoImport } from "./document-import";
 import { changeStatus, createCreditNote, createDocument, finalizeDocument, finalizeWarnings, getDocument } from "./documents";
 import { createExpense, deleteExpense, setExpensePaid, updateExpense } from "./expenses";
-import { createRecurring, runDueRecurring } from "./recurring";
+import { createRecurring, getRecurring, runDueRecurring } from "./recurring";
 import { updateSettings } from "./settings-write";
 import * as tax from "./tax";
-import { createTaxFiling, FilingLockError, guardEach, guardFilings, listTaxFilings, reopenTaxFiling, taxFilingStatus } from "./tax-filings";
+import { createTaxFiling, filingEffects, FilingLockError, guardEach, guardFilings, listTaxFilings, reopenTaxFiling, taxFilingStatus } from "./tax-filings";
 import { listTaxStatusPeriods } from "./tax-status";
 import { createTaxStatusPeriod, deleteTaxStatusPeriod, setTaxStatus, updateTaxStatusPeriod } from "./tax-status-write";
-import { computeYearEnd } from "./tax-years";
+import { patchAnswers } from "./tax-answers";
+import { computeYearEnd, taxYearView } from "./tax-years";
 import { seedSeller } from "./test-seller";
 import { computeU1, u1View } from "./u1";
 
@@ -525,4 +526,106 @@ test("finalizing an EU invoice into a period with a filed UVA but no ZM warns; a
   const late = draft(50000, "2026-04-10", de.id);
   db.update(documents).set({ servicePeriodStart: "2026-03-01", servicePeriodEnd: "2026-03-31" }).where(eq(documents.id, late.id)).run();
   blocked(db, () => finalizeDocument(db, late.id), "ZM 1. Quartal 2026");
+});
+
+test("the ZM hint also reaches documents finalized without the dialog: recurring invoices and imports", async () => {
+  const { db, de, invoice, file } = setup();
+  invoice(50_000, "2026-02-10", de.id); // before the UVA is filed: nothing to warn about later
+  const recurring = () =>
+    createRecurring(db, {
+      name: "Hosting", clientId: de.id, active: true, intervalUnit: "month", intervalCount: 1, startDate: "2026-03-01", endDate: "2026-03-01",
+      setServicePeriod: true, autoFinalize: true, taxMode: "EU_REVERSE_CHARGE", title: "Hosting", introText: "", closingText: "", templateId: null,
+      items: [{ title: "Webhosting", description: "", quantity: 1000, unit: "Mon.", unitPriceCents: 5000, taxRateBp: 2000, discountBp: 0 }],
+    });
+  const early = recurring();
+  const [before] = runDueRecurring(db, "2026-04-02");
+  expect(before).toMatchObject({ finalized: true });
+  expect(before!.warning).toBeUndefined();
+  await Bun.sleep(2);
+  file("uva", "2026-Q1");
+  await Bun.sleep(2);
+  expect(getRecurring(db, early.id).invoices[0]!.zmWarning).toBeNull();
+  const late = recurring();
+  const [created] = runDueRecurring(db, "2026-04-02"); // issued in Q2, the service is March
+  expect(created).toMatchObject({ finalized: true });
+  expect(created!.warning).toContain("ZM 1. Quartal 2026");
+  expect(getRecurring(db, late.id).invoices[0]!.zmWarning).toContain("ZM 1. Quartal 2026");
+
+  const dataDir = mkdtempSync(join(tmpdir(), "nesev-filings-"));
+  dirs.push(dataDir);
+  const importInvoice = async (number: string, issueDate: string, taxMode: string) => {
+    const staged = await stageImportFile(db, { name: `${number}.pdf`, bytes: new TextEncoder().encode(`%PDF-1.4 ${number}`) }, { dataDir });
+    if (staged.kind !== "added") throw new Error("not added");
+    const input = importCommitSchema.parse({
+      number, issueDate, dueDate: null, servicePeriodStart: null, servicePeriodEnd: null, taxMode, clientId: de.id,
+      client: { type: "company", name: "Berlin GmbH", contactPerson: "", street: "Weg 1", zip: "10115", city: "Berlin", country: "DE", uid: "DE123456789", email: "" },
+      items: [{ title: "Webdesign", quantity: 1000, unitPriceCents: 95_000, taxRateBp: 0 }],
+    });
+    return commitDocumentImport(db, staged.item.id, input, { dataDir });
+  };
+  expect((await importInvoice("A-1", "2026-03-05", "EU_REVERSE_CHARGE")).warnings.join()).toMatch(/ZM 1\. Quartal 2026.*schon enthalten, ist nichts zu tun/);
+  expect((await importInvoice("A-2", "2026-04-05", "EU_REVERSE_CHARGE")).warnings).toEqual([]);
+  file("zm", "2026-Q1");
+  expect(getRecurring(db, late.id).invoices[0]!.zmWarning).toBeNull();
+});
+
+describe("filing or reopening a year moves another filed year", () => {
+  function twoYears() {
+    const { db, at } = setup("cash");
+    const income = (netCents: number, date: string) => {
+      const d = createDocument(db, { type: "invoice", clientId: at.id, issueDate: date, items: [{ title: "Arbeit", description: "", quantity: 1000, unit: "Std.", unitPriceCents: netCents, taxRateBp: 2000, discountBp: 0 }] });
+      finalizeDocument(db, d.id);
+      changeStatus(db, d.id, { action: "paid", paidAt: date });
+    };
+    income(4_000_000, "2025-05-05");
+    income(100_000, "2026-05-05");
+    const a = createAsset(db, { name: "Schreibtisch", acquisitionDate: "2025-03-01", inServiceDate: "2025-03-01", costCents: 200_000, usefulLifeYears: 10, allowance: "gfb" });
+    disposeAsset(db, a.id, { disposalKind: "sold", disposalDate: "2026-06-30", disposalProceedsCents: 100_000, disposalTaxRateBp: 2000, disposalPaidAt: "2026-06-30" });
+    patchAnswers(db, 2025, { incomeType: "selbstaendig", branchCode: "621", wholeYear: true, worksAtHome: false, claimsStudy: false, basisRate: "standard" });
+    const today = "2027-06-01";
+    const file = (year: string) =>
+      createTaxFiling(db, { kind: "year", periodKey: year, filedOn: "2027-05-01", note: "", euServicesIn021: false, expected: taxYearView(db, Number(year)).figures as never }, today);
+    return { db, file };
+  }
+  // 2025: 40,000 − 200 AfA = 39,800; 6,800 above the Grundfreibetrag × 13 % = 884, added back in 2026
+  const lost = `Jahreserklärung 2026 (abgegeben am 01.05.2027; KZ 9234: ${formatCents(88_400)} → ${formatCents(0)})`;
+  const back = `Jahreserklärung 2026 (abgegeben am 01.05.2027; KZ 9234: ${formatCents(0)} → ${formatCents(88_400)})`;
+
+  test("named before and after; the dry run leaves no trace", () => {
+    const { db, file } = twoYears();
+    const first = file("2025");
+    expect(first.affected).toEqual([]); // no other filing yet
+    file("2026");
+    patchAnswers(db, 2025, { incomeType: null }); // an open question, past the lock
+
+    const before = dump(db);
+    const seq = () => db.all("select * from sqlite_sequence");
+    const sequence = JSON.stringify(seq());
+    expect(filingEffects(db, { kind: "year", period: "2025" })).toEqual([{ text: lost, restored: false }]);
+    expect(filingEffects(db, { kind: "year", period: "2026" })).toEqual([]);
+    expect(dump(db)).toBe(before);
+    expect(JSON.stringify(seq())).toBe(sequence);
+
+    const reopened = reopenTaxFiling(db, first.id, "Beleg vergessen"); // never refused
+    expect(reopened.affected).toEqual([{ text: lost, restored: false }]);
+    expect(reopened.reopenedAt).not.toBeNull();
+
+    // answered again and filed: 2026 is what was reported
+    patchAnswers(db, 2025, { incomeType: "selbstaendig" });
+    patchAnswers(db, 2025, { incomeType: null });
+    const during = dump(db);
+    expect(filingEffects(db, { kind: "year", period: "2025" })).toEqual([{ text: back, restored: true }]);
+    expect(dump(db)).toBe(during);
+    expect(file("2025").affected).toEqual([{ text: back, restored: true }]);
+    expect(taxFilingStatus(db, "year", "2026", "2027-06-01").changedCount).toBe(0);
+  });
+
+  test("nothing to say when nothing moves", () => {
+    const { db, file } = twoYears();
+    const first = file("2025");
+    file("2026");
+    expect(filingEffects(db, { kind: "year", period: "2025" })).toEqual([]);
+    expect(reopenTaxFiling(db, first.id, "x").affected).toEqual([]);
+    expect(filingEffects(db, { kind: "uva", period: "2025-Q1" })).toEqual([]);
+  });
 });

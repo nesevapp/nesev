@@ -8,6 +8,8 @@ import { openE1Gates } from "../../shared/e1";
 import type { E1aResult } from "../../shared/e1a-report";
 import { parsePeriod, periodKeyFor, periodKind, type TaxPeriod } from "../../shared/tax-report";
 import { DEFAULT_TAX_STATUS, TAX_STATUS_BEGINNING } from "../../shared/tax-status";
+import { ACQUISITION_THRESHOLD_CENTS, SMALL_BUSINESS_WARN_RATIO } from "../../shared/small-business";
+import { isEuCountry } from "../../shared/tax";
 import { taxParams } from "../../shared/tax-params";
 import type { YearEndQuestion } from "../../shared/year-end";
 import type { DbOrTx } from "../db/client";
@@ -167,6 +169,11 @@ function build(data: TaxData, year: number, today: string, lastBackup: string | 
     add("assets", "todo", count(unlinked.length, "Anlagegut fehlt im Anlagenverzeichnis", "Anlagegüter fehlen im Anlagenverzeichnis"), "Ohne Eintrag gibt es keine Abschreibung.", unlinked.map((e) => ({ label: `${e.number || e.supplierName}, ${formatCents(e.netCents)}`, target: { kind: "expense", id: e.id } })));
   if (ear.incompleteSales.length)
     add("disposals", "todo", count(ear.incompleteSales.length, "Anlagenverkauf ist unvollständig", "Anlagenverkäufe sind unvollständig"), "Zahlungsdatum oder USt-Satz fehlt, der Erlös zählt deshalb noch nicht.", ear.incompleteSales.map((a) => ({ label: `${a.number} ${a.name}`, target: { kind: "asset", id: a.id } })));
+  for (const e of ear.deductedTwice)
+    add(`deducted-twice-${e.id}`, "todo", "Eine Ausgabe zählt doppelt", e.warning, [
+      { label: e.number, target: { kind: "expense", id: e.id } },
+      ...e.assets.map((a): ChecklistLink => ({ label: `${a.number} ${a.name}`, target: { kind: "asset", id: a.id } })),
+    ]);
   // can't be confirmed anywhere, so not a todo: several devices on one receipt would stay open forever
   if (ear.gwgOverLimit.length)
     add("gwg", "info", "Geringwertiges Wirtschaftsgut über der Grenze", "Über 1.000 € muss ein einzelnes Gerät abgeschrieben werden. Mehrere Geräte auf einer Rechnung sind in Ordnung.", ear.gwgOverLimit.map((e) => ({ label: e.number, target: { kind: "expense", id: e.id } })));
@@ -200,6 +207,7 @@ function build(data: TaxData, year: number, today: string, lastBackup: string | 
 
   // ── VAT ──
   statusItem(db, from, to, add);
+  if (data.status.smallBusinessSometime(from, to)) acquisitionThreshold(db, from, to, add);
   returnsItem(data, year, "uva", today, add);
   returnsItem(data, year, "zm", today, add);
 
@@ -219,6 +227,29 @@ function formErrors(e1a: E1aResult, add: Add) {
   if (!e1a.supported) return;
   const errors = e1a.errors.filter((e) => e.kind === "form");
   if (errors.length) add("form", "todo", "FinanzOnline würde die Beilage E 1a so nicht annehmen", errors.map((e) => e.text).join(" "), [{ label: "Beilage E 1a", target: { kind: "e1a" } }]);
+}
+
+/**
+ * Kleinunternehmer near the Erwerbsschwelle (ACQUISITION_THRESHOLD_CENTS): what was bought from suppliers in other EU
+ * countries, without reverse charge (services). Which of it was goods isn't known, so this only points at the limit.
+ */
+function acquisitionThreshold(db: DbOrTx, from: string, to: string, add: Add) {
+  const rows = db
+    .select({ id: expenses.id, number: expenses.number, supplier: expenses.supplierName, country: expenses.supplierCountry, netCents: expenses.netCents })
+    .from(expenses)
+    .where(and(between(expenses.issueDate, from, to), ne(expenses.vatTreatment, "reverse_charge")))
+    .orderBy(asc(expenses.issueDate), asc(expenses.id))
+    .all()
+    .filter((e) => e.country.toUpperCase() !== "AT" && isEuCountry(e.country) && e.netCents !== 0);
+  const cents = rows.reduce((t, e) => t + e.netCents, 0);
+  if (cents < ACQUISITION_THRESHOLD_CENTS * SMALL_BUSINESS_WARN_RATIO) return;
+  add(
+    "acquisition-threshold",
+    "info",
+    `Einkäufe aus anderen EU-Ländern: ${formatCents(cents)}`,
+    `Als Kleinunternehmer musst du Waren aus anderen EU-Ländern selbst versteuern, sobald sie im Vorjahr oder in diesem Jahr zusammen ${formatCents(ACQUISITION_THRESHOLD_CENTS)} netto überschreiten (Erwerbsschwelle, Art. 1 Abs. 4 UStG). Dienstleistungen, neue Fahrzeuge und verbrauchsteuerpflichtige Waren zählen dafür nicht. nesev weiß nicht, was davon Waren waren: Bitte prüfen. Ab dem Einkauf, mit dem du darüber kommst, ist es ein innergemeinschaftlicher Erwerb.`,
+    rows.map((e) => ({ label: `${e.number || e.supplier}, ${formatCents(e.netCents)}`, target: { kind: "expense", id: e.id } })),
+  );
 }
 
 const FURNITURE_RE = /möbel|moebel|\bmöbl|schreibtisch|arbeitstisch|bürotisch|\btisch\b|stuhl|sessel|hocker|\bregal|kommode|schrank|lampe|leuchte|beleuchtung|einrichtungsgegenst|büroeinrichtung|teppich|ikea|xxxlutz|kika\b/i;
@@ -371,7 +402,7 @@ function monthsOf(p: TaxPeriod): string[] {
 }
 
 /** Costs that typically recur (EStR 2000 Rz 4630 names rent, insurance premiums, …). */
-const REGULAR_CATEGORIES = ["svs", "miete", "betriebskosten", "versicherung", "telefon_internet", "software_abos"];
+const REGULAR_CATEGORIES = ["svs", "miete", "kfz_leasing", "betriebskosten", "versicherung", "telefon_internet", "software_abos"];
 
 /**
  * Regular payments around New Year (§ 19 Abs 1 Z 1 and Abs 2 EStG): paid „kurze Zeit“ before or after the year they

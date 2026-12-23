@@ -185,5 +185,7 @@ export const keys = {
     e1: (year: number) => ["tax", "e1", year] as const,
     e1FinanzOnline: (year: number) => ["tax", "e1", year, "finanzonline"] as const,
     filingStatus: (kind: string, period: string) => ["tax", "filing-status", kind, period] as const,
+    /** not under "tax": filing or reopening invalidates that, and the answer in the open dialog must stay the one before it */
+    filingEffects: (kind: string, period: string, euIn021: boolean) => ["filing-effects", kind, period, euIn021] as const,
   },
 };

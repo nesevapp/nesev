@@ -15,6 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { CODECS, NumericInput } from "@/features/documents/components/numeric-input";
 import { cn } from "@/lib/utils";
 import { apiErrorMessage, type Asset, type AssetDisposalInput, taxStatusQuery, useDisposeAsset } from "@/sdk";
+import { proceedsWithInvoice } from "./disposal-proceeds";
 import { InvoicePicker, type PickedInvoice } from "./invoice-picker";
 
 type Source = "invoice" | "manual";
@@ -29,6 +30,8 @@ export function DisposalDialog({ asset, open, onOpenChange }: { asset: Asset; op
   const [source, setSource] = useState<Source>("manual");
   const [invoice, setInvoice] = useState<PickedInvoice | null>(null);
   const [proceeds, setProceeds] = useState(0);
+  /** entered by hand or saved before: choosing an invoice must not replace it */
+  const [ownProceeds, setOwnProceeds] = useState(false);
   const [rate, setRate] = useState<Rate | null>(null);
   const [paidAt, setPaidAt] = useState("");
   // Reset only when the dialog opens: a refetched asset must not throw away what is being typed.
@@ -39,6 +42,7 @@ export function DisposalDialog({ asset, open, onOpenChange }: { asset: Asset; op
     setSource(asset.disposalDocument ? "invoice" : "manual");
     setInvoice(asset.disposalDocument);
     setProceeds(asset.disposalProceedsCents ?? 0);
+    setOwnProceeds(asset.disposalProceedsCents != null);
     setRate((asset.disposalTaxRateBp as Rate | null) ?? null);
     setPaidAt(asset.disposalPaidAt ?? "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -74,6 +78,10 @@ export function DisposalDialog({ asset, open, onOpenChange }: { asset: Asset; op
   const halfAfa = validDate && !!preview?.afaCents && !usedMoreThanSixMonths(asset.inServiceDate, date);
   const taxCents = expenseTaxCents(proceeds, taxRateBp);
 
+  const changeProceeds = (cents: number) => {
+    setProceeds(cents);
+    setOwnProceeds(true);
+  };
   const submit = () =>
     dispose.mutate(
       { id: asset.id, json },
@@ -131,7 +139,7 @@ export function DisposalDialog({ asset, open, onOpenChange }: { asset: Asset; op
                     value={invoice}
                     onChange={(d) => {
                       setInvoice(d);
-                      if (!proceeds || proceeds > d.netCents) setProceeds(d.netCents);
+                      setProceeds(proceedsWithInvoice(proceeds, ownProceeds, d.netCents));
                     }}
                   />
                 </div>
@@ -139,7 +147,7 @@ export function DisposalDialog({ asset, open, onOpenChange }: { asset: Asset; op
               <div className="grid grid-cols-2 gap-3">
                 <div className={cn("grid content-start gap-2", linked && "col-span-2")}>
                   <Label htmlFor="disposal-proceeds">{linked ? "Davon für diese Anlage, netto (€)" : smallBusiness ? "Erlös (€)" : "Erlös netto (€)"}</Label>
-                  <NumericInput id="disposal-proceeds" value={proceeds} onChange={setProceeds} codec={CODECS.money} min={0} />
+                  <NumericInput id="disposal-proceeds" value={proceeds} onChange={changeProceeds} codec={CODECS.money} min={0} aria-invalid={tooMuch || undefined} />
                   {tooMuch && <p className="text-xs text-destructive">Höchstens der Nettobetrag der Rechnung ({formatCents(invoice.netCents)}).</p>}
                 </div>
                 {!linked && (

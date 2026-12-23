@@ -26,6 +26,11 @@ they are called out here, and database migrations always run automatically on st
   the case is covered; if so, nesev writes the XML file for FinanzOnline with the E1a inside. Family, other income and
   deductions are not covered, and nesev doesn't calculate the tax. Run a Testübermittlung first.
 - **Year-end checklist:** missing UVAs and ZMs, receipts, unmatched bank transactions, drafts, payments around New Year.
+- **Warning when an asset is deducted twice:** if you change an expense from „Anlagegüter“ to another category while its
+  asset still exists, the cost counted at once and through the AfA. The editor, EAR, checklist and assistant now say so, and
+  the E1 file is blocked until it is fixed.
+- Filing or reopening a year shows which other filed returns change with it, before you confirm.
+- Kleinunternehmer: hint on the Erwerbsschwelle (11.000 €) for goods from other EU countries.
 - Switching from Ist to Soll with open invoices now warns: nesev doesn't move their VAT to the first period after the
   change (§ 17 Abs. 4 UStG).
 - Category „Bewirtung (100 %)“ for meals that are fully deductible (e.g. working meals with own employees).
@@ -39,8 +44,8 @@ they are called out here, and database migrations always run automatically on st
 - With mixed use, sold and scrapped assets are treated differently than before. **Compare the EAR of years you already
   filed**, especially with sold or scrapped assets, Bewirtung or supplier credits.
 - „Instandhaltung & Reparaturen“ goes to KZ 9230 (9150 is for buildings only). New category „Betriebskosten & Energie“;
-  „Miete, Pacht & Leasing“ no longer includes them. New category „Provisionen & Lizenzgebühren“ (KZ 9190); car leasing
-  goes to „Miete, Pacht & Leasing“ (KZ 9180). The profit stays the same.
+  „Miete & Pacht“ no longer includes them. New category „Provisionen & Lizenzgebühren“ (KZ 9190). The profit stays the same.
+- New category „Kfz-Leasing“ (KZ 9180, no Vorsteuer by default). Move car leasing you booked under KFZ or Miete there.
 - Marking a partly paid invoice as paid shows the rest that then counts as received.
 - New warnings: foreign VAT booked as Vorsteuer, Vorsteuer correction when the Kleinunternehmer status changes, credit
   notes without a refund, home furniture next to the Arbeitsplatzpauschale.
@@ -57,7 +62,10 @@ they are called out here, and database migrations always run automatically on st
 - **Supplier credits and refunds** (expenses with a negative amount) were ignored in the EAR, and in the UVA under
   Istbesteuerung.
 - **ZM:** the period follows the date of the service, not the invoice date. Check ZMs around the turn of a quarter.
-  A cancelled and reissued invoice across two periods gets a warning.
+  A cancelled and reissued invoice across two periods gets a warning. The hint „ZM noch nicht abgegeben“ also appears for
+  imported and recurring invoices and in the assistant.
+- Undoing an invoice import says when an asset sale loses its proceeds with it.
+- Car costs entered through the assistant or MCP no longer deduct Vorsteuer by default.
 - Under Istbesteuerung, Vorsteuer paid before the invoice date counts from the invoice date.
 - The Kleinunternehmer limit on the dashboard is measured net.
 - Kleinunternehmer who owe VAT anyway (e.g. reverse charge) no longer read „keine UVA erforderlich“.

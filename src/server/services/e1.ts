@@ -34,8 +34,9 @@ export function computeE1(db: DbOrTx, year: number, today: string): E1View {
       taxAdvice: report.supported ? report.taxAdvice : null,
       empty: nothingRecorded(ear),
     });
-    // an incomplete sale is an error of the E 1a already
-    const earWarnings = ear.warnings.filter((w) => !ear.incompleteSales.some((s) => s.warning === w));
+    // errors of the E 1a already
+    const known = new Set([...ear.incompleteSales, ...ear.deductedTwice].map((x) => x.warning));
+    const earWarnings = ear.warnings.filter((w) => !known.has(w));
     return { ...e1, dueDate: annualDueDate(year), recordWarnings: [...earWarnings, ...(report.supported ? report.warnings : [])] };
   });
 }

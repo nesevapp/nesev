@@ -401,18 +401,15 @@ function NumberCell({ number }: { number: string | null }) {
 
 function OverdueSection({ rows, total }: { rows: OverdueDocument[]; total: number }) {
   const rowNav = useRowNav();
-  const changeStatus = useChangeDocumentStatus();
+  const changeStatus = useChangeDocumentStatus({
+    onSuccess: (doc) => toast.success(`${doc.number} als bezahlt markiert`),
+    onError: (err) => toast.error(apiErrorMessage(err)),
+  });
   const [partPaid, setPartPaid] = useState<OverdueDocument | null>(null);
   const markPaid = (row: OverdueDocument) => {
     // partly paid: the dialog says what the rest counts as
     if (row.partial) return setPartPaid(row);
-    changeStatus.mutate(
-      { id: row.id, json: { action: "paid" } },
-      {
-        onSuccess: () => toast.success(`${row.number} als bezahlt markiert`),
-        onError: (err) => toast.error(apiErrorMessage(err)),
-      },
-    );
+    changeStatus.mutate({ id: row.id, json: { action: "paid" } });
   };
 
   return (

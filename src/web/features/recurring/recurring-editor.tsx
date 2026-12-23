@@ -575,6 +575,7 @@ function GeneratedInvoices({ recurring }: { recurring: Recurring }) {
                 <TableCell className="text-right tabular">{formatCents(d.grossCents)}</TableCell>
                 <TableCell>
                   <StatusBadge status={d.status} overdue={d.overdue} />
+                  {d.zmWarning && <p className="mt-1 max-w-sm text-xs whitespace-normal text-warning">{d.zmWarning}</p>}
                   {d.paidAt && <span className="ml-2 text-xs text-muted-foreground tabular">{formatDate(d.paidAt)}</span>}
                 </TableCell>
               </TableRow>

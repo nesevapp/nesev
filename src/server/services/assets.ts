@@ -1,4 +1,4 @@
-import { and, asc, eq, max, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, max, ne, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import {
   afaForYear,
@@ -23,14 +23,15 @@ import {
 import { ALLOWANCE_LABELS, allowanceProblems } from "../../shared/allowances";
 import { formatDate, todayIso } from "../../shared/dates";
 import { formatCents } from "../../shared/money";
-import { acquisitionCostCents, FULL_BUSINESS_SHARE_BP, type VatTreatment } from "../../shared/expenses";
+import { acquisitionCostCents, deductedTwice, deductedTwiceText, FULL_BUSINESS_SHARE_BP, type VatTreatment } from "../../shared/expenses";
 import type { AssetCreate, AssetDisposal, AssetUpdate } from "../../shared/schemas/asset";
+import type { TaxStatusTimeline } from "../../shared/tax-status";
 import { TAX_MODE_LABELS, type TaxMode } from "../../shared/tax";
 import type { DbOrTx } from "../db/client";
 import { documents, expenseLines, expenses, type FixedAsset, fixedAssets } from "../db/schema";
 import { csvAmount, csvRate, toCsv } from "./export";
 import { forgetDisposalCause } from "./tax-answers";
-import { taxStatusAt } from "./tax-status";
+import { loadTaxStatus, taxStatusAt } from "./tax-status";
 
 // Anlagenverzeichnis (fixed_assets). Depreciation math lives in src/shared/assets.ts; this service adds
 // persistence, the yearly register, the prefill from an expense's "anlagen" lines and the per-year AfA that
@@ -589,6 +590,37 @@ export interface UnlinkedAssetExpense {
   number: string | null;
   supplierName: string;
   netCents: number;
+}
+
+/** An expense whose cost is deducted at once and again through the AfA of its assets. */
+export interface DeductedTwice {
+  id: number;
+  number: string;
+  assets: { id: number; number: string; name: string }[];
+  /** German, with both ways out */
+  warning: string;
+}
+
+/** Expenses that also deduct what their assets already do (deductedTwice in shared/expenses.ts); all years. */
+export function expensesDeductedTwice(db: DbOrTx, status: TaxStatusTimeline = loadTaxStatus(db)): DeductedTwice[] {
+  const all = assetLinks(db);
+  if (!all.length) return [];
+  const ids = [...new Set(all.map((a) => a.expenseId))];
+  const lines = db.select().from(expenseLines).where(inArray(expenseLines.expenseId, ids)).all();
+  return db
+    .select()
+    .from(expenses)
+    .where(inArray(expenses.id, ids))
+    .orderBy(asc(expenses.issueDate), asc(expenses.id))
+    .all()
+    .flatMap((e) => {
+      const links = all.filter((a) => a.expenseId === e.id);
+      const kind = deductedTwice(lines.filter((l) => l.expenseId === e.id), e.vatTreatment as VatTreatment, status.smallBusinessAt(e.issueDate), links);
+      if (!kind) return [];
+      const number = e.number || e.supplierName || "Ausgabe";
+      const assets = links.map((a) => ({ id: a.id, number: formatAssetNumber(a.number), name: a.name }));
+      return [{ id: e.id, number, assets, warning: `${number}: ${deductedTwiceText(kind, assets.map((a) => `${a.number} ${a.name}`))}` }];
+    });
 }
 
 /** What to do with a supplier's credit booked as "anlagen": it lowers the cost of the asset, it isn't a new one. */

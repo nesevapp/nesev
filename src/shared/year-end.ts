@@ -511,7 +511,7 @@ export function computeYearEnd(input: YearEndInput): YearEndResult {
   // 2. flat rates
   const travelCents = Math.min(a.reimbursedTravelCents ?? 0, Math.max(0, totalIncome));
   const travelRows = travelCents ? [row("9160", travelCents, "Nur Reisekosten, die in gleicher Höhe ersetzt wurden")] : [];
-  if ((a.reimbursedTravelCents ?? 0) > cat("reise") + cat("kfz"))
+  if ((a.reimbursedTravelCents ?? 0) > cat("reise") + cat("kfz") + cat("kfz_leasing"))
     warnings.push("Die ersetzten Reisekosten sind höher als die gebuchten Reise- und Kfz-Kosten. Bitte prüfen.");
   const subcontractors = cat("fremdleistungen");
   const direct = Math.min(a.directSubcontractorCents ?? 0, Math.max(0, subcontractors));

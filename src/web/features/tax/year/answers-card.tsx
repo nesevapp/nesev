@@ -60,10 +60,10 @@ export function AnswersCard({ answers: a, report: r, save }: AnswerProps) {
           {a.wholeYear === false && (
             <>
               <Question label="Beginn" help="Leer lassen, wenn der Betrieb schon vor dem 1. Jänner lief." open={open.has("businessFrom")}>
-                {(id) => <DateInput labelledBy={id} value={a.businessFrom} min={`${r.year}-01-01`} max={`${r.year}-12-31`} onChange={(v) => save({ businessFrom: v })} />}
+                {(id) => <DateInput field="businessFrom" labelledBy={id} value={a.businessFrom} min={`${r.year}-01-01`} max={`${r.year}-12-31`} onChange={(v) => save({ businessFrom: v })} />}
               </Question>
               <Question label="Ende" help="Leer lassen, wenn der Betrieb weiterläuft.">
-                {(id) => <DateInput labelledBy={id} value={a.businessTo} min={`${r.year}-01-01`} max={`${r.year}-12-31`} onChange={(v) => save({ businessTo: v })} />}
+                {(id) => <DateInput field="businessTo" labelledBy={id} value={a.businessTo} min={`${r.year}-01-01`} max={`${r.year}-12-31`} onChange={(v) => save({ businessTo: v })} />}
               </Question>
             </>
           )}
@@ -116,7 +116,7 @@ export function AnswersCard({ answers: a, report: r, save }: AnswerProps) {
           )}
           {placePossible && a.otherBusinessRoom === "part" && (
             <Question label="In wie vielen Monaten hattest du keinen solchen Raum?" help="Angefangene Monate zählen voll." open={open.has("workplaceMonths")}>
-              {(id) => <IntegerInput labelledBy={id} value={a.workplaceMonths} min={0} max={12} suffix="Monate" onChange={(v) => save({ workplaceMonths: v })} />}
+              {(id) => <IntegerInput field="workplaceMonths" labelledBy={id} value={a.workplaceMonths} min={0} max={12} suffix="Monate" onChange={(v) => save({ workplaceMonths: v })} />}
             </Question>
           )}
           {placePossible && (
@@ -134,7 +134,7 @@ export function AnswersCard({ answers: a, report: r, save }: AnswerProps) {
               help="Bei einer Anstellung: die steuerpflichtigen Bezüge laut Lohnzettel (Kennzahl 245) minus Werbungskosten. Es zählt das ganze Kalenderjahr, auch wenn du erst später begonnen hast."
               open={open.has("otherJobIncomeCents")}
             >
-              {(id) => <MoneyInput labelledBy={id} value={a.otherJobIncomeCents} onChange={(v) => save({ otherJobIncomeCents: v })} />}
+              {(id) => <MoneyInput field="otherJobIncomeCents" labelledBy={id} value={a.otherJobIncomeCents} onChange={(v) => save({ otherJobIncomeCents: v })} />}
             </Question>
           )}
           {r.workplace.kind === "small" && r.workplace.final && (
@@ -142,7 +142,7 @@ export function AnswersCard({ answers: a, report: r, save }: AnswerProps) {
               label="Ergonomische Möbel für den Arbeitsplatz"
               help={`Schreibtisch, Drehstuhl oder Beleuchtung: bis ${formatCents(p.workplace.furnitureCents)} im Jahr zusätzlich zum kleinen Pauschale, samt Überhang aus dem Vorjahr. Der Kauf darf nicht auch als Ausgabe, GWG oder Anlage gebucht sein: Möbel für die Wohnung sind nur hier absetzbar. Computer, Monitore und anderes Arbeitsgerät gehören nicht hierher, die buchst du normal.`}
             >
-              {(id) => <MoneyInput labelledBy={id} value={a.furnitureCents} onChange={(v) => save({ furnitureCents: v })} />}
+              {(id) => <MoneyInput field="furnitureCents" labelledBy={id} value={a.furnitureCents} onChange={(v) => save({ furnitureCents: v })} />}
             </Question>
           )}
         </Group>
@@ -152,7 +152,7 @@ export function AnswersCard({ answers: a, report: r, save }: AnswerProps) {
             label="Öffi-Zeitkarte"
             help="Voller Preis einer persönlichen Wochen-, Monats- oder Jahreskarte (z. B. Klimaticket), die du auch beruflich nutzt. Die Hälfte ist ohne weiteren Nachweis absetzbar. Nicht zusätzlich als Reisekosten buchen."
           >
-            {(id) => <MoneyInput labelledBy={id} value={a.transitPassCents} onChange={(v) => save({ transitPassCents: v })} />}
+            {(id) => <MoneyInput field="transitPassCents" labelledBy={id} value={a.transitPassCents} onChange={(v) => save({ transitPassCents: v })} />}
           </Question>
         </Group>
       </div>

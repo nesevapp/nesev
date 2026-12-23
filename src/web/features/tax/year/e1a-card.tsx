@@ -64,7 +64,7 @@ export function E1aCard({ year, answers, save }: { year: number; answers: TaxYea
             label="Einnahmen laut Mitteilung gemäß § 109a"
             help="Nur wenn dir ein Auftraggeber eine solche Mitteilung geschickt hat, etwa für Vorträge oder einen freien Dienstvertrag. Trag den Teil deiner Erlöse ein, der darin steht. Er wandert von KZ 9040 in KZ 9050, der Gewinn bleibt gleich. Sonst leer lassen."
           >
-            {(id) => <MoneyInput labelledBy={id} value={answers.noticeIncomeCents} onChange={(v) => save({ noticeIncomeCents: v })} />}
+            {(id) => <MoneyInput field="noticeIncomeCents" labelledBy={id} value={answers.noticeIncomeCents} onChange={(v) => save({ noticeIncomeCents: v })} />}
           </Question>
         </div>
         <Lines r={data} />

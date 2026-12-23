@@ -32,7 +32,7 @@ export function E1Card({ year, answers: a, save }: { year: number; answers: TaxY
               help="Auch pensionsauszahlende Stellen zählen. Arbeitslosengeld, Krankengeld und Wochengeld zählen nicht. 0, wenn du nicht angestellt warst."
               open={a.employers === undefined}
             >
-              {(id) => <IntegerInput labelledBy={id} value={a.employers} min={0} max={20} onChange={(v) => save({ employers: v })} />}
+              {(id) => <IntegerInput field="employers" labelledBy={id} value={a.employers} min={0} max={20} onChange={(v) => save({ employers: v })} />}
             </Question>
             {E1_GATES.map((g) => (
               <Question key={g.field} label={g.label} help={g.help?.split("\n").map((p) => <p key={p} className="not-first:mt-1">{p}</p>)} open={a[g.field] === undefined}>

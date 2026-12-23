@@ -112,6 +112,8 @@ export interface E1aInput {
   sources: ReadonlyMap<string, E1aSource[]>;
   /** one text per asset sale of the year whose proceeds are missing in the EAR (isDisposalIncomplete) */
   incompleteSales: readonly string[];
+  /** one text per expense that also counts through the AfA of its asset (EarReport.deductedTwice) */
+  deductedTwice: readonly string[];
   today: string;
 }
 
@@ -138,7 +140,7 @@ export const CITY_MAX = 40;
 
 const total = (lines: readonly E1aLine[]) => lines.reduce((t, l) => t + l.amountCents * l.effect, 0);
 
-export function buildE1a({ report: r, answers: a, address, smallBusiness, sources, incompleteSales, today }: E1aInput): E1aResult {
+export function buildE1a({ report: r, answers: a, address, smallBusiness, sources, incompleteSales, deductedTwice, today }: E1aInput): E1aResult {
   const x = r.result;
   if (x.form !== "E1a") return { supported: false, year: r.year, reason: "Die Kleinunternehmerpauschalierung braucht das Formular E 1a-K. nesev erstellt es nicht." };
 
@@ -206,6 +208,7 @@ export function buildE1a({ report: r, answers: a, address, smallBusiness, source
       ...r.questions.filter((q) => q.scope === "e1a").map((q) => ({ kind: "open" as const, text: q.text, field: q.field })),
       // the book value is deducted (KZ 9210), the proceeds are missing
       ...incompleteSales.map((text) => ({ kind: "open" as const, text })),
+      ...deductedTwice.map((text) => ({ kind: "open" as const, text })),
     ],
     warnings: [],
   };

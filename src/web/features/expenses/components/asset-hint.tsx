@@ -1,14 +1,52 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { HardDrive, Plus } from "lucide-react";
+import { HardDrive, Plus, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { formatAssetNumber } from "@shared/assets";
+import { deductedTwice, deductedTwiceText, type VatTreatment } from "@shared/expenses";
 import { formatCents } from "@shared/money";
 import type { AssetFormValues } from "@shared/schemas/asset";
 import { Button } from "@/components/ui/button";
 import { AssetFormDialog } from "@/features/assets/components/asset-form-dialog";
 import { apiErrorMessage, assetLinksQuery, assetPrefillQuery } from "@/sdk";
+
+/**
+ * Warns while the lines are edited, before saving: the expense has an asset, but its cost is (partly) expensed at once
+ * too. Only a warning, the user may delete the asset next.
+ */
+export function DeductedTwiceHint({
+  expenseId,
+  lines,
+  treatment,
+  smallBusiness,
+}: {
+  expenseId: number;
+  lines: readonly { category?: string; netCents?: number; taxCents?: number; deductibleBp?: number; businessShareBp?: number }[];
+  treatment: VatTreatment;
+  smallBusiness: boolean;
+}) {
+  const { data } = useQuery(assetLinksQuery);
+  const linked = (data ?? []).filter((a) => a.expenseId === expenseId);
+  const amounts = lines.map((l) => ({ category: l.category, netCents: l.netCents || 0, taxCents: l.taxCents || 0, deductibleBp: l.deductibleBp ?? 10000, businessShareBp: l.businessShareBp ?? 10000 }));
+  const kind = deductedTwice(amounts, treatment, smallBusiness, linked);
+  if (!kind) return null;
+  return (
+    <div role="alert" className="mt-4 flex items-start gap-2 rounded-md border border-warning-border bg-warning-muted px-3 py-2.5 text-sm text-warning">
+      <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+      <div>
+        <p>{deductedTwiceText(kind, linked.map((a) => `${formatAssetNumber(a.number)} ${a.name}`))}</p>
+        <p className="mt-1 flex flex-wrap gap-x-3">
+          {linked.map((a) => (
+            <Link key={a.id} to="/assets/$id" params={{ id: a.id }} className="font-medium underline underline-offset-2">
+              {formatAssetNumber(a.number)} öffnen
+            </Link>
+          ))}
+        </p>
+      </div>
+    </div>
+  );
+}
 
 /**
  * Shown in the expense editor when a line has category "anlagen": such lines are capitalized (AfA via the

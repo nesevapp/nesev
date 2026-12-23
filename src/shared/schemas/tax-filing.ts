@@ -40,3 +40,6 @@ export const taxFilingStatusQuerySchema = z.object({
   kind: z.enum(TAX_FILING_KINDS),
   period: periodKey,
 });
+
+/** GET /api/tax-filings/effects: the same period plus the report option a UVA would be filed with */
+export const taxFilingEffectsQuerySchema = taxFilingStatusQuerySchema.extend({ euIn021: z.enum(["0", "1"]).optional() });

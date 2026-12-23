@@ -1,9 +1,10 @@
-import { createContext, type ReactNode, use, useId, useState } from "react";
+import { createContext, type ReactNode, use, useId, useState, useSyncExternalStore } from "react";
 import { formatDate } from "@shared/dates";
 import { formatCentsPlain, parseMoneyToCents } from "@shared/money";
 import { MAX_ANSWER_CENTS } from "@shared/schemas/tax-year";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { type AnswerField, commitEntry, type DraftStore } from "./drafts";
 
 // Answer controls of the Jahresabschluss. Each one saves on its own (choice: at once, text: on blur) and can be
 // unanswered, which plain switches and number inputs can't show.
@@ -80,12 +81,17 @@ export function YesNo({ value, onChange, ...rest }: { labelledBy?: string; value
   );
 }
 
+/** Year of the answers and the entries that aren't saved (yet). */
+export const DraftContext = createContext<{ year: number; drafts: DraftStore } | null>(null);
+
 /**
- * Text input that saves a parsed value on blur or Enter; empty = not answered. An entry that can't be saved stays in
- * the field with `rule` below it (Escape brings the saved value back). The text isn't reformatted on focus: that would
- * drop the selection made by Tab, and typing would append to the old value.
+ * Text input that saves a parsed value on blur or Enter; empty = not answered. An entry that can't be saved, or that the
+ * server refused, stays in the field with the reason below it until it is changed (Escape brings the saved value back,
+ * Enter tries a refused one again). The text isn't reformatted on focus: that would drop the selection made by Tab, and
+ * typing would append to the old value.
  */
 function CommitInput<T>({
+  field,
   labelledBy,
   value,
   show,
@@ -96,6 +102,7 @@ function CommitInput<T>({
   suffix,
   ...props
 }: {
+  field: AnswerField;
   labelledBy?: string;
   value: T | undefined;
   show: (v: T) => string;
@@ -105,23 +112,26 @@ function CommitInput<T>({
   onChange: (v: T | null) => void;
   suffix?: string;
 } & Pick<React.ComponentProps<typeof Input>, "className" | "placeholder" | "maxLength" | "inputMode" | "type" | "min" | "max">) {
-  const ruleId = useId();
+  const errorId = useId();
+  const { year, drafts } = use(DraftContext)!;
+  const draft = useSyncExternalStore(drafts.subscribe, () => drafts.get(year, field));
+  /** being typed; what was left (saving, refused, not allowed) is the draft */
   const [text, setText] = useState<string | null>(null);
-  /** left with an entry that can't be saved */
-  const [refused, setRefused] = useState(false);
-  const reset = () => {
-    setText(null);
-    setRefused(false);
-  };
-  const commit = (input: HTMLInputElement) => {
+  const saved = value === undefined ? "" : show(value);
+  const failed =
+    draft?.status === "invalid" ? text === null || parse(text) === null : draft?.status === "refused" && text === null;
+  const commit = (input: HTMLInputElement, retry: boolean) => {
     // a half-typed date reads as "" but isn't meant to clear the answer
     const incomplete = input.validity.badInput;
-    if (text === null && !incomplete) return setRefused(false);
-    const entered = (text ?? "").trim();
-    const next = entered === "" ? null : parse(entered);
-    if (incomplete || (entered !== "" && next === null)) return setRefused(true);
-    if (next !== null ? next !== value : value !== undefined) onChange(next);
-    reset();
+    if (text === null && !incomplete) {
+      // the half-typed date was removed again
+      if (draft?.status === "invalid" && draft.text === "") drafts.set(year, field, undefined);
+      if (!(retry && draft?.status === "refused")) return;
+    }
+    const next = commitEntry(text ?? draft?.text ?? "", { incomplete, saved: value, draft, parse, show });
+    drafts.set(year, field, next.draft);
+    setText(null);
+    if (next.save) onChange(next.save.value);
   };
   return (
     <div>
@@ -129,37 +139,37 @@ function CommitInput<T>({
         <Input
           {...props}
           aria-labelledby={labelledBy}
-          aria-invalid={refused || undefined}
-          aria-describedby={refused ? ruleId : undefined}
+          aria-invalid={failed || undefined}
+          aria-describedby={failed ? errorId : undefined}
+          aria-busy={(draft?.status === "saving" && text === null) || undefined}
           autoComplete="off"
-          className={cn("tabular", className)}
-          value={text ?? (value === undefined ? "" : show(value))}
-          onChange={(e) => {
-            setText(e.target.value);
-            if (refused && parse(e.target.value) !== null) setRefused(false);
-          }}
-          onBlur={(e) => commit(e.currentTarget)}
+          className={cn("tabular aria-busy:text-muted-foreground", className)}
+          value={text ?? draft?.text ?? saved}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={(e) => commit(e.currentTarget, false)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") commit(e.currentTarget);
+            if (e.key === "Enter") commit(e.currentTarget, true);
             if (e.key === "Escape") {
+              const saving = draft?.status === "saving" ? draft : undefined;
               // a half-typed date is only in the DOM, which React doesn't touch while the value stays the same
-              e.currentTarget.value = value === undefined ? "" : show(value);
-              reset();
+              e.currentTarget.value = saving?.text ?? saved;
+              drafts.set(year, field, saving);
+              setText(null);
             }
           }}
         />
         {suffix && <span className="text-sm text-muted-foreground">{suffix}</span>}
       </div>
-      {refused && (
-        <p id={ruleId} role="alert" className="mt-1 max-w-56 text-xs text-danger">
-          Nicht gespeichert. {rule}
+      {failed && (
+        <p id={errorId} role="alert" className="mt-1 max-w-56 text-xs text-danger">
+          Nicht gespeichert. {draft?.status === "invalid" ? rule : saved ? `Es gilt weiter: ${saved}${suffix ? ` ${suffix}` : ""}.` : "Die Angabe ist weiter leer."}
         </p>
       )}
     </div>
   );
 }
 
-type FieldProps<T> = { labelledBy?: string; value: T | undefined; onChange: (v: T | null) => void; placeholder?: string };
+type FieldProps<T> = { field: AnswerField; labelledBy?: string; value: T | undefined; onChange: (v: T | null) => void; placeholder?: string };
 
 export function MoneyInput(p: FieldProps<number>) {
   const parse = (s: string) => {

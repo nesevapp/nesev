@@ -54,6 +54,7 @@ const DEFAULT_EXPENSE_ACCOUNTS: Record<ExpenseCategoryKey, string> = {
   instandhaltung: "7200", // Instandhaltung
   reise: "7340", // Reisespesen
   kfz: "7335", // Sonstiger Aufwand PKW
+  kfz_leasing: "7440", // Leasingaufwand (EKR 744–747)
   bewirtung: "7660", // Repräsentationsaufwand
   bewirtung_voll: "7840", // Verschiedene betriebliche Aufwendungen (Verpflegung ohne Repräsentation)
   werbung: "7650", // Werbung

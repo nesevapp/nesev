@@ -158,7 +158,7 @@ export function AllowancesCard({ answers: a, report: r, save }: AnswerProps) {
                     }
                     open={open.has(field)}
                   >
-                    {(id) => <MoneyInput labelledBy={id} value={a[field]} onChange={(v) => save({ [field]: v })} />}
+                    {(id) => <MoneyInput field={field} labelledBy={id} value={a[field]} onChange={(v) => save({ [field]: v })} />}
                   </Question>
                 );
               })}

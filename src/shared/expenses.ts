@@ -138,11 +138,11 @@ export const EXPENSE_CATEGORIES = [
     // KZ 9180 is rent, lease and leasing only; heating, electricity, cleaning and Betriebskosten belong in 9230 (E 2
     // 2025 Anm. 37 and 53)
     key: "miete",
-    label: "Miete, Pacht & Leasing",
+    label: "Miete & Pacht",
     group: "Betrieb",
     e1aKz: "9180",
     defaultDeductibleBp: 10000,
-    hint: "Geschäftsräume, Coworking oder gemietete Geräte. Auch Auto-Leasing (beim PKW ohne Vorsteuerabzug, außer E-Auto / Fiskal-LKW). Betriebskosten, Strom und Heizung haben eine eigene Kategorie. Nicht für die eigene Wohnung",
+    hint: "Geschäftsräume, Coworking, gemietete oder geleaste Geräte. Auto-Leasing gehört zu „Kfz-Leasing“. Betriebskosten, Strom und Heizung haben eine eigene Kategorie. Nicht für die eigene Wohnung",
   },
   {
     key: "betriebskosten",
@@ -168,7 +168,18 @@ export const EXPENSE_CATEGORIES = [
     group: "Reise & Fahrzeug",
     e1aKz: "9170",
     defaultDeductibleBp: 0,
-    hint: "Treibstoff, Service, Versicherung. PKW: kein Vorsteuerabzug (außer E-Auto / Fiskal-LKW). Leasingraten gehören zu „Miete, Pacht & Leasing“",
+    hint: "Treibstoff, Service, Versicherung. PKW: kein Vorsteuerabzug (außer E-Auto / Fiskal-LKW). Leasingraten gehören zu „Kfz-Leasing“",
+  },
+  {
+    // Leasing instalments aren't car costs in the E 1a (E 2 2025 Anm. 36: "Nicht dazu gehören die AfA … und
+    // Leasingaufwendungen/ausgaben (einzutragen in Kennzahl 9180)"). VAT like every other car cost: § 12 Abs 2 Z 2 lit b
+    // UStG excludes "Anschaffung (Herstellung), Miete oder … Betrieb" of cars, Z 2a lets 0 g CO2/km in again
+    key: "kfz_leasing",
+    label: "Kfz-Leasing",
+    group: "Reise & Fahrzeug",
+    e1aKz: "9180",
+    defaultDeductibleBp: 0,
+    hint: "Leasingraten für Auto oder Motorrad. PKW: kein Vorsteuerabzug (außer E-Auto / Fiskal-LKW: dort die Vorsteuer in der Position auf 100 % stellen). Treibstoff, Service und Versicherung gehören zu „KFZ-Kosten“",
   },
   {
     key: "bewirtung",
@@ -365,6 +376,38 @@ export function splitExpenseLines(
     out.privateCents += s.privateCents;
   }
   return out;
+}
+
+type CostLine = { netCents: number; taxCents: number; deductibleBp: number; businessShareBp: number; category?: string };
+
+/**
+ * Assets bought with an expense whose cost the expense also deducts at once (its lines were moved to another category
+ * after the asset was made): the AfA then deducts it a second time.
+ * - "all": there are assets, but no line is capitalized (anlagen) any more.
+ * - "part": some lines still are, and what the assets cost beyond them is exactly the cost of one other line, or of all
+ *   of them. Any other difference proves nothing (incidental costs from another receipt, a credit taken off the asset,
+ *   costs rounded or changed by hand), so it isn't reported.
+ * Null: nothing is deducted twice. An expense without lines or with nothing deducted is in no report.
+ */
+export function deductedTwice(lines: readonly CostLine[], treatment: VatTreatment, smallBusiness: boolean, assets: readonly { costCents: number }[]): "all" | "part" | null {
+  const assetCents = assets.reduce((t, a) => t + a.costCents, 0);
+  const expensed = lines.filter((l) => !isCapitalized(l.category) && splitExpenseLine(l, treatment, smallBusiness).costCents > 0);
+  if (assetCents <= 0 || !expensed.length) return null;
+  const cost = (l: CostLine) => acquisitionCostCents(l, treatment, smallBusiness);
+  const capitalized = lines.filter((l) => isCapitalized(l.category));
+  if (!capitalized.length) return "all";
+  const beyond = assetCents - capitalized.reduce((t, l) => t + cost(l), 0);
+  const costs = expensed.map(cost);
+  return beyond > 0 && [...costs, costs.reduce((t, c) => t + c, 0)].includes(beyond) ? "part" : null;
+}
+
+/** What is wrong and both ways out (German). `assets`: "AV-0001 Laptop". */
+export function deductedTwiceText(kind: "all" | "part", assets: readonly string[]): string {
+  const list = assets.join(", ");
+  const many = assets.length > 1;
+  return kind === "all"
+    ? `Die Kosten zählen doppelt: sofort als Ausgabe und noch einmal über die Abschreibung von ${list}. Stell die Kategorie der Ausgabe wieder auf „${categoryLabel(CAPITALIZED_CATEGORY)}“, oder lösche ${many ? "die Anlagen" : "die Anlage"} im Anlagenverzeichnis.`
+    : `Ein Teil der Kosten zählt doppelt: Eine Position ist sofort als Ausgabe gebucht und steckt auch in den Anschaffungskosten von ${list}. Stell die Kategorie der Position auf „${categoryLabel(CAPITALIZED_CATEGORY)}“, oder zieh ihren Betrag bei der Anlage ab. Gibt es für die Position eine eigene Anlage, lösche sie.`;
 }
 
 /** Back-calculate net and tax from a gross amount ("Brutto-Eingabe"): gross 1200 @ 20 % → { net 1000, tax 200 }. */

@@ -35,7 +35,9 @@ import { normalizeSupplierName, normalizeUid } from "./receipt-parse";
 import { getReceiptWorker } from "./receipt-queue";
 import { getOcrSettings } from "./receipt-settings";
 import { getSettings, sellerSnapshot } from "./settings";
-import { guardFilings } from "./tax-filings";
+import { loadAssetSales } from "./asset-sales";
+import { serviceDateOf } from "./tax";
+import { guardFilings, openZmWarning } from "./tax-filings";
 import { taxStatusAt } from "./tax-status";
 
 // Import of earlier invoices from PDF (see src/shared/document-import.ts):
@@ -597,6 +599,8 @@ export interface ImportCommitResult {
   number: string;
   clientId: number;
   createdClient: boolean;
+  /** hints about the imported document (German) */
+  warnings: string[];
 }
 
 /**
@@ -749,7 +753,7 @@ export async function commitImport(db: DbOrTx, id: number, input: ImportCommit, 
         .set({ status: "imported", documentId: doc.id, storedPath: null, finishedAt: now() })
         .where(eq(documentImports.id, id))
         .run();
-      return { documentId: doc.id, type: input.type, number, clientId: client.id, createdClient };
+      return { documentId: doc.id, type: input.type, number, clientId: client.id, createdClient, warnings: importWarnings(tx, doc.id) };
     });
   } catch (err) {
     await unlink(join(dataDir, pdfPath)).catch(() => {});
@@ -758,6 +762,15 @@ export async function commitImport(db: DbOrTx, id: number, input: ImportCommit, 
   }
   await unlink(staged).catch(() => {});
   return result;
+}
+
+/** The ZM hint the finalize dialog gives (finalizeWarnings): an imported document is final at once. */
+function importWarnings(tx: DbOrTx, documentId: number): string[] {
+  const doc = tx.select().from(documents).where(eq(documents.id, documentId)).get()!;
+  if (doc.taxMode !== "EU_REVERSE_CHARGE") return [];
+  const parent = doc.parentId == null ? null : tx.select().from(documents).where(eq(documents.id, doc.parentId)).get();
+  const zm = openZmWarning(tx, serviceDateOf(doc, parent));
+  return zm ? [`${zm} War der Beleg in der eingereichten ZM schon enthalten, ist nichts zu tun.`] : [];
 }
 
 /** The storno part of commitImport, inside its transaction. */
@@ -808,7 +821,7 @@ function importCreditNote(
     .set({ status: "imported", documentId: doc.id, storedPath: null, finishedAt: now() })
     .where(eq(documentImports.id, importId))
     .run();
-  return { documentId: doc.id, type: "credit_note", number: c.number, clientId: parent.clientId, createdClient: false };
+  return { documentId: doc.id, type: "credit_note", number: c.number, clientId: parent.clientId, createdClient: false, warnings: importWarnings(tx, doc.id) };
 }
 
 // --- undo ------------------------------------------------------------------------------------------------
@@ -826,10 +839,23 @@ export function undoBlockers(db: DbOrTx, documentId: number): string[] {
 }
 
 /**
+ * What undoing the import breaks elsewhere (German): asset sales recorded with this invoice keep their proceeds, but lose
+ * the VAT rate and payment date that came from it, so they count nowhere until completed (isDisposalIncomplete).
+ */
+export function undoWarnings(db: DbOrTx, documentId: number): string[] {
+  return loadAssetSales(db)
+    .filter((s) => s.documentId === documentId)
+    .map(
+      (s) =>
+        `Mit dieser Rechnung ist der Verkauf der Anlage ${s.number} ${s.name} erfasst. Ohne sie zählt der Erlös von ${formatCents(s.proceedsCents)} nicht mehr, und UVA- und Jahresdateien sind gesperrt. Verknüpfe danach in der Anlage unter „Ausscheiden bearbeiten“ die neu importierte Rechnung, oder trag USt-Satz und Zahlungsdatum ein.`,
+    );
+}
+
+/**
  * „Import rückgängig machen“: deletes the imported invoice (items cascade) and moves its PDF back to the import
  * staging, so it can be corrected and imported again (status analyzed/new). 409 while something references it.
  */
-export async function undoImport(db: DbOrTx, documentId: number, opts: { dataDir?: string } = {}): Promise<{ importId: number | null }> {
+export async function undoImport(db: DbOrTx, documentId: number, opts: { dataDir?: string } = {}): Promise<{ importId: number | null; warnings: string[] }> {
   const dataDir = opts.dataDir ?? DATA_DIR;
   const doc = db.select().from(documents).where(eq(documents.id, documentId)).get();
   if (!doc) throw new HTTPException(404, { message: "Beleg nicht gefunden" });
@@ -837,6 +863,7 @@ export async function undoImport(db: DbOrTx, documentId: number, opts: { dataDir
   const blockers = undoBlockers(db, documentId);
   if (blockers.length) throw conflict(`Import kann nicht rückgängig gemacht werden, die Rechnung wird verwendet: ${blockers.join(", ")}`);
   const row = db.select().from(documentImports).where(eq(documentImports.documentId, documentId)).orderBy(desc(documentImports.id)).get();
+  const warnings = undoWarnings(db, documentId);
 
   const from = doc.pdfPath ? join(dataDir, doc.pdfPath) : null;
   const back = row ? `${IMPORTS_REL_DIR}/${row.sha256.slice(0, 12)}-${safeName(row.fileName.replace(/\.pdf$/i, "")) || "rechnung"}.pdf` : null;
@@ -872,16 +899,16 @@ export async function undoImport(db: DbOrTx, documentId: number, opts: { dataDir
   }
   // no staging row (shouldn't happen): the PDF just goes
   if (!row && from) await unlink(from).catch(() => {});
-  return { importId: row?.id ?? null };
+  return { importId: row?.id ?? null, warnings };
 }
 
-/** For a document view: an imported invoice whose import can be undone (and why not). */
-export function importInfo(db: DbOrTx, documentId: number): { importId: number | null; fileName: string | null; blockers: string[] } {
+/** For a document view: an imported invoice whose import can be undone (and why not), and what that would break. */
+export function importInfo(db: DbOrTx, documentId: number): { importId: number | null; fileName: string | null; blockers: string[]; warnings: string[] } {
   const row = db
     .select({ id: documentImports.id, fileName: documentImports.fileName })
     .from(documentImports)
     .where(eq(documentImports.documentId, documentId))
     .get();
-  return { importId: row?.id ?? null, fileName: row?.fileName ?? null, blockers: undoBlockers(db, documentId) };
+  return { importId: row?.id ?? null, fileName: row?.fileName ?? null, blockers: undoBlockers(db, documentId), warnings: undoWarnings(db, documentId) };
 }
 

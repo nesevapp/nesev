@@ -7,6 +7,7 @@ import {
   defaultVatTreatment,
   EXPENSE_CATEGORY_KEYS,
   expenseTaxCents,
+  getExpenseCategory,
   isSelfAssessed,
   netFromGross,
   RECEIPT_MAX_BYTES,
@@ -16,7 +17,7 @@ import {
 } from "../../shared/expenses";
 import { ApiError, call, idParam } from "../api";
 import { euroAmount, isoDate } from "../format";
-import { BEWIRTUNG_HINT, taxRateBp, taxRateInput } from "../inputs";
+import { CATEGORY_HINT, taxRateBp, taxRateInput } from "../inputs";
 import { CREATES, defineTool, type ToolContext, ToolError } from "../tool";
 import { expenseDetail, ExpenseDetail } from "./expenses";
 
@@ -89,13 +90,13 @@ export function registerExpenseWriteTools(server: McpServer, ctx: ToolContext) {
     lines: z
       .array(
         z.object({
-          category: z.enum(EXPENSE_CATEGORY_KEYS).describe(`EAR category key. ${BEWIRTUNG_HINT}`),
+          category: z.enum(EXPENSE_CATEGORY_KEYS).describe(`EAR category key. ${CATEGORY_HINT}`),
           description: z.string().trim().max(500).optional(),
           net: euroAmount.optional().describe("net amount in euros (give net or gross)"),
           gross: euroAmount.optional().describe("gross amount in euros incl. VAT (give net or gross)"),
           taxRate: taxRateInput.default(20),
           tax: euroAmount.optional().describe("VAT in euros as printed on the receipt; default computed"),
-          deductiblePercent: z.number().min(0).max(100).default(100).describe("deductible share of the VAT"),
+          deductiblePercent: z.number().min(0).max(100).optional().describe("deductible share of the VAT; default: category default (100, cars 0)"),
           businessPercent: z
             .number()
             .min(0)
@@ -121,7 +122,7 @@ export function registerExpenseWriteTools(server: McpServer, ctx: ToolContext) {
         "Record an expense (Eingangsrechnung / Beleg). Lines carry the EAR category, net amount OR gross amount in euros, " +
         "VAT rate (20/13/10/0 %; for reverse charge / ig. Erwerb the Austrian rate that is self-assessed, and gross = " +
         "net = amount payable) and the " +
-        "deductible share in % (default 100) and the business share in % (businessPercent, default 100; the private " +
+        "deductible share in % (default by category: 100, cars 0) and the business share in % (businessPercent, default 100; the private " +
         "part is no Betriebsausgabe and its VAT isn't deductible). VAT treatment defaults from supplier country and UID like in the UI " +
         "(AT → domestic, EU with UID → reverse_charge, non-EU → reverse_charge). paidAt marks it paid. Optional: " +
         (ctx.inServer ? "" : "receiptPath = absolute path of a local PDF/JPG/PNG/WebP (≤ 20 MB, inside the user's home folder) that is attached as the receipt; ") +
@@ -150,7 +151,7 @@ export function registerExpenseWriteTools(server: McpServer, ctx: ToolContext) {
           netCents,
           taxRateBp: rate,
           taxCents,
-          deductibleBp: Math.round(l.deductiblePercent * 100),
+          deductibleBp: l.deductiblePercent !== undefined ? Math.round(l.deductiblePercent * 100) : getExpenseCategory(l.category)!.defaultDeductibleBp,
           businessShareBp: Math.round(l.businessPercent * 100),
         };
       });

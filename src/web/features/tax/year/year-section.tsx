@@ -1,8 +1,9 @@
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { formatCents } from "@shared/money";
-import { apiErrorMessage, type TaxYearPatch, taxYearQuery, useUpdateTaxYear } from "@/sdk";
+import { apiErrorMessage, type TaxYearPatch, taxYearQuery, useIsSavingTaxYear, useUpdateTaxYear } from "@/sdk";
 import { cn } from "@/lib/utils";
 import { Warnings, YearNav } from "../components";
 import { FilingPanel } from "../filing-panel";
@@ -13,7 +14,8 @@ import { ChecklistCard } from "./checklist-card";
 import { ComparisonCard } from "./comparison-card";
 import { E1Card } from "./e1-card";
 import { E1aCard } from "./e1a-card";
-import { SavingContext } from "./fields";
+import { createDraftStore, notSavedText } from "./drafts";
+import { DraftContext, SavingContext } from "./fields";
 import { ResultCard } from "./result-card";
 import { U1Card } from "./u1-card";
 
@@ -23,11 +25,21 @@ import { U1Card } from "./u1-card";
  */
 export function YearSection({ year, setYear }: { year: number; setYear: (y: number) => void }) {
   const { data, isPlaceholderData, error } = useQuery(taxYearQuery(year));
+  const [drafts] = useState(createDraftStore);
+  const shownYear = useRef<number | null>(null);
+  useEffect(() => {
+    shownYear.current = year;
+    return () => void (shownYear.current = null);
+  }, [year]);
   // in the hook, not per call: those callbacks are dropped when the next answer is saved or the page is left
-  const update = useUpdateTaxYear(year, (err) => toast.error(`Nicht gespeichert: ${apiErrorMessage(err)}`));
-  const save = (patch: TaxYearPatch) => update.mutate(patch);
+  const update = useUpdateTaxYear((err, save) =>
+    toast.error(notSavedText(apiErrorMessage(err), save.year === shownYear.current ? undefined : save.year)),
+  );
+  const saving = useIsSavingTaxYear(data?.year ?? year);
   if (!data) return error ? <p className="text-sm text-danger">{apiErrorMessage(error)}</p> : null;
   const { report, answers } = data;
+  // the year of the answers on the page, which is still the previous one while the next loads
+  const save = (patch: TaxYearPatch) => void drafts.track(data.year, patch, update.mutateAsync({ year: data.year, json: patch }));
   const open = report.supported ? report.questions.filter((q) => q.scope === "e1a") : [];
   // the filing freezes it, so ask before (only where the E 1 card can be answered)
   const employers = report.supported && report.result.form === "E1a" ? report.questions.filter((q) => q.field === "employers") : [];
@@ -93,13 +105,15 @@ export function YearSection({ year, setYear }: { year: number; setYear: (y: numb
 
         {report.supported && (
           // a new year starts with fresh inputs
-          <SavingContext key={year} value={update.isPending}>
-            <AnswersCard answers={answers} report={report} save={save} />
-            <AllowancesCard answers={answers} report={report} save={save} />
-            <ComparisonCard answers={answers} report={report} save={save} inputVat={data.inputVat} />
-            {report.result.form === "E1a" ? <E1aCard year={data.year} answers={answers} save={save} /> : <ResultCard report={report} />}
-            <E1Card year={data.year} answers={answers} save={save} />
-          </SavingContext>
+          <DraftContext key={data.year} value={{ year: data.year, drafts }}>
+            <SavingContext value={saving}>
+              <AnswersCard answers={answers} report={report} save={save} />
+              <AllowancesCard answers={answers} report={report} save={save} />
+              <ComparisonCard answers={answers} report={report} save={save} inputVat={data.inputVat} />
+              {report.result.form === "E1a" ? <E1aCard year={data.year} answers={answers} save={save} /> : <ResultCard report={report} />}
+              <E1Card year={data.year} answers={answers} save={save} />
+            </SavingContext>
+          </DraftContext>
         )}
         <U1Card key={`u1-${data.year}`} year={data.year} trade={answers.incomeType === "gewerbe"} />
       </div>

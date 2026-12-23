@@ -119,11 +119,11 @@ export function ComparisonCard({ answers: a, report: r, save, inputVat }: Answer
               help="Zum Beispiel ein anderer Entwickler, der für dich an einem Kundenprojekt arbeitet. Dieser Teil zählt zusätzlich zur Basispauschale. Leistungen für deinen eigenen Betrieb, etwa dein Logo oder deine Website, zählen nicht."
               open={open.has("directSubcontractorCents")}
             >
-              {(id) => <MoneyInput labelledBy={id} value={a.directSubcontractorCents} onChange={(v) => save({ directSubcontractorCents: v })} />}
+              {(id) => <MoneyInput field="directSubcontractorCents" labelledBy={id} value={a.directSubcontractorCents} onChange={(v) => save({ directSubcontractorCents: v })} />}
             </Question>
           )}
           <Question label="Von Kunden ersetzte Reisekosten" help="Nur Beträge, die dir ein Kunde in gleicher Höhe ersetzt hat. Sie zählen zusätzlich, dafür sinkt der Umsatz für die Pauschale.">
-            {(id) => <MoneyInput labelledBy={id} value={a.reimbursedTravelCents} onChange={(v) => save({ reimbursedTravelCents: v })} />}
+            {(id) => <MoneyInput field="reimbursedTravelCents" labelledBy={id} value={a.reimbursedTravelCents} onChange={(v) => save({ reimbursedTravelCents: v })} />}
           </Question>
           <Question
             label={`Umsatz ${r.year - 1} (netto)`}
@@ -136,7 +136,7 @@ export function ComparisonCard({ answers: a, report: r, save, inputVat }: Answer
           >
             {(id) => (
               <div className="flex flex-col items-start gap-2">
-                <MoneyInput labelledBy={id} value={a.previousTurnoverCents} onChange={(v) => save({ previousTurnoverCents: v })} />
+                <MoneyInput field="previousTurnoverCents" labelledBy={id} value={a.previousTurnoverCents} onChange={(v) => save({ previousTurnoverCents: v })} />
                 {previous?.partialFrom && a.previousTurnoverCents === undefined && (
                   <Button variant="outline" size="sm" disabled={saving} onClick={() => save({ previousTurnoverCents: previous.cents })}>
                     {formatCents(previous.cents)} bestätigen
@@ -151,14 +151,14 @@ export function ComparisonCard({ answers: a, report: r, save, inputVat }: Answer
               help={`Unter „Steuer- & Rechtsberatung“ sind ${formatCents(r.taxAdvice.bookedCents)} gebucht. Bei tatsächlichen Ausgaben ist das eine Betriebsausgabe. Bei einer Pauschalierung zählt Steuerberatung stattdessen als Sonderausgabe (Beilage L 1d, KZ 460) und senkt das Einkommen dort, nicht den Gewinn hier. Rechtsberatung ist mit der Pauschale abgegolten.`}
               open={open.has("taxAdviceCents")}
             >
-              {(id) => <MoneyInput labelledBy={id} value={a.taxAdviceCents} onChange={(v) => save({ taxAdviceCents: v })} />}
+              {(id) => <MoneyInput field="taxAdviceCents" labelledBy={id} value={a.taxAdviceCents} onChange={(v) => save({ taxAdviceCents: v })} />}
             </Question>
           )}
           <Question label="Letztes Jahr mit Basispauschalierung" help="Nur, falls du sie früher genutzt und freiwillig verlassen hast.">
-            {(id) => <IntegerInput labelledBy={id} value={a.leftBasisYear} min={2000} max={r.year - 1} onChange={(v) => save({ leftBasisYear: v })} />}
+            {(id) => <IntegerInput field="leftBasisYear" labelledBy={id} value={a.leftBasisYear} min={2000} max={r.year - 1} onChange={(v) => save({ leftBasisYear: v })} />}
           </Question>
           <Question label="Letztes Jahr mit Kleinunternehmerpauschalierung" help="Nur, falls du sie früher genutzt und freiwillig verlassen hast.">
-            {(id) => <IntegerInput labelledBy={id} value={a.leftSmallYear} min={2000} max={r.year - 1} onChange={(v) => save({ leftSmallYear: v })} />}
+            {(id) => <IntegerInput field="leftSmallYear" labelledBy={id} value={a.leftSmallYear} min={2000} max={r.year - 1} onChange={(v) => save({ leftSmallYear: v })} />}
           </Question>
         </div>
 
