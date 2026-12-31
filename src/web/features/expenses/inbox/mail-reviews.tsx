@@ -30,6 +30,8 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
   /** what "Alle erledigt" is about: the entries listed when it was clicked, not ones that arrive meanwhile */
   const [asked, setAsked] = useState<number[]>([]);
   const [confirm, setConfirm] = useState(false);
+  /** entry whose mail already gave a receipt: asked first, or the payment might be booked twice */
+  const [again, setAgain] = useState<number | null>(null);
   const busy = done.isPending || retry.isPending || toExpense.isPending;
   const onError = (err: unknown) => toast.error(apiErrorMessage(err));
 
@@ -103,7 +105,7 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
                       size="xs"
                       disabled={busy}
                       title="Legt eine leere Ausgabe an, die Mail ist ihr Beleg"
-                      onClick={() => onExpense(r.id)}
+                      onClick={() => (r.receiptTaken ? setAgain(r.id) : onExpense(r.id))}
                     >
                       {toExpense.isPending && toExpense.variables === r.id && <Loader2 className="animate-spin" />}
                       Ausgabe aus Mail anlegen
@@ -148,6 +150,21 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
           <AlertDialogFooter>
             <AlertDialogCancel>Abbrechen</AlertDialogCancel>
             <AlertDialogAction onClick={() => void onAllDone()}>Alle erledigt</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={again !== null} onOpenChange={(open) => !open && setAgain(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Noch eine Ausgabe aus dieser Mail?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Aus dieser Mail wurde schon ein Beleg übernommen. Geht es um dieselbe Zahlung, würdest du sie doppelt buchen.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Abbrechen</AlertDialogCancel>
+            <AlertDialogAction onClick={() => again !== null && onExpense(again)}>Trotzdem anlegen</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

@@ -25,7 +25,7 @@ export interface ImapMessageInfo {
   uid: number;
   /** ISO timestamp the server received the mail; "" if it gave none */
   internalDate: string;
-  /** as reported, approximate (some report 5-15 % too little) */
+  /** as reported, approximate (some servers report 5-15 % too little) */
   size: number;
 }
 

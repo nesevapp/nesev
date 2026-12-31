@@ -10,6 +10,8 @@ import { SANDBOX_CSP } from "./static";
 export const MAIL_CSP = `${SANDBOX_CSP}; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`;
 
 const MAX_HTML_CHARS = 10_000_000;
+/** HTMLRewriter takes quadratic time on nested or unmatched tags, and the whole server waits for it */
+const MAX_TAGS = 20_000;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 /** more is no real mail, and removing them one by one would take very long */
 const MAX_ATTRIBUTES = 200;
@@ -127,11 +129,18 @@ function cleanCss(css: string, embed: (url: string) => string | null): string {
 
 // --- the document --------------------------------------------------------------------------------
 
+function hasTooManyTags(html: string): boolean {
+  let n = 0;
+  for (let at = html.indexOf("<"); at !== -1; at = html.indexOf("<", at + 1)) if (++n > MAX_TAGS) return true;
+  return false;
+}
+
 /** Never throws: what can't be rewritten is replaced by a short German text. */
 export function mailHtmlDocument(html: string, images: Map<string, InlineImage>): string {
   const embed = imageEmbedder(images);
   let css = "";
   try {
+    if (hasTooManyTags(html)) throw new Error("too many tags");
     const body = new HTMLRewriter()
       .on("*", {
         element(el) {

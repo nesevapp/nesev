@@ -5,7 +5,7 @@ import { HTTPException } from "hono/http-exception";
 import type { DbOrTx } from "../db/client";
 import { mailInboxMessages, mailLinks, mails } from "../db/schema";
 import { DATA_DIR } from "../lib/paths";
-import { createExpense, type ExpenseWithLines, requireExpense } from "./expenses";
+import { createExpense, type ExpenseWithLines, requireExpense, supplierSuggestions } from "./expenses";
 import { finishReviews, getMailInbox, viennaDay } from "./mail-inbox";
 
 // "Ausgabe aus Mail anlegen": for mails that are the receipt themselves (nothing attached, the invoice is in the text).
@@ -16,6 +16,14 @@ const MAX_AGE_YEARS = 10;
 function senderName(sender: string): string {
   const name = sender.replace(/\s*<[^<>]*>$/, "").trim();
   return /\S@\S/.test(name) ? "" : name;
+}
+
+/** A supplier with earlier expenses comes with UID, country and tax treatment, as when picked in the form. */
+function supplierOf(db: DbOrTx, name: string) {
+  if (!name) return {};
+  const known = supplierSuggestions(db, name, 50).find((s) => s.name.trim().toLowerCase() === name.toLowerCase());
+  if (!known) return { supplierName: name };
+  return { supplierName: known.name, supplierUid: known.uid, supplierCountry: known.country, vatTreatment: known.vatTreatment };
 }
 
 /** Forwarded by hand: the sender is then whoever forwarded it, not the supplier. */
@@ -38,7 +46,7 @@ function mailDay(sentAt: string | null, now: Date): string | undefined {
 export async function createExpenseFromReview(db: DbOrTx, reviewId: number, dataDir = DATA_DIR): Promise<ExpenseWithLines> {
   getMailInbox(db).assertStarted();
   return db.transaction((tx) => {
-    const review = tx.select({ status: mailInboxMessages.status }).from(mailInboxMessages).where(eq(mailInboxMessages.id, reviewId)).get();
+    const review = tx.select({ status: mailInboxMessages.status, receivedAt: mailInboxMessages.internalDate }).from(mailInboxMessages).where(eq(mailInboxMessages.id, reviewId)).get();
     if (!review) throw new HTTPException(404, { message: "Mail nicht in der Prüfliste gefunden" });
     if (review.status === "retry") throw new HTTPException(409, { message: "Die Mail wird gerade neu abgerufen. Bitte kurz warten." });
     if (review.status !== "review") throw new HTTPException(409, { message: "Die Mail ist bereits erledigt" });
@@ -53,9 +61,9 @@ export async function createExpenseFromReview(db: DbOrTx, reviewId: number, data
     if (!existsSync(join(dataDir, mail.storedPath))) throw new HTTPException(422, { message: "Die Kopie der Mail fehlt im Datenordner" });
 
     const { id } = createExpense(tx, {
-      supplierName: isForwarded(mail.subject) ? "" : senderName(mail.sender),
+      ...supplierOf(tx, isForwarded(mail.subject) ? "" : senderName(mail.sender)),
       description: mail.subject,
-      issueDate: mailDay(mail.sentAt, new Date()),
+      issueDate: mailDay(mail.sentAt, new Date()) ?? mailDay(review.receivedAt, new Date()),
     });
     // before finishReviews drops the review's link: the copy is never without one
     tx.insert(mailLinks).values({ mailId: mail.id, expenseId: id }).run();

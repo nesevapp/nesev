@@ -410,7 +410,7 @@ describe("configuration", () => {
     expect(server.fetched).toEqual([2, 1]);
     expect(db.select().from(mailInbox).get()!.revision).toBe(revision + 1);
 
-    server.folders.set("Andere", { uidValidity: "2", mails: [] }); // same UIDVALIDITY
+    server.folders.set("Andere", { uidValidity: "2", mails: [] }); // same UIDVALIDITY, as some servers have it
     await inbox.saveConfig({ ...rest, folder: "Andere" });
     await inbox.fetchNow();
     expect(rows(db)).toHaveLength(0);

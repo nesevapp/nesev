@@ -59,6 +59,10 @@ export function InboxPage() {
   const groups = useMemo(() => groupByMail(items), [items]);
   // the clicked item, else the first (an id that isn't listed yet, e.g. right after an upload, wins once it is)
   const active = items.find((i) => i.id === activeId) ?? items[0] ?? null;
+  // stays on what is shown: new receipts arrive on their own, and the buttons must not move on to one of those
+  useEffect(() => {
+    if (activeId === null && active) setActiveId(active.id);
+  }, [activeId, active]);
   const allSelected = items.length > 0 && selected.size === items.length;
   const targets = useMemo(() => (selected.size ? [...selected] : active ? [active.id] : []), [selected, active]);
   const hint = useMemo(() => convertHint(items.filter((i) => targets.includes(i.id))), [items, targets]);

@@ -9,7 +9,7 @@ import { createTestDb, type Db } from "../db/client";
 import { expenses, mailInbox, mailInboxMessages, mailLinks, mails } from "../db/schema";
 import type { ImapConnect } from "../lib/imap-source";
 import { MemorySecretStore } from "../lib/secret-store";
-import { deleteExpense, listExpenses } from "./expenses";
+import { createExpense, deleteExpense, listExpenses } from "./expenses";
 import { createExpenseFromReview } from "./mail-expense";
 import { MailInbox } from "./mail-inbox";
 import { linkMail, type MailMeta, writeMailFile } from "./mails";
@@ -148,6 +148,23 @@ describe("createExpenseFromReview", () => {
     expect(await supplier("Eva Muster <eva@example.com>", "Fwd: Deine Rechnung")).toBe("");
   });
 
+  test("a known supplier brings its UID, country and tax treatment along", async () => {
+    const { db, dataDir } = setup();
+    createExpense(db, { supplierName: "Muster Musik", supplierCountry: "IE", supplierUid: "IE1234567X", vatTreatment: "reverse_charge" });
+    const { id } = await addReview(db, dataDir, { sender: "MUSTER MUSIK <a@musik.example>" });
+    expect(await createExpenseFromReview(db, id, dataDir)).toMatchObject({
+      ...{ supplierName: "Muster Musik", supplierCountry: "IE", supplierUid: "IE1234567X", vatTreatment: "reverse_charge" },
+    });
+  });
+
+  test("the review says whether another receipt of the mail was taken", async () => {
+    const { db, dataDir, inbox } = setup();
+    const { mailId } = await addReview(db, dataDir);
+    expect(inbox.status().reviews).toMatchObject([{ receiptTaken: false }]);
+    db.insert(mailLinks).values({ mailId, expenseId: createExpense(db, {}).id }).run();
+    expect(inbox.status().reviews).toMatchObject([{ receiptTaken: true }]);
+  });
+
   test("the mail's day in Vienna, or today if it can't be right", async () => {
     setSystemTime(new Date("2026-12-10T12:00:00Z"));
     const { db, dataDir } = setup();
@@ -159,6 +176,10 @@ describe("createExpenseFromReview", () => {
     expect(await issueDate(null)).toBe("2026-12-10");
     expect(await issueDate("2031-01-01T10:00:00.000Z")).toBe("2026-12-10");
     expect(await issueDate("1999-01-01T10:00:00.000Z")).toBe("2026-12-10");
+    // without a usable header: when the server received it
+    const { id } = await addReview(db, dataDir, { sentAt: null });
+    db.update(mailInboxMessages).set({ internalDate: "2026-12-03T10:00:00.000Z" }).where(eq(mailInboxMessages.id, id)).run();
+    expect((await createExpenseFromReview(db, id, dataDir)).issueDate).toBe("2026-12-03");
   });
 
   test("while a fetch reads the mail again it is refused; afterwards the new result counts", async () => {

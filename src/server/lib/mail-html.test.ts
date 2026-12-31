@@ -118,6 +118,12 @@ describe("mailHtmlDocument", () => {
     expect(rewrite("<image src=https://example.com/x.png>b")).toBe("<image>b");
   });
 
+  test("more tags than any real mail has: not shown instead of blocking the server", () => {
+    const start = performance.now();
+    expect(mailHtmlDocument("<b>".repeat(100_000) + "</i>".repeat(100_000), new Map())).toContain("kann nicht angezeigt werden");
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
   test("hostile input stays fast", () => {
     const n = 2_000_000;
     const started = performance.now();
@@ -132,7 +138,7 @@ describe("mailHtmlDocument", () => {
     const big = new Map([["a", { mimeType: "image/png", bytes: new Uint8Array(4 * 1024 * 1024) }]]);
     const out = mailHtmlDocument('<img src="cid:a">'.repeat(50), big);
     expect(out.match(/data:image/g)).toHaveLength(6);
-    const long = mailHtmlDocument("<p>x</p>".repeat(1_300_000), images);
+    const long = mailHtmlDocument(`<p>${"x".repeat(80_000)}</p>`.repeat(130), images);
     expect(long.length).toBeLessThan(10_001_000);
     expect(long).toContain("gekürzt");
   });

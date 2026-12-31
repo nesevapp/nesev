@@ -124,7 +124,8 @@ export function MailInboxAccountForm({ status, onClose }: { status: MailInboxSta
             value={draft.password}
             onChange={(e) => setAccount({ password: e.target.value })}
             readOnly={busy}
-            autoComplete="off"
+            // browsers ignore "off" here and would fill in a password saved for this address
+            autoComplete="new-password"
             placeholder={passwordRequired ? undefined : "unverändert lassen"}
             aria-required={passwordRequired}
             aria-describedby="mail-inbox-password-hint"

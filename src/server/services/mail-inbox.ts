@@ -221,12 +221,14 @@ export class MailInbox {
         sentAt: mailInboxMessages.sentAt,
         receivedAt: mailInboxMessages.internalDate,
         mailId: mailLinks.mailId,
+        receiptTaken: sql<number>`exists (select 1 from mail_links other where other.mail_id = ${mailLinks.mailId} and other.message_id is null)`,
       })
       .from(mailInboxMessages)
       .leftJoin(mailLinks, eq(mailLinks.messageId, mailInboxMessages.id))
       .where(eq(mailInboxMessages.status, "review"))
       .orderBy(desc(mailInboxMessages.internalDate), desc(mailInboxMessages.id))
-      .all();
+      .all()
+      .map((r) => ({ ...r, receiptTaken: !!r.receiptTaken }));
   }
 
   // --- configuration -----------------------------------------------------------------------------
@@ -672,7 +674,7 @@ export class MailInbox {
           else targets.push(target);
         }
         // the user made an expense from this mail itself: read again (other folder), it must not be offered once more
-        if (parsed && !parsed.receipts.length && hasExpense(tx, copy.sha256)) reasons.length = 0;
+        if (!parsed?.receipts.length && hasExpense(tx, copy.sha256)) reasons.length = 0;
         if (reasons.length) targets.push({ messageId: id });
         unlinkMails(tx, [{ messageId: id }]); // of an earlier fetch
         const mailId = linkMail(tx, copy, { messageId, sender, subject, sentAt }, targets);

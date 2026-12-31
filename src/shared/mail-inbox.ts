@@ -95,6 +95,8 @@ export interface MailReview {
   receivedAt: string;
   /** the stored copy (`mails.id`), null if there is none */
   mailId: number | null;
+  /** another receipt of this mail is in the inbox or already an expense: "Ausgabe aus Mail" may book it twice */
+  receiptTaken: boolean;
 }
 
 export interface MailInboxStatus {
@@ -151,7 +153,7 @@ export interface MailView extends MailRef {
 // --- problems the user has to know about ----------------------------------------------------------
 
 const OVERDUE_MS = 24 * 60 * 60 * 1000;
-/** nesev waits for the user after these */
+/** the user has to do something: nesev waits for them, or its next tries will fail the same way ("folder", "tls") */
 const NEEDS_USER = new Set<MailInboxErrorKind>(["auth", "password", "secret-locked", "secret-unavailable", "folder", "tls"]);
 
 /**
