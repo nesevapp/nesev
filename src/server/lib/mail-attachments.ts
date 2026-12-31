@@ -54,13 +54,31 @@ const ParserBase = PostalMime as unknown as new (options: PostalMimeOptions) => 
 /** the types postal-mime decodes as text, which would destroy a file sent under them */
 const TEXT_TYPES = new Set(["text/plain", "text/html", "text/calendar", "application/ics"]);
 const TEXT_EXT = new Set(["", "txt", "text", "htm", "html"]);
+/** names mail servers and programs give to pieces of the mail text */
+const TEXT_PIECE = /^(?:att\d+|part[\d.]*|text|body|message|mail)\.(?:txt|html?)$/i;
 
-/** a file sent as text: a PDF as text/plain, or a text part named daten.xml */
-function isFileSentAsText(node: MimeNode): boolean {
+/** The mail's own text: its first part, or one of the versions (plain, HTML) of a multipart/alternative. */
+function isMailText(root: MimeNode, node: MimeNode, alternative: MimeNode | false): boolean {
+  let first = root;
+  while (first.childNodes[0]) first = first.childNodes[0];
+  return node === first || !!alternative;
+}
+
+/** a file sent as text: a PDF as text/plain, a text part named daten.xml, or Rechnung.html next to the mail text */
+function isFileSentAsText(node: MimeNode, mailText: boolean): boolean {
   const type = node.contentType.parsed;
   if (!node.content || !TEXT_TYPES.has(type.value)) return false;
   const name = node.contentDisposition.parsed.params.filename || type.params.name || "";
-  return !!sniffReceiptType(new Uint8Array(node.content)) || !TEXT_EXT.has(extOf(cleanFileName(decodeWords(name))));
+  const file = cleanFileName(decodeWords(name));
+  if (sniffReceiptType(new Uint8Array(node.content)) || !TEXT_EXT.has(extOf(file))) return true;
+  return !mailText && !!file && !TEXT_PIECE.test(file);
+}
+
+/** a line that starts a PDF (as is or in base64) or a uuencoded file: broken headers made it part of the text */
+function holdsFile(node: MimeNode): boolean {
+  if (!node.content || !TEXT_TYPES.has(node.contentType.parsed.value)) return false;
+  const text = Buffer.from(node.content);
+  return ["JVBERi0", "%PDF-", "begin 644 ", "begin 666 ", "begin 600 "].some((mark) => text.indexOf(mark) === 0 || text.includes(`\n${mark}`));
 }
 
 /** a multipart in which no part was found: missing or wrong boundary */
@@ -70,6 +88,7 @@ const hasUnreadableMultipart = (node: MimeNode): boolean =>
 class MailParser extends ParserBase {
   /** the closing boundary is missing, or a multipart could not be read */
   incomplete = false;
+  fileInText = false;
 
   constructor() {
     // forwarded mails are read by takeApart(): postal-mime would unpack only those not sent as an attachment, and
@@ -86,7 +105,8 @@ class MailParser extends ParserBase {
 
   // without "attachment" such a file counts as mail text and never shows up: relabel it, which also keeps its bytes
   override async collectNode(node: MimeNode, alternative: MimeNode | false, related: boolean) {
-    if (isFileSentAsText(node)) node.contentType.parsed.value = "application/octet-stream";
+    if (isFileSentAsText(node, isMailText(this.root, node, alternative))) node.contentType.parsed.value = "application/octet-stream";
+    else if (holdsFile(node)) this.fileInText = true;
     return super.collectNode(node, alternative, related);
   }
 }
@@ -159,6 +179,11 @@ const IGNORED_MIME = new Set([
   "application/pgp-signature",
   "application/pgp-keys",
 ]);
+/** calendar entries, contacts and signatures hold no receipt, unless something else hides behind the name */
+const holdsReceipt = (bytes: Uint8Array) => {
+  const file = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return file.includes("%PDF-") || file.indexOf("PK\x03\x04") === 0;
+};
 const ENCRYPTED_EXT = new Set(["p7m", "pgp", "gpg"]);
 const ENCRYPTED_MIME = new Set(["application/pgp-encrypted", "application/pkcs7-mime", "application/x-pkcs7-mime"]);
 const MESSAGE_MIME = new Set(["message/rfc822", "message/global"]);
@@ -214,6 +239,12 @@ function isEncrypted(att: Attachment, bytes: Uint8Array, ext: string): boolean {
   return Buffer.from(bytes.buffer, bytes.byteOffset, Math.min(bytes.byteLength, 200)).includes("-----BEGIN PGP MESSAGE");
 }
 
+/** A PDF ends with "%%EOF"; some programs append a few bytes. Missing in one that was cut off or damaged on the way. */
+function hasPdfEnd(bytes: Uint8Array): boolean {
+  const tail = bytes.subarray(-2048);
+  return Buffer.from(tail.buffer, tail.byteOffset, tail.byteLength).includes("%%EOF");
+}
+
 async function takeAttachment(att: Attachment, email: Email, cids: Set<string>, depth: number, out: Collected): Promise<void> {
   // a view, not a copy; strings only come with other parser options
   const bytes = new Uint8Array(att.content as ArrayBuffer);
@@ -235,7 +266,7 @@ async function takeAttachment(att: Attachment, email: Email, cids: Set<string>, 
   }
 
   if (!type) {
-    if (!isEncrypted(att, bytes, ext) && (IGNORED_EXT.has(ext) || IGNORED_MIME.has(att.mimeType))) return;
+    if (!isEncrypted(att, bytes, ext) && !holdsReceipt(bytes) && (IGNORED_EXT.has(ext) || IGNORED_MIME.has(att.mimeType))) return;
     out.leftovers.add(leftoverReason(att, bytes, ext));
   } else if (isImage && !attached) {
     out.leftovers.add(`${label(att)} ist ein Bild im Mailtext und wurde nicht übernommen`);
@@ -247,6 +278,7 @@ async function takeAttachment(att: Attachment, email: Email, cids: Set<string>, 
     out.leftovers.add(`${label(att)} nicht übernommen (max. ${MAIL_MAX_RECEIPTS} Belege pro Mail)`);
   } else {
     out.receipts.push({ name: receiptName(att.filename, type), bytes });
+    if (type === "pdf" && !hasPdfEnd(bytes)) out.leftovers.add(`${label(att)} wurde übernommen, ist aber möglicherweise unvollständig`);
   }
 }
 
@@ -272,6 +304,7 @@ async function takeApart(source: Uint8Array, depth: number, out: Collected): Pro
   const whole = source.byteLength === source.buffer.byteLength;
   const email = await parser.parse(whole ? source.buffer : source);
   if (parser.incomplete) out.incomplete = true;
+  if (parser.fileInText) out.leftovers.add("Im Mailtext steckt möglicherweise eine Datei");
   const cids = referencedCids(email.html);
   for (const att of email.attachments) await takeAttachment(att, email, cids, depth, out);
   return email;

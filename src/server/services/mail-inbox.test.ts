@@ -346,7 +346,7 @@ describe("configuration", () => {
     expect([...secrets.entries]).toEqual(entries);
   });
 
-  test("another account: old password deleted, all mails and review copies forgotten", async () => {
+  test("another account: old password deleted, mails forgotten, open reviews stay with their copies", async () => {
     const { db, dataDir, inbox, secrets } = await ready((s) => {
       s.add(1, invoice("a"));
       s.add(2, eml());
@@ -355,11 +355,44 @@ describe("configuration", () => {
     await inbox.setEnabled(false);
     await inbox.saveConfig({ ...CONFIG, username: "max@example.com", enabled: false });
     expect([...secrets.entries.keys()]).toEqual([mailSecretName(dataDir, CONFIG.host, "max@example.com")]);
-    expect(rows(db)).toHaveLength(0);
+    expect(rows(db).map((r) => r.status)).toEqual(["review"]);
     expect(db.select().from(mailInbox).get()).toMatchObject({ uidValidity: null, lastSuccessAt: null, authFailedAt: null });
-    // the receipt keeps its mail
-    expect(links(db)).toEqual([{ item: listInboxItems(db)[0]!.id, expense: null, message: null }]);
-    expect(mailFiles(dataDir)).toHaveLength(1);
+    expect(links(db)).toHaveLength(2);
+    expect(mailFiles(dataDir)).toHaveLength(2);
+  });
+
+  test("another account, but the old password can't be deleted: nothing changes, the new one isn't left behind", async () => {
+    const { db, dataDir, inbox, secrets } = await ready();
+    const old = mailSecretName(dataDir, CONFIG.host, CONFIG.username);
+    const del = spyOn(secrets, "delete").mockImplementationOnce(async () => {
+      throw new SecretStoreError("failed", "geht nicht");
+    });
+    await rejection(inbox.saveConfig({ ...CONFIG, username: "max@example.com" }));
+    del.mockRestore();
+    expect([...secrets.entries.keys()]).toEqual([old]);
+    expect(db.select().from(mailInbox).get()!.username).toBe(CONFIG.username);
+  });
+
+  test("folder renamed: an open review stays with its copy, and the same mail read again replaces it", async () => {
+    const { db, dataDir, inbox, server } = await ready((s) => {
+      s.add(1, eml());
+      s.add(2, eml({ subject: "Andere Mail", messageId: "<m2@example.com>" }));
+    });
+    const [again] = server.folder.mails;
+    server.folders.set("Neu", { uidValidity: "2", mails: [again!] });
+    const { password: _, ...rest } = CONFIG;
+    await inbox.saveConfig({ ...rest, folder: "Neu" });
+    await inbox.fetchNow();
+    expect(inbox.status().reviews.map((r) => r.subject).sort()).toEqual(["Andere Mail", "Rechnung Oktober"]);
+    expect(mailFiles(dataDir)).toHaveLength(2);
+    // what is no longer in the folder can't be read again, but isn't lost either
+    const gone = inbox.status().reviews.find((r) => r.subject === "Andere Mail")!;
+    inbox.reviewsRetry([gone.id]);
+    await inbox.fetchNow();
+    expect(inbox.status().reviews.find((r) => r.id === gone.id)).toMatchObject({ reason: "Mail ist nicht mehr im Ordner", mailId: gone.mailId });
+    await inbox.reviewsDone(inbox.status().reviews.map((r) => r.id));
+    expect(mailFiles(dataDir)).toHaveLength(0);
+    expect(links(db)).toHaveLength(0);
   });
 
   test("another folder forgets all mails, another start date only the skipped ones", async () => {
@@ -604,10 +637,11 @@ describe("which mails are read", () => {
     server.add(1, invoice("b"), { internalDate: "2026-10-18T09:00:00.000Z" });
     server.add(2, invoice("c"), { internalDate: "2026-10-18T09:05:00.000Z" });
     expect(await inbox.fetchNow()).toMatchObject({ mails: 2, added: 2 });
-    expect(rows(db).map((r) => r.status)).toEqual(["done", "done"]);
-    // the old review entry is gone together with its copy
-    expect(links(db).filter((l) => l.message !== null)).toHaveLength(0);
-    expect(mailFiles(dataDir)).toHaveLength(3);
+    expect(rows(db).filter((r) => r.uidValidity === "2").map((r) => r.status)).toEqual(["done", "done"]);
+    // the old mail is gone from the server: its review entry and copy are all that is left
+    expect(inbox.status().reviews).toMatchObject([{ subject: "Rechnung Oktober" }]);
+    expect(links(db).filter((l) => l.message !== null)).toHaveLength(1);
+    expect(mailFiles(dataDir)).toHaveLength(4);
   });
 
   test("new UIDVALIDITY: the start date counts again, receipts don't come twice", async () => {
@@ -768,15 +802,18 @@ describe("attempts", () => {
     expect(row(db, 1)).toMatchObject({ status: "review", reason: "Mail ist zu groß (max. 50 MB)" });
   });
 
-  test("a mail that disappeared is done", async () => {
+  test("a mail that disappeared since the list was made is forgotten, and read should it come back", async () => {
     const { db, inbox, server } = await ready();
     server.add(1, invoice("a"));
     server.onFetch = () => void (server.folder.mails = []);
-    expect(await inbox.fetchNow()).toMatchObject({ mails: 1, reviews: 0, error: null });
-    expect(row(db, 1).status).toBe("done");
+    expect(await inbox.fetchNow()).toMatchObject({ mails: 0, reviews: 0, error: null });
+    expect(rows(db)).toHaveLength(0);
+    server.onFetch = () => {};
+    server.add(1, invoice("a"));
+    expect(await inbox.fetchNow()).toMatchObject({ added: 1 });
   });
 
-  test("a mail waiting for its next attempt that is no longer in the folder is done", async () => {
+  test("a mail waiting for its next attempt that is no longer in the folder goes to review", async () => {
     const { db, inbox, server } = await ready();
     server.add(1, invoice("a"));
     server.onFetch = () => {
@@ -785,7 +822,21 @@ describe("attempts", () => {
     await inbox.fetchNow();
     server.folder.mails = [];
     await inbox.fetchNow();
-    expect(row(db, 1).status).toBe("done");
+    expect(row(db, 1)).toMatchObject({ status: "review", reason: "Mail ist nicht mehr im Ordner" });
+  });
+
+  test("a mail with a refused receipt that leaves the folder: review with sender, subject and copy", async () => {
+    const { db, dataDir, inbox, server } = await ready((s) => s.add(1, invoice("a")), {
+      addFile: async () => {
+        throw new HTTPException(422, { message: "nicht lesbar" });
+      },
+    });
+    expect(row(db, 1)).toMatchObject({ status: "retry", attempts: 1 });
+    expect(mailFiles(dataDir)).toHaveLength(1);
+    server.folder.mails = [];
+    expect(await inbox.fetchNow()).toMatchObject({ reviews: 1, error: null });
+    expect(inbox.status().reviews).toMatchObject([{ subject: "Rechnung Oktober", reason: "Mail ist nicht mehr im Ordner" }]);
+    expect(inbox.status().reviews[0]!.mailId).not.toBeNull();
   });
 
   test("crash before storing: read again after the restart", async () => {
@@ -966,6 +1017,7 @@ describe("review list", () => {
     expect(inbox.status().running).toBe(true);
     await inbox.fetchNow();
     expect(row(db, 1)).toMatchObject({ status: "done", attempts: 1, reason: "" });
+    expect(db.select().from(mails).get()).toMatchObject({ subject: "Rechnung Oktober", messageId: "<m1@example.com>" });
     expect(links(db)).toEqual([{ item: listInboxItems(db)[0]!.id, expense: null, message: null }]);
     expect(server.fetched).toHaveLength(4);
   });

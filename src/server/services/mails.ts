@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { and, eq, ne, notExists } from "drizzle-orm";
+import { and, eq, isNull, ne, notExists } from "drizzle-orm";
 import { addDays, todayIso } from "../../shared/dates";
 import type { DbOrTx } from "../db/client";
 import { mailLinks, mails, receiptInboxItems } from "../db/schema";
@@ -141,6 +141,13 @@ export function linkMail(db: DbOrTx, file: StoredMailFile, meta: MailMeta, targe
       })
       .onConflictDoNothing({ target: mails.sha256 })
       .run();
+    // stored while the mail couldn't be read yet
+    if (meta.messageId || meta.sender || meta.subject || meta.sentAt) {
+      tx.update(mails)
+        .set({ messageId: meta.messageId, sender: meta.sender, subject: meta.subject, sentAt: meta.sentAt })
+        .where(and(eq(mails.sha256, file.sha256), eq(mails.messageId, ""), eq(mails.sender, ""), eq(mails.subject, ""), isNull(mails.sentAt)))
+        .run();
+    }
     const mail = tx.select({ id: mails.id, storedPath: mails.storedPath }).from(mails).where(eq(mails.sha256, file.sha256)).get()!;
     for (const target of targets) {
       const current = currentTarget(tx, target);

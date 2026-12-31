@@ -1,4 +1,4 @@
-import { and, count, desc, eq, inArray } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNotNull, ne, not, notLike, or, type SQL, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import {
   MAIL_MAX_ATTEMPTS,
@@ -253,8 +253,16 @@ export class MailInbox {
       });
 
       if (cfg.password !== undefined) await this.secrets().set(this.secretName(cfg), password);
-      // before the row changes: if this fails, the row still says which entry is left to delete
-      if (old && !sameAccount) await this.secrets().delete(this.secretName(old));
+      if (old && !sameAccount) {
+        try {
+          // before the row changes: if this fails, the row still says which entry is left to delete
+          await this.secrets().delete(this.secretName(old));
+        } catch (err) {
+          // nothing would refer to the new entry
+          await this.secrets().delete(this.secretName(cfg)).catch(() => {});
+          throw err;
+        }
+      }
 
       const sameFolder = sameAccount && old?.folder === cfg.folder;
       const sameStart = old?.sinceDate === cfg.sinceDate;
@@ -270,9 +278,13 @@ export class MailInbox {
         lastSuccessAt: sameFolder ? old!.lastSuccessAt : null,
       };
       this.db.transaction((tx) => {
-        // two folders can have the same UIDVALIDITY, so rows of another one must not stay (their review links go along)
-        if (!sameFolder) tx.delete(mailInboxMessages).run();
-        else if (!sameStart) tx.delete(mailInboxMessages).where(eq(mailInboxMessages.status, "skipped")).run();
+        if (!sameFolder) {
+          // two folders can have the same UIDVALIDITY, so rows of another one must not stay; what is open keeps its copy
+          const copies = tx.select({ id: mailLinks.messageId }).from(mailLinks).where(isNotNull(mailLinks.messageId));
+          setAside(tx, or(eq(mailInboxMessages.status, "review"), inArray(mailInboxMessages.id, copies)));
+          tx.delete(mailInboxMessages).where(notLike(mailInboxMessages.uidValidity, `${GONE}%`)).run();
+        }
+        if (sameFolder && !sameStart) tx.delete(mailInboxMessages).where(eq(mailInboxMessages.status, "skipped")).run();
         tx.insert(mailInbox)
           .values({ id: 1, ...values })
           .onConflictDoUpdate({ target: mailInbox.id, set: values })
@@ -522,23 +534,30 @@ export class MailInbox {
   private takeInFolder(run: Run, uidValidity: string, list: ImapMessageInfo[], sinceDate: string): void {
     this.write(run, (tx) => {
       const rows = this.rowsByUid(tx, uidValidity);
+      const skipped: (typeof mailInboxMessages.$inferInsert)[] = [];
       for (const mail of list) {
         const row = rows.get(mail.uid);
         if (!receivedBefore(mail, sinceDate) || (row && isSameMail(row, mail))) continue;
-        this.replaceRow(tx, uidValidity, mail, { status: "skipped" });
+        if (row) dropRow(tx, row);
+        skipped.push({ uidValidity, uid: mail.uid, internalDate: mail.internalDate, size: mail.size, status: "skipped" });
       }
+      // in batches: one by one, a folder with very many mails would block the server for seconds
+      for (let i = 0; i < skipped.length; i += 500) tx.insert(mailInboxMessages).values(skipped.slice(i, i + 500)).run();
       tx.update(mailInbox).set({ uidValidity }).where(eq(mailInbox.id, 1)).run();
     });
   }
 
-  /** A new row for the mail; one that had the same UID was another mail and goes, with its review entry. */
-  private replaceRow(tx: DbOrTx, uidValidity: string, mail: ImapMessageInfo, values: Partial<typeof mailInboxMessages.$inferInsert>): number {
-    tx.delete(mailInboxMessages)
+  /** A new row for the mail; one that had the same UID was another mail and makes room. */
+  private addRow(tx: DbOrTx, uidValidity: string, mail: ImapMessageInfo): number {
+    const other = tx
+      .select()
+      .from(mailInboxMessages)
       .where(and(eq(mailInboxMessages.uidValidity, uidValidity), eq(mailInboxMessages.uid, mail.uid)))
-      .run();
+      .get();
+    if (other) dropRow(tx, other);
     return tx
       .insert(mailInboxMessages)
-      .values({ uidValidity, uid: mail.uid, internalDate: mail.internalDate, size: mail.size, ...values })
+      .values({ uidValidity, uid: mail.uid, internalDate: mail.internalDate, size: mail.size, status: "retry", attempts: 1 })
       .returning({ id: mailInboxMessages.id })
       .get().id;
   }
@@ -552,12 +571,9 @@ export class MailInbox {
     }
   }
 
-  /** Nothing left to fetch: done. Unless a copy from an earlier fetch exists, which the user hasn't dealt with yet. */
+  /** Seen before but never read completely: the user has to know, whether or not there is a copy. */
   private settleGone(run: Run, id: number): void {
-    this.write(run, (tx) => {
-      const copy = tx.select({ id: mailLinks.id }).from(mailLinks).where(eq(mailLinks.messageId, id)).get();
-      this.finish(tx, run, id, copy ? { status: "review", reason: "Mail ist nicht mehr im Ordner" } : { status: "done" });
-    });
+    this.write(run, (tx) => this.finish(tx, run, id, { status: "review", reason: "Mail ist nicht mehr im Ordner" }));
   }
 
   /** Without sender etc. a review entry keeps those of an earlier fetch; "done" clears them. */
@@ -605,7 +621,7 @@ export class MailInbox {
     const attempt = (row?.attempts ?? 0) + 1;
     // stored before the download: this has to be on record if the mail takes the process down
     const id = this.write(run, (tx) => {
-      if (!row) return this.replaceRow(tx, uidValidity, mail, { status: "retry", attempts: attempt });
+      if (!row) return this.addRow(tx, uidValidity, mail);
       tx.update(mailInboxMessages).set({ attempts: attempt }).where(eq(mailInboxMessages.id, row.id)).run();
       return row.id;
     });
@@ -615,7 +631,12 @@ export class MailInbox {
       return;
     }
     const source = await session.fetchSource(mail.uid);
-    if (!source) return this.settleGone(run, id);
+    if (!source) {
+      if (row) return this.settleGone(run, id);
+      // moved away since the list was made; forgotten, so that it counts as new should it turn up again
+      this.write(run, (tx) => tx.delete(mailInboxMessages).where(eq(mailInboxMessages.id, id)).run());
+      return;
+    }
 
     const failures: string[] = [];
     const parsed = await this.parse(source).catch(() => {
@@ -633,7 +654,8 @@ export class MailInbox {
         failures.push(`„${receipt.name}“: ${err.message}`);
       }
     }
-    if (failures.length && attempt < MAIL_MAX_ATTEMPTS) return;
+    // the copy is stored all the same: the mail may be gone by the next attempt
+    const again = failures.length > 0 && attempt < MAIL_MAX_ATTEMPTS;
 
     const reasons = [...failures, ...(parsed?.leftovers ?? [])];
     if (parsed && !parsed.receipts.length) reasons.unshift("Kein Beleg im Anhang");
@@ -649,7 +671,12 @@ export class MailInbox {
         }
         if (reasons.length) targets.push({ messageId: id });
         unlinkMails(tx, [{ messageId: id }]); // of an earlier fetch
-        linkMail(tx, copy, { messageId, sender, subject, sentAt }, targets);
+        const mailId = linkMail(tx, copy, { messageId, sender, subject, sentAt }, targets);
+        dropOldReviews(tx, mailId, uidValidity);
+        if (again) {
+          tx.update(mailInboxMessages).set({ sender, subject, sentAt }).where(eq(mailInboxMessages.id, id)).run();
+          return;
+        }
         const reason = [...new Set(reasons)].join("; ").slice(0, REASON_MAX_LENGTH);
         this.finish(tx, run, id, reasons.length ? { status: "review", reason, sender, subject, sentAt } : { status: "done" });
       });
@@ -698,6 +725,34 @@ export class MailInbox {
     if (reset) void (this.running ? this.running.promise.then(fetch) : fetch());
     return reset;
   }
+}
+
+/** `uidValidity` of open rows whose mail can't be fetched any more (another folder, or its UID now is another mail) */
+const GONE = "gone-";
+
+/** Retry rows are open too: settleGoneMails() puts those set aside on the review list. */
+const isOpen = inArray(mailInboxMessages.status, ["review", "retry"]);
+
+/** Takes open rows out of the folder's numbering, so that the review entries and their mail copies stay. */
+function setAside(tx: DbOrTx, which: SQL | undefined): void {
+  tx.update(mailInboxMessages)
+    .set({ uidValidity: sql`${GONE} || ${mailInboxMessages.id}` })
+    .where(and(isOpen, which))
+    .run();
+}
+
+/** The row's UID belongs to another mail now. */
+function dropRow(tx: DbOrTx, row: MessageRow): void {
+  setAside(tx, eq(mailInboxMessages.id, row.id));
+  tx.delete(mailInboxMessages).where(and(eq(mailInboxMessages.id, row.id), not(isOpen))).run();
+}
+
+/** The same mail was read again under another numbering: its new result replaces an old review entry. */
+function dropOldReviews(tx: DbOrTx, mailId: number, uidValidity: string): void {
+  const linked = tx.select({ id: mailLinks.messageId }).from(mailLinks).where(and(eq(mailLinks.mailId, mailId), isNotNull(mailLinks.messageId)));
+  tx.delete(mailInboxMessages)
+    .where(and(inArray(mailInboxMessages.id, linked), ne(mailInboxMessages.uidValidity, uidValidity)))
+    .run();
 }
 
 function isSameAccount(cfg: ConfigRow | null, account: { host: string; username: string }): boolean {

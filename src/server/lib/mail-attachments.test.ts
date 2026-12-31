@@ -250,6 +250,7 @@ describe("ignored and left over", () => {
   test("receipt over the size limit", async () => {
     const big = Buffer.alloc(RECEIPT_MAX_BYTES + 1, 0x20);
     big.write("%PDF-1.4");
+    big.write("%%EOF", RECEIPT_MAX_BYTES - 6);
     await expectLeftover(mixed(file("r.pdf", big)), "„r.pdf“ ist zu groß (max. 20 MB)");
     await expectReceipt(mixed(file("r.pdf", big.subarray(0, RECEIPT_MAX_BYTES))), "r.pdf", big.subarray(0, RECEIPT_MAX_BYTES));
   });
@@ -406,5 +407,48 @@ describe("file names", () => {
     await expectLeftover(mixed(file("../../x.zip", ZIP)), "„x.zip“: Dateityp nicht unterstützt");
     const [reason] = (await parse(mixed(file(`${"a".repeat(500)}.zip`, ZIP)))).leftovers;
     expect(reason).toBe(`„${"a".repeat(70)}….zip“: Dateityp nicht unterstützt`);
+  });
+});
+
+describe("damaged or hidden receipts are taken or reported, never dropped silently", () => {
+  test("a PDF that was cut off is taken and reported", async () => {
+    const whole = pdf();
+    const { names, leftovers } = await parse(mixed(file("Rechnung.pdf", whole.subarray(0, whole.length / 2))));
+    expect(names).toEqual(["Rechnung.pdf"]);
+    expect(leftovers).toEqual(["„Rechnung.pdf“ wurde übernommen, ist aber möglicherweise unvollständig"]);
+  });
+
+  test("Rechnung.html next to the mail text without 'attachment' is reported", async () => {
+    for (const disposition of ["inline", null]) {
+      const name = disposition ? "" : '; name="Rechnung.html"';
+      const invoice = part(
+        [`Content-Type: text/html${name}`, ...(disposition ? ['Content-Disposition: inline; filename="Rechnung.html"'] : [])],
+        "<h1>Rechnung</h1>",
+      );
+      const { names, leftovers } = await parse(mixed(file("agb.pdf", pdf()), invoice));
+      expect(names).toEqual(["agb.pdf"]);
+      expect(leftovers).toEqual(["„Rechnung.html“: Dateityp nicht unterstützt"]);
+    }
+  });
+
+  test("pieces of the mail text with a name are no files", async () => {
+    const named = (name: string) => part([`Content-Type: text/html; name="${name}"`], "<p>Hallo</p>");
+    await expectIgnored(mixed(named("ATT00001.htm")));
+    await expectIgnored(mail(multipart("alternative", [text(), named("newsletter.html")])));
+    await expectIgnored(mail(multipart("mixed", [named("nachricht.html")])));
+  });
+
+  test("a signature or calendar entry holding a receipt is reported", async () => {
+    const signed = join(latin1("0\x80\x06\x09"), pdf());
+    for (const f of [file("rechnung.pdf.p7s", signed, { type: "application/pkcs7-signature" }), file("r.ics", ZIP)]) {
+      expect((await parse(mixed(f))).leftovers).toHaveLength(1);
+    }
+    await expectIgnored(mixed(file("smime.p7s", latin1("0\x80\x06\x09"), { type: "application/pkcs7-signature" })));
+  });
+
+  test("a file that ended up in the mail text is reported", async () => {
+    for (const body of [`\r\n${b64(pdf())}`, "Hallo\r\nbegin 644 rechnung.pdf\r\nM...\r\nend"]) {
+      expect((await parse(mail(multipart("mixed", [text(), text(body)])))).leftovers).toEqual(["Im Mailtext steckt möglicherweise eine Datei"]);
+    }
   });
 });

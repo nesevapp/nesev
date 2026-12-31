@@ -77,7 +77,13 @@ export type HeicConverter = (src: string, dest: string) => Promise<void>;
 
 export const sipsConvert: HeicConverter = async (src, dest) => {
   if (!Bun.which("sips")) throw new Error("HEIC-Umwandlung ist auf diesem System nicht verfügbar (nur macOS) – bitte als JPG, PNG oder PDF ablegen");
-  const proc = Bun.spawn(["sips", "-s", "format", "jpeg", src, "--out", dest], { stdout: "ignore", stderr: "pipe" });
+  // with a time limit: files from mails are converted unattended, and a hanging one would block every later fetch
+  const proc = Bun.spawn(["sips", "-s", "format", "jpeg", src, "--out", dest], {
+    stdout: "ignore",
+    stderr: "pipe",
+    timeout: 60_000,
+    killSignal: "SIGKILL",
+  });
   const code = await proc.exited;
   if (code !== 0 || !existsSync(dest)) {
     throw new Error(`HEIC-Umwandlung fehlgeschlagen: ${(await new Response(proc.stderr).text()).trim() || `Code ${code}`}`);
