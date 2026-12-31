@@ -93,6 +93,16 @@ const CLASSIFIED: Record<string, Record<string, string>> = {
     "POST /restart": APP,
   },
   forecast: { "PUT /settings": APP },
+  "mail-inbox": {
+    "POST /test": APP,
+    "PUT /": APP,
+    "POST /enabled": APP,
+    "POST /fetch": APP,
+    "DELETE /": APP,
+    "POST /reviews/done": APP,
+    "POST /reviews/retry": APP,
+    "POST /reviews/:id/expense": "creates an expense without lines, which is in no report",
+  },
   "receipt-inbox": {
     "POST /scan": APP,
     "PUT /folder": APP,

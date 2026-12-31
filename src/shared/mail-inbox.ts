@@ -49,6 +49,12 @@ export const mailInboxConfigSchema = z.object({
 });
 export type MailInboxConfigInput = z.input<typeof mailInboxConfigSchema>;
 
+/** "Pausieren" / "Fortsetzen" */
+export const mailInboxEnabledSchema = z.object({ enabled: z.boolean() });
+
+/** entries of the review list */
+export const mailReviewIdsSchema = z.object({ ids: z.array(z.number().int().positive()).min(1).max(500) });
+
 // --- status --------------------------------------------------------------------------------------
 
 /**
@@ -116,4 +122,47 @@ export interface MailFetchResult {
   /** mails put on the review list */
   reviews: number;
   error: MailInboxError | null;
+}
+
+// --- mails shown with receipts --------------------------------------------------------------------
+
+/** A stored mail copy, as inbox items, reviews and expenses refer to it (`mails.id`). */
+export interface MailRef {
+  id: number;
+  /** "Name <address>", "" if unknown */
+  sender: string;
+  subject: string;
+  /** ISO timestamp of the Date header */
+  sentAt: string | null;
+}
+
+/** What the mail dialog shows. The HTML version comes separately (GET /api/mails/:id/html), as a sandboxed page. */
+export interface MailView extends MailRef {
+  /** recipients, comma-separated */
+  to: string;
+  /** plain text version, "" if the mail only has HTML */
+  text: string;
+  hasHtml: boolean;
+  attachments: { name: string; mimeType: string; sizeBytes: number }[];
+  /** size of the stored .eml */
+  sizeBytes: number;
+}
+
+// --- problems the user has to know about ----------------------------------------------------------
+
+const OVERDUE_MS = 24 * 60 * 60 * 1000;
+/** nesev waits for the user after these */
+const NEEDS_USER = new Set<MailInboxErrorKind>(["auth", "password", "secret-locked", "secret-unavailable", "folder", "tls"]);
+
+/**
+ * German text for the warning in the Belege-Eingang, null if all is well. Errors that go away by themselves (network,
+ * server busy) only count once the last complete fetch is more than 24 hours ago or there never was one.
+ */
+export function mailInboxProblem(status: MailInboxStatus, now = new Date()): string | null {
+  if (!status.config?.enabled) return null;
+  if (status.error && NEEDS_USER.has(status.error.kind)) return status.error.message;
+  const last = status.lastSuccessAt ? Date.parse(status.lastSuccessAt) : null;
+  if (last !== null && now.getTime() - last <= OVERDUE_MS) return null;
+  if (status.error) return status.error.message;
+  return last === null ? null : "Seit mehr als 24 Stunden konnten keine Mails abgerufen werden.";
 }

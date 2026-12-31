@@ -16,6 +16,8 @@ import reminders from "./routes/reminders";
 import settings from "./routes/settings";
 import setup from "./routes/setup";
 import pdf from "./routes/pdf";
+import mailInbox from "./routes/mail-inbox";
+import mails from "./routes/mails";
 import receipts from "./routes/receipts";
 import receiptInbox from "./routes/receipt-inbox";
 import recurringExpenses from "./routes/recurring-expenses";
@@ -77,6 +79,8 @@ export const app = base
   .route("/api/units", units)
   .route("/api/receipts", receipts)
   .route("/api/receipt-inbox", receiptInbox)
+  .route("/api/mail-inbox", mailInbox)
+  .route("/api/mails", mails)
   .route("/api/recurring-expenses", recurringExpenses)
   .route("/api/assets", assets)
   .route("/api/search", search)

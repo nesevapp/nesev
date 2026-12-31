@@ -59,6 +59,10 @@ const affects = {
   ],
   /** Belege-Eingang: items added/dismissed, folder changed. */
   receiptInbox: [keys.receiptInbox.all],
+  /** Mail account, fetch, review list: new receipts and reviews show up in the inbox. */
+  mailInbox: [keys.mailInbox.all, keys.receiptInbox.all],
+  /** An expense draft made from a mail of the review list. */
+  mailReviewExpense: [keys.mailInbox.all, keys.receiptInbox.all, keys.expenses.lists],
   /** Inbox folder setting: the inbox status and the settings row. */
   receiptInboxFolder: [keys.receiptInbox.all, keys.settings.all],
   /** Inbox items turned into expense drafts: the inbox plus everything a new expense with a receipt affects. */

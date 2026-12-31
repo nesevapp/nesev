@@ -783,6 +783,10 @@ function currentTarget(tx: DbOrTx, file: AddFileResult): MailLinkTarget | string
   return expense ? { expenseId: expense.id } : "Beleg war schon übernommen, die Ausgabe dazu wurde aber gelöscht";
 }
 
+export function countOpenReviews(db: DbOrTx): number {
+  return db.select({ n: count() }).from(mailInboxMessages).where(eq(mailInboxMessages.status, "review")).get()?.n ?? 0;
+}
+
 const MAIL_INBOX_KEY = Symbol.for("nesev.mailInbox");
 
 /** The process-wide instance (one per server; survives `bun --hot` reloads). */

@@ -16,6 +16,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ReminderSettingsSection } from "@/features/reminders/reminder-settings";
 import { ForecastSettingsSection } from "@/features/forecast/forecast-settings-section";
 import { ReceiptSettingsSection } from "@/features/receipts/receipt-settings";
+import { MailInboxSettings } from "@/features/mails/mail-inbox-settings";
 import { ReceiptInboxSettings } from "@/features/expenses/inbox/inbox-settings";
 import { ChatSettingsSection } from "@/features/chat/chat-settings-section";
 import { VoiceSettingsSection } from "@/features/chat/voice-settings-section";
@@ -308,6 +309,7 @@ export function SettingsPage() {
         </TabsContent>
         <TabsContent value="belegerkennung" forceMount className={PANEL}>
           <ReceiptInboxSettings />
+          <MailInboxSettings />
           <ReceiptSettingsSection />
         </TabsContent>
         <TabsContent value="assistent" forceMount className={PANEL}>

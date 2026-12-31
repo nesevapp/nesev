@@ -4,6 +4,7 @@ import { z } from "zod";
 import { inboxFolderSchema, inboxIdsSchema, inboxListQuerySchema } from "../../shared/schemas/receipt-inbox";
 import { db } from "../db";
 import { validate } from "../lib/validate";
+import { countOpenReviews } from "../services/mail-inbox";
 import {
   addUploadedFiles,
   convertInboxItems,
@@ -36,8 +37,12 @@ const uploadLimit = bodyLimit({
 
 const app = new Hono()
   .get("/", validate("query", inboxListQuerySchema), (c) => c.json(listInboxItems(db, c.req.valid("query").status)))
-  /** New items count (nav badge). */
-  .get("/count", (c) => c.json({ count: countNewInboxItems(db) }))
+  /** Nav badge: new items and mails to look at; `count` is both. */
+  .get("/count", (c) => {
+    const items = countNewInboxItems(db);
+    const reviews = countOpenReviews(db);
+    return c.json({ count: items + reviews, items, reviews });
+  })
   /** Folder, last scan, error and skipped files. */
   .get("/status", (c) => c.json(getInboxScanner(db).status()))
   /** "Jetzt prüfen": scan now; files seen for the first time are checked once more shortly after. */

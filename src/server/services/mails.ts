@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { and, eq, isNull, ne, notExists } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, notExists } from "drizzle-orm";
 import { addDays, todayIso } from "../../shared/dates";
+import type { MailRef } from "../../shared/mail-inbox";
 import type { DbOrTx } from "../db/client";
 import { mailLinks, mails, receiptInboxItems } from "../db/schema";
 import { DATA_DIR } from "../lib/paths";
@@ -156,6 +157,23 @@ export function linkMail(db: DbOrTx, file: StoredMailFile, meta: MailMeta, targe
     ensureFile(tx, file, mail.storedPath);
     return mail.id;
   });
+}
+
+/** The mails of inbox items or expenses, by the id of the item/expense (none = no entry). */
+export function mailRefs(db: DbOrTx, of: { inboxItemIds: number[] } | { expenseIds: number[] }): Map<number, MailRef[]> {
+  const [column, ids] = "inboxItemIds" in of ? [mailLinks.inboxItemId, of.inboxItemIds] : [mailLinks.expenseId, of.expenseIds];
+  const refs = new Map<number, MailRef[]>();
+  for (let i = 0; i < ids.length; i += 500) {
+    const rows = db
+      .select({ owner: column, id: mails.id, sender: mails.sender, subject: mails.subject, sentAt: mails.sentAt })
+      .from(mailLinks)
+      .innerJoin(mails, eq(mails.id, mailLinks.mailId))
+      .where(inArray(column, ids.slice(i, i + 500)))
+      .orderBy(asc(mails.id))
+      .all();
+    for (const { owner, ...ref } of rows) refs.set(owner!, [...(refs.get(owner!) ?? []), ref]);
+  }
+  return refs;
 }
 
 /** An inbox item became an expense: its mails now belong to the expense. */

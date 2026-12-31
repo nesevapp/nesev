@@ -19,11 +19,12 @@ import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { and, count, desc, eq, inArray, isNotNull, lt, or } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { RECEIPT_MAX_BYTES } from "../../shared/expenses";
+import type { MailRef } from "../../shared/mail-inbox";
 import type { DbOrTx } from "../db/client";
 import { expenses, receiptInboxItems } from "../db/schema";
 import { DATA_DIR } from "../lib/paths";
 import { createExpense, deleteExpense, type ExpenseWithLines, receiptExtension, setExpenseAttachment } from "./expenses";
-import { moveMailLinksToExpense, tidyUpMails, unlinkMails } from "./mails";
+import { mailRefs, moveMailLinksToExpense, tidyUpMails, unlinkMails } from "./mails";
 import { getSettings } from "./settings";
 import { updateSettings } from "./settings-write";
 
@@ -101,13 +102,20 @@ const safeName = (name: string) =>
 
 // --- items ---------------------------------------------------------------------------------------
 
-export function listInboxItems(db: DbOrTx, status: "new" | "all" = "new"): InboxItemDTO[] {
-  return db
+export type InboxListItem = InboxItemDTO & {
+  /** the mails it came with, [] = from the folder or uploaded; items of one mail may be about the same payment */
+  mails: MailRef[];
+};
+
+export function listInboxItems(db: DbOrTx, status: "new" | "all" = "new"): InboxListItem[] {
+  const items: InboxItemDTO[] = db
     .select()
     .from(receiptInboxItems)
     .where(status === "new" ? eq(receiptInboxItems.status, "new") : undefined)
     .orderBy(desc(receiptInboxItems.createdAt), desc(receiptInboxItems.id))
     .all();
+  const refs = mailRefs(db, { inboxItemIds: items.map((i) => i.id) });
+  return items.map((i) => ({ ...i, mails: refs.get(i.id) ?? [] }));
 }
 
 export function countNewInboxItems(db: DbOrTx): number {
