@@ -15,11 +15,15 @@ import {
   disposeAsset,
   getAssetDetail,
   nextAssetNumber,
+  requireAsset,
   undoDisposal,
   updateAsset,
 } from "../services/assets";
+import { guardFilings } from "../services/tax-filings";
+import { registerAllowances } from "../services/tax-years";
 
 // Anlagenverzeichnis / AfA. GET / is the register of a year (default: current year).
+// Writes change the AfA of every year of the asset, so they are guarded (filed periods, services/tax-filings.ts).
 
 const idParam = validate("param", z.object({ id: z.coerce.number().int().positive() }));
 const currentYear = () => Number(todayIso().slice(0, 4));
@@ -28,7 +32,8 @@ const app = new Hono()
   .get("/", validate("query", assetListQuerySchema), (c) => c.json(assetRegister(db, c.req.valid("query").year ?? currentYear())))
   .get("/register.csv", validate("query", assetListQuerySchema), (c) => {
     const year = c.req.valid("query").year ?? currentYear();
-    return new Response(assetsCsv(assetRegister(db, year)), {
+    const register = assetRegister(db, year);
+    return new Response(assetsCsv(register, registerAllowances(db, register.rows)), {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",
         "Content-Disposition": `attachment; filename="${assetFileNames.register(year)}"`,
@@ -42,16 +47,22 @@ const app = new Hono()
   /** Prefill for creating an asset from an expense's "anlagen" lines. */
   .get("/from-expense/:id", idParam, (c) => c.json(assetPrefillFromExpense(db, c.req.valid("param").id)))
   .get("/:id", idParam, (c) => c.json(getAssetDetail(db, c.req.valid("param").id)))
-  .post("/", validate("json", assetCreateSchema), (c) => c.json(createAsset(db, c.req.valid("json")), 201))
+  /** Allowance claimed for the asset in its year of acquisition; null = none, or not computable for that year. */
+  .get("/:id/allowance", idParam, (c) => {
+    const asset = requireAsset(db, c.req.valid("param").id);
+    const claimed = registerAllowances(db, [asset]).get(asset.id);
+    return c.json({ amountCents: claimed?.cents ?? null, preliminary: claimed?.preliminary ?? false });
+  })
+  .post("/", validate("json", assetCreateSchema), (c) => c.json(guardFilings(db, (tx) => createAsset(tx, c.req.valid("json"))), 201))
   .put("/:id", idParam, validate("json", assetUpdateSchema), (c) =>
-    c.json(updateAsset(db, c.req.valid("param").id, c.req.valid("json"))),
+    c.json(guardFilings(db, (tx) => updateAsset(tx, c.req.valid("param").id, c.req.valid("json")))),
   )
   .post("/:id/disposal", idParam, validate("json", assetDisposalSchema), (c) =>
-    c.json(disposeAsset(db, c.req.valid("param").id, c.req.valid("json"))),
+    c.json(guardFilings(db, (tx) => disposeAsset(tx, c.req.valid("param").id, c.req.valid("json")))),
   )
-  .delete("/:id/disposal", idParam, (c) => c.json(undoDisposal(db, c.req.valid("param").id)))
+  .delete("/:id/disposal", idParam, (c) => c.json(guardFilings(db, (tx) => undoDisposal(tx, c.req.valid("param").id))))
   .delete("/:id", idParam, (c) => {
-    deleteAsset(db, c.req.valid("param").id);
+    guardFilings(db, (tx) => deleteAsset(tx, c.req.valid("param").id));
     return c.json({ ok: true });
   });
 

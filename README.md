@@ -56,10 +56,17 @@ The user interface is **German**. The code, comments and docs are in English.
 - Import camt.053/052/054 and CSV (N26, Revolut, Wise, plus a generic column mapper).
 - Payment matching by invoice number, amount, learned IBAN and name; split and partial payments.
 
-**Steuern: UVA, ZM, EAR**
+**Steuern: UVA, ZM, EAR, Jahresabschluss**
 - UVA with U30 Kennzahlen (Ist- or Sollbesteuerung, monthly or quarterly), ZM, Einnahmen-Ausgaben-Rechnung.
 - Kleinunternehmer and Ist/Soll status with valid-from dates, Kleinunternehmergrenze tracking on the dashboard.
-- Upload files for FinanzOnline (UVA U30, ZM U13), checked against the BMF XML schemas. nesev transmits nothing.
+- **Jahresabschluss** (2025 and 2026): questions instead of a form, Arbeitsplatzpauschale, Investitions- and
+  Gewinnfreibetrag, comparison with the flat rates, a checklist of what is still missing, and the values for the
+  Umsatzsteuererklärung (U1), the Einkommensteuererklärung (E1, one business, employment in Austria possible) and its
+  Beilage E1a.
+- Filing lock: a UVA, ZM or year marked as filed keeps its figures; changes that would alter them are refused until you
+  reopen it.
+- Upload files for FinanzOnline (UVA U30, ZM U13, U1, E1 with E1a), checked against the BMF XML schemas. nesev transmits
+  nothing.
 - Accountant export: BMD booking import CSV, generic CSV, receipts ZIP.
 
 **Prognose**

@@ -4,9 +4,9 @@ import { createTestDb, type Db } from "../db/client";
 import { clients, documents, expenseLines, expenses, type NewDocument } from "../db/schema";
 import { createAsset } from "./assets";
 import { getDashboard } from "./dashboard";
-import { updateSettings } from "./settings";
+import { updateSettings } from "./settings-write";
 import { computeEar } from "./tax";
-import { setTaxStatus } from "./tax-status";
+import { setTaxStatus } from "./tax-status-write";
 
 const TODAY = "2026-06-15";
 

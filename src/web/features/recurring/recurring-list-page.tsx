@@ -19,7 +19,7 @@ import {
 } from "@/sdk";
 
 /** Toast summary for a generation run. */
-export function reportGenerated(created: { finalized: boolean; error?: string }[]) {
+export function reportGenerated(created: { finalized: boolean; error?: string; warning?: string }[]) {
   if (created.length === 0) {
     toast.info("Keine fälligen Serienrechnungen");
     return;
@@ -29,6 +29,8 @@ export function reportGenerated(created: { finalized: boolean; error?: string }[
   const parts = [finals && `${finals} finalisiert`, drafts && `${drafts} als Entwurf`].filter(Boolean).join(", ");
   toast.success(`${created.length} ${created.length === 1 ? "Rechnung" : "Rechnungen"} erstellt (${parts})`);
   for (const c of created) if (c.error) toast.warning(`Nicht finalisiert: ${c.error}`);
+  // several invoices of one run may hit the same ZM
+  for (const w of new Set(created.flatMap((c) => c.warning ?? []))) toast.warning(w, { duration: 15_000 });
 }
 
 export function scheduleState(r: Pick<RecurringListItem, "active" | "endDate" | "nextRunDate">, today: string) {

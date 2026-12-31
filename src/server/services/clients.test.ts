@@ -11,8 +11,8 @@ import {
   listClients,
   nextClientNumber,
   setClientArchived,
-  updateClient,
 } from "./clients";
+import { updateClient } from "./client-write";
 
 const input = (data: Record<string, unknown>) => clientCreateSchema.parse({ type: "company", ...data });
 

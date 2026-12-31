@@ -98,6 +98,7 @@ export const DocumentDetail = z.object({
     })
     .nullable()
     .describe("finalized invoices only"),
+  finalizeHints: z.array(z.string()).describe("drafts: what to check before finalizing; tell the user. finalize_document returns them too"),
   parent: DocRef.nullable(),
   children: z.array(DocRef.extend({ gross: Money })),
   pdf: z.object({ path: z.string().describe("absolute file path"), url: z.string() }).nullable(),
@@ -107,8 +108,9 @@ export const DocumentDetail = z.object({
 export async function documentDetail(ctx: ToolContext, id: number): Promise<ToolOutput<z.input<typeof DocumentDetail>>> {
   const d = await call(ctx.api.documents[":id"].$get({ param: idParam(id) }));
   const isFinalInvoice = d.type === "invoice" && d.status !== "draft";
-  const [payments, children] = await Promise.all([
+  const [payments, { warnings: finalizeHints }, children] = await Promise.all([
     isFinalInvoice ? call(ctx.api.bank.documents[":id"].payments.$get({ param: idParam(id) })) : null,
+    d.status === "draft" ? call(ctx.api.documents[":id"]["finalize-warnings"].$get({ param: idParam(id) })) : { warnings: [] as string[] },
     Promise.all(d.children.map((c) => call(ctx.api.documents[":id"].$get({ param: idParam(c.id) })))),
   ]);
   const client = d.clientSnapshot
@@ -181,6 +183,7 @@ export async function documentDetail(ctx: ToolContext, id: number): Promise<Tool
     tax: money(d.taxCents),
     taxGroups: totals.taxGroups.map((g) => ({ ratePercent: percent(g.rateBp), net: money(g.netCents), tax: money(g.taxCents) })),
     payment,
+    finalizeHints,
     parent: d.parent && ref(d.parent),
     children: children.map((c) => ({ ...ref(c), gross: money(c.grossCents) })),
     pdf,
@@ -222,6 +225,7 @@ export async function documentDetail(ctx: ToolContext, id: number): Promise<Tool
     d.parent && `Bezug: ${d.parent.number ?? "Entwurf"} (${d.parent.type} id ${d.parent.id})`,
     children.length &&
       `Folgebelege: ${children.map((c) => `${c.number ?? "Entwurf"} (${c.type} id ${c.id}, ${eur(c.grossCents)}, ${docStatusLabel(c)})`).join(", ")}`,
+    finalizeHints.length > 0 && `Vor dem Finalisieren prüfen:\n${bullets(finalizeHints)}`,
     pdf ? `PDF: ${pdf.path}` : null,
     `Link: ${data.link}`,
   ]

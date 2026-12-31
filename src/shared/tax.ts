@@ -46,7 +46,8 @@ export interface TaxModeSettingsInput {
 }
 
 /** Modes for supplies whose place of supply is abroad: the Kleinunternehmer exemption doesn't apply to them. */
-const FOREIGN_MODES: readonly TaxMode[] = ["EU_REVERSE_CHARGE", "THIRD_COUNTRY"];
+export const FOREIGN_TAX_MODES: readonly TaxMode[] = ["EU_REVERSE_CHARGE", "THIRD_COUNTRY"];
+export const isForeignTaxMode = (mode: TaxMode): boolean => FOREIGN_TAX_MODES.includes(mode);
 
 /**
  * Default tax mode for a new document. The app treats documents as services (see small-business.ts).
@@ -64,7 +65,7 @@ export function defaultTaxMode(client: TaxModeClientInput, settings: TaxModeSett
   const country = client.country.toUpperCase();
   const clientUid = !!client.uid?.trim();
   if (settings.smallBusiness) {
-    if (client.defaultTaxMode && FOREIGN_MODES.includes(client.defaultTaxMode)) return client.defaultTaxMode;
+    if (client.defaultTaxMode && isForeignTaxMode(client.defaultTaxMode)) return client.defaultTaxMode;
     if (country === "AT") return "SMALL_BUSINESS";
     if (isEuCountry(country)) return clientUid && settings.uid?.trim() ? "EU_REVERSE_CHARGE" : "SMALL_BUSINESS";
     return clientUid || client.type === "company" ? "THIRD_COUNTRY" : "SMALL_BUSINESS";

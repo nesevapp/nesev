@@ -27,6 +27,7 @@ import { runHelper } from "../lib/ocr/helper";
 import { CommandError } from "../lib/ocr/run";
 import { DATA_DIR } from "../lib/paths";
 import { unmatch } from "./bank-matching";
+import { guardFilings } from "./tax-filings";
 
 // Expenses (Ausgaben / Belege). Semantics of the tables and totals: see src/shared/expenses.ts.
 // Receipts live under <DATA_DIR>/receipts/<year>/ and are stored as "receipts/<year>/<file>".
@@ -171,7 +172,8 @@ function writeLines(tx: DbOrTx, expenseId: number, lines: readonly ExpenseLineVa
 export function createExpense(db: DbOrTx, input: ExpenseCreateInput): ExpenseWithLines {
   const issueDate = input.issueDate ?? todayIso();
   const vatTreatment = input.vatTreatment ?? "domestic";
-  const id = db.transaction((tx) => {
+  const lines = input.lines ?? [];
+  const insert = (tx: DbOrTx) => {
     const { number } = nextNumber(tx, "expense", Number(issueDate.slice(0, 4)));
     const row = tx
       .insert(expenses)
@@ -190,14 +192,16 @@ export function createExpense(db: DbOrTx, input: ExpenseCreateInput): ExpenseWit
       })
       .returning({ id: expenses.id })
       .get();
-    writeLines(tx, row.id, input.lines ?? [], vatTreatment);
+    writeLines(tx, row.id, lines, vatTreatment);
     return row.id;
-  });
+  };
+  // without lines it is in no report (a draft from a dropped receipt), so there is nothing to check
+  const id = lines.length ? guardFilings(db, insert) : db.transaction(insert);
   return requireExpense(db, id);
 }
 
 export function updateExpense(db: DbOrTx, id: number, input: ExpenseUpdateInput): ExpenseWithLines {
-  db.transaction((tx) => {
+  guardFilings(db, (tx) => {
     const current = requireExpense(tx, id);
     const { lines, ...fields } = input;
     const treatment = fields.vatTreatment ?? current.vatTreatment;
@@ -212,7 +216,7 @@ export function updateExpense(db: DbOrTx, id: number, input: ExpenseUpdateInput)
 
 export function setExpensePaid(db: DbOrTx, id: number, paidAt: string | null): ExpenseWithLines {
   requireExpense(db, id);
-  db.update(expenses).set({ paidAt }).where(eq(expenses.id, id)).run();
+  guardFilings(db, (tx) => tx.update(expenses).set({ paidAt }).where(eq(expenses.id, id)).run());
   return requireExpense(db, id);
 }
 
@@ -221,7 +225,7 @@ export function setExpensePaid(db: DbOrTx, id: number, paidAt: string | null): E
  * so the transactions go back to "open" instead of staying "matched" with nothing allocated.
  */
 export async function deleteExpense(db: DbOrTx, id: number, dataDir = DATA_DIR): Promise<void> {
-  const expense = db.transaction((tx) => {
+  const expense = guardFilings(db, (tx) => {
     const row = requireExpense(tx, id);
     const matches = tx.select({ id: bankMatches.id }).from(bankMatches).where(eq(bankMatches.expenseId, id)).all();
     for (const m of matches) unmatch(tx, { matchId: m.id });

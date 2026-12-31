@@ -22,7 +22,7 @@ const FRAME: Record<SmallBusinessLevel, string> = {
 
 const pct = (part: number, whole: number) => Math.round((part / whole) * 100);
 
-/** Kleinunternehmer: gross turnover of the year vs. the € 55.000 limit (shown when the Steuerstatus is Kleinunternehmer on some day of the year). */
+/** Kleinunternehmer: net turnover of the year vs. the € 55.000 limit (shown when the Steuerstatus is Kleinunternehmer on some day of the year). */
 export function SmallBusinessLimitCard({ limit, isCurrentYear }: { limit: Limit; isCurrentYear: boolean }) {
   const { year, turnoverCents, projectedCents, limitCents, toleranceCents } = limit;
   const level: SmallBusinessLevel = limit.previousYearExceeded ? "exceeded" : limit.level;
@@ -67,7 +67,7 @@ export function SmallBusinessLimitCard({ limit, isCurrentYear }: { limit: Limit;
       <Message limit={limit} level={level} showProjection={showProjection} />
 
       <p className="text-xs text-muted-foreground">
-        Bruttoumsatz nach Leistungszeitpunkt (Ende des Leistungszeitraums, sonst Rechnungsdatum; abzgl. Gutschriften) –
+        Umsatz ohne Umsatzsteuer nach Leistungszeitpunkt (Ende des Leistungszeitraums, sonst Rechnungsdatum; abzgl. Gutschriften) –
         auch bei Istbesteuerung zählt nicht der Zahlungseingang. Grenze € 55.000 pro Jahr, bis € 60.500 (10 % Toleranz)
         bleibt das laufende Jahr steuerfrei. Nicht jeder Umsatz zählt mit (z. B. Hilfsgeschäfte). Eine Hilfe zur
         Planung, keine Steuerberatung.

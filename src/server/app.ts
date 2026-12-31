@@ -24,7 +24,11 @@ import search from "./routes/search";
 import chat from "./routes/chat";
 import transcribe from "./routes/transcribe";
 import tax from "./routes/tax";
+import taxFilings from "./routes/tax-filings";
 import taxStatus from "./routes/tax-status";
+import taxYears from "./routes/tax-years";
+import e1 from "./routes/e1";
+import u1 from "./routes/u1";
 import templates from "./routes/templates";
 import units from "./routes/units";
 import update from "./routes/update";
@@ -65,6 +69,10 @@ export const app = base
   .route("/api/expenses", expenses)
   .route("/api/bank", bank)
   .route("/api/tax", tax)
+  .route("/api/tax-filings", taxFilings)
+  .route("/api/tax-years", taxYears)
+  .route("/api/tax-years", u1)
+  .route("/api/tax-years", e1)
   .route("/api/tax-status", taxStatus)
   .route("/api/units", units)
   .route("/api/receipts", receipts)

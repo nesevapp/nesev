@@ -14,7 +14,7 @@ import { parsePeriod } from "../../shared/tax-report";
 import { computeEar, computeUva } from "./tax";
 import { getDashboard } from "./dashboard";
 import { eInvoiceStatus } from "./einvoice";
-import { setTaxStatus } from "./tax-status";
+import { setTaxStatus } from "./tax-status-write";
 import type { LlamaEndpoint } from "../lib/llama/server";
 import { createClient } from "./clients";
 import {
@@ -23,6 +23,7 @@ import {
   dismissImports,
   enqueueImports,
   getImport,
+  importInfo,
   importNumbering,
   importPdfPath,
   ImportWorker,
@@ -35,11 +36,13 @@ import {
 } from "./document-import";
 import { groundClient, type ImportLlmOutput, mapImportOutput } from "./document-import-llm";
 import { analyzeImport, finishExtraction, type ImportAnalyzeOutput, paidHint, textHints } from "./document-import-pipeline";
+import { loadAssetSales } from "./asset-sales";
+import { createAsset, disposeAsset } from "./assets";
 import { createCreditNote, getDocument } from "./documents";
 import { refreezeMissingPdfs } from "./pdf-refreeze";
 import { ImportedPdfMissingError, renderDocumentPdfWith } from "./pdf";
 import { seedSeller } from "./test-seller";
-import { updateSettings } from "./settings";
+import { updateSettings } from "./settings-write";
 
 const root = mkdtempSync(join(tmpdir(), "nesev-document-import-test-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -456,6 +459,22 @@ describe("undo", () => {
     // and again
     const again = await commitImport(db, item.id, commitInput(), { dataDir });
     expect(getDocument(db, again.documentId).number).toBe("RE-3/2026");
+  });
+
+  test("names the asset sale that loses its invoice, before and after", async () => {
+    const db = setupDb();
+    const item = await staged(db, "a", await analyze(MODEL));
+    const { documentId, warnings } = await commitImport(db, item.id, commitInput(), { dataDir });
+    expect(warnings).toEqual([]); // not a reverse-charge invoice
+    expect(importInfo(db, documentId).warnings).toEqual([]);
+    const issueDate = getDocument(db, documentId).issueDate;
+    const asset = createAsset(db, { name: "Kamera", acquisitionDate: "2025-01-10", inServiceDate: "2025-01-10", costCents: 90_000, usefulLifeYears: 3 });
+    disposeAsset(db, asset.id, { disposalKind: "sold", disposalDate: issueDate, disposalProceedsCents: 20_000, disposalDocumentId: documentId });
+    const before = importInfo(db, documentId).warnings;
+    expect(before).toHaveLength(1);
+    expect(before[0]).toMatch(/Verkauf der Anlage AV-0001 Kamera .*Erlös von \D*200,00/);
+    expect((await undoImport(db, documentId, { dataDir })).warnings).toEqual(before);
+    expect(loadAssetSales(db)[0]).toMatchObject({ documentId: null, proceedsCents: 20_000, incomplete: true });
   });
 
   test("only imported documents", async () => {

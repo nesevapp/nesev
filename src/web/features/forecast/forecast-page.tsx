@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { AlertTriangle, X } from "lucide-react";
 import { formatDate } from "@shared/dates";
 import { formatCents } from "@shared/money";
+import { MONTH_NAMES } from "@shared/tax-report";
 import { Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -26,7 +27,6 @@ export interface ForecastSearch {
 }
 
 const MONTHS = ["Jän", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
-const MONTHS_LONG = ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
 
 function short(iso: string) {
   return `${iso.slice(8, 10)}.${iso.slice(5, 7)}.`;
@@ -66,7 +66,7 @@ function toColumns(data: Forecast, view: "month" | "week"): ChartColumn[] {
       cols.push({
         ...col,
         label: i === 0 || month === 0 ? `${MONTHS[month]} ${year}` : MONTHS[month]!,
-        title: `${MONTHS_LONG[month]} ${b.key.slice(0, 4)}${i === 0 ? ` (ab ${short(data.today)})` : ""}`,
+        title: `${MONTH_NAMES[month]} ${b.key.slice(0, 4)}${i === 0 ? ` (ab ${short(data.today)})` : ""}`,
       });
     } else {
       cols.push({
@@ -473,7 +473,7 @@ function sourceShort(e: ForecastEntry): string {
     case "fixed_cost":
       return "Fixkosten";
     case "expense":
-      return "Offene Ausgabe";
+      return e.direction === "in" ? "Lieferantengutschrift" : "Offene Ausgabe";
     case "vat":
       return `${e.direction === "in" ? "USt-Gutschrift" : "USt-Zahllast"}${e.estimated ? " (geschätzt)" : ""}`;
     case "income_tax":

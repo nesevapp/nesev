@@ -16,7 +16,7 @@ import {
   getAccountingExportSettings,
   updateAccountingExportSettings,
 } from "./export-accounting";
-import { setTaxStatus } from "./tax-status";
+import { setTaxStatus } from "./tax-status-write";
 
 const RANGE = { from: "2026-09-01", to: "2026-09-30" };
 const NO_PAYMENTS = { payments: false };

@@ -233,6 +233,19 @@ describe("category rules", () => {
     ["Softwarewartung Jahreslizenz ERP", "software_abos"],
     ["Mustermann Steuerberatung GmbH\nJahresabschluss 2025", "beratung"],
     ["Gasthaus Zur Post\n2x Getränke", "bewirtung"],
+    ["Freelancer-Plattform\nVermittlungsprovision Oktober", "provisionen"],
+    ["Autobank\nLeasingrate November", "kfz_leasing"],
+    ["Raiffeisen Leasing\nLeasingentgelt KFZ, Kennzeichen W-12345X", "kfz_leasing"],
+    ["Porsche Bank\nLeasingrate Jänner inkl. KFZ-Service und Versicherung", "kfz_leasing"],
+    ["Mobility GmbH\nFahrzeugleasing Dezember", "kfz_leasing"],
+    ["Autohaus Wiesinger\nKFZ-Service, Leasingvertrag 4711", "kfz"],
+    ["Autohaus Wiesinger\nReparatur Bremsen\nKauf, Leasing, Versicherung", "kfz"],
+    ["LeasePlan\nLeasingrate Mai", "kfz_leasing"],
+    ["Arval Austria\nFull-Service-Leasing Rate Mai, Kia EV6", "kfz_leasing"],
+    ["Technikleasing GmbH\nLeasingrate Notebook 3/36, automatische Abbuchung", "miete"],
+    ["Bürotechnik Huber\nLeasingvertrag Kopierer", "miete"],
+    ["Hausverwaltung Berger\nMiete Lokal 3 inkl. Betriebskosten", "miete"],
+    ["Hausverwaltung Berger\nAbrechnung der Betriebskosten 2025", "betriebskosten"],
   ];
   for (const [text, key] of cases) {
     test(`${text.split("\n")[0]} → ${key}`, () => expect(findCategory(text)?.value).toBe(key as never));

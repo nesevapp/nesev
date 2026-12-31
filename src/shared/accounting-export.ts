@@ -48,11 +48,15 @@ const DEFAULT_EXPENSE_ACCOUNTS: Record<ExpenseCategoryKey, string> = {
   anlagen: "0620", // Büromaschinen, EDV-Anlagen (aktiviert, AfA bucht die Kanzlei)
   buero: "7600", // Büromaterial und Drucksorten
   telefon_internet: "7380", // Telefon
+  provisionen: "7540", // Provisionen an Dritte
   miete: "7400", // Mietaufwand
+  betriebskosten: "5600", // Energie; Betriebskosten often have an account of their own
   instandhaltung: "7200", // Instandhaltung
   reise: "7340", // Reisespesen
   kfz: "7335", // Sonstiger Aufwand PKW
+  kfz_leasing: "7440", // Leasingaufwand (EKR 744–747)
   bewirtung: "7660", // Repräsentationsaufwand
+  bewirtung_voll: "7840", // Verschiedene betriebliche Aufwendungen (Verpflegung ohne Repräsentation)
   werbung: "7650", // Werbung
   fortbildung: "7770", // Aus- und Weiterbildung
   versicherung: "7700", // Versicherungen

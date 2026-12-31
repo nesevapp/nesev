@@ -8,8 +8,9 @@
 //   follows its invoice). For expenses (Vorsteuer, EAR cost basis, asset cost): the expense's Belegdatum.
 // - Soll/Ist for revenue: the status at the invoice's issue date decides whether it is taxed at issue date or at
 //   its payments (credit notes follow their invoice). A change of basis therefore neither drops nor doubles a
-//   document (§ 17 Abs. 4 UStG). Expenses: by their Belegdatum. Basis changes are only allowed at the start of a
-//   UVA period, so the basis shown on a UVA = the status at the period's first day.
+//   document. For Ist → Soll that is later than § 17 Abs 4 UStG wants (services/tax.ts basisChangeWarnings). Expenses:
+//   by their Belegdatum. Basis changes are only accepted at the start of a UVA period (by law only on 1 January, which
+//   is a warning), so the basis shown on a UVA = the status at the period's first day.
 // - New documents, today's views (settings GET, client form hints): the document date or today.
 
 import { formatDate } from "./dates";
@@ -67,6 +68,16 @@ export class TaxStatusTimeline {
     return out;
   }
 
+  /** Changes between Soll and Ist, oldest first: `to` applies from `date` on. */
+  basisChanges(): { date: string; to: VatBasis }[] {
+    return this.periods.flatMap((p, i) => (i > 0 && p.vatBasis !== this.periods[i - 1]!.vatBasis ? [{ date: p.validFrom, to: p.vatBasis }] : []));
+  }
+
+  /** Changes between Kleinunternehmer and regular taxation, oldest first: `to` applies from `date` on. */
+  smallBusinessChanges(): { date: string; to: "small" | "regular" }[] {
+    return this.periods.flatMap((p, i) => (i > 0 && p.smallBusiness !== this.periods[i - 1]!.smallBusiness ? [{ date: p.validFrom, to: p.smallBusiness ? ("small" as const) : ("regular" as const) }] : []));
+  }
+
   /** Kleinunternehmer on every day of [from, to]. */
   smallBusinessThroughout(from: string, to: string): boolean {
     return this.during(from, to).every((s) => s.smallBusiness);
@@ -76,6 +87,20 @@ export class TaxStatusTimeline {
   smallBusinessSometime(from: string, to: string): boolean {
     return this.during(from, to).some((s) => s.smallBusiness);
   }
+}
+
+/**
+ * What a change means for input VAT already (not) deducted (§ 12 Abs 10, 11, 13 UStG): fixed assets within four calendar
+ * years after the year of first use by a fifth per year (real estate: 19 years, a twentieth), unless that is at most € 60 per
+ * asset and year; goods and services not used yet at once and in full. German, for the UVA/U 1 warning and the dialog.
+ */
+export function smallBusinessChangeNote({ date, to }: { date: string; to: "small" | "regular" }): string {
+  const small = to === "small";
+  return (
+    `Wechsel ${small ? "zur Kleinunternehmerregelung" : "von der Kleinunternehmerregelung zur Regelbesteuerung"} am ${formatDate(date)}: ` +
+    (small ? "Bereits abgezogene Vorsteuer musst du anteilig zurückzahlen" : "Bisher nicht abgezogene Vorsteuer steht dir anteilig nachträglich zu") +
+    " (§ 12 Abs. 10 bis 13 UStG): für Anlagen, die im Jahr des Wechsels vor höchstens vier Jahren in Verwendung genommen wurden, je Jahr ein Fünftel (entfällt bis 60 € je Anlage und Jahr; Grundstücke länger), für noch nicht verwendete Waren und Leistungen sofort und zur Gänze."
+  );
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;

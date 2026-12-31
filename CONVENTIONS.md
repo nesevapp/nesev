@@ -68,6 +68,7 @@ export default app;
 ```
 - Errors are JSON `{ error: string }` with a 4xx status. `throw new HTTPException(404, { message: "..." })` also works, because app.onError turns it into JSON.
 - Use `db` from `../db`. Wrap multi-step writes in `db.transaction((tx) => ...)`. The transaction is synchronous (bun:sqlite), so don't `await` inside it. Helpers take `DbOrTx`.
+- A mutating route that can change UVA, ZM or annual figures runs its write in `guardFilings(db, (tx) => ...)` (`services/tax-filings.ts`): it refuses changes to filed periods with a 409 (`guardEach` for a list where the refused ones are left out). The lock reads settings, tax status, clients and year-end answers, so their guarded writes are in `services/<x>-write.ts` or guarded in the route, never in the module with the reads (import cycle). Every new `post`/`put`/`patch`/`delete` route has to be classified in `services/tax-filings-coverage.test.ts` (guarded, or why it can't change reported figures).
 - Files: `<data dir>/assets/x.png` is served at `/api/files/assets/x.png` and `<data dir>/pdfs/y.pdf` at `/api/files/pdfs/y.pdf`. Store paths in the DB relative to the data dir (`"assets/x.png"`).
 
 ## Calling the API (web)
@@ -99,7 +100,7 @@ export function useCreateClient() {
 - Naming: `<resource>Api.list/get/create/update/remove/…`; types `Client`, `ClientListItem`, `ClientCreateInput`, `ClientUpdateInput`, `ClientListFilter` (inputs alias the zod types in `@shared`); queries `clientsQuery(filter)`, `clientQuery(id)`; hooks `useCreateClient()` etc. Names must be unique across the barrel.
 - New query key → `keys.ts`. A mutation whose result shows up in other views → add/extend an entry in `invalidate.ts` instead of invalidating ad hoc in the hook or component.
 - A mutation that returns the saved entity writes it to the detail cache (`setQueryData`) and passes that key as `except` so it isn't refetched.
-- Use React Query for everything (`ensureQueryData(xQuery)` in route loaders). Show errors with `toast.error(apiErrorMessage(err))` from sonner.
+- Use React Query for everything (`ensureQueryData(xQuery)` in route loaders). Show errors with `toast.error(apiErrorMessage(err))` from sonner. If the component may unmount or mutate again before the answer arrives (dialogs, fields that save themselves), pass `onError` to the hook (`useX((err) => ...)`): callbacks given to `mutate()` are dropped then.
 - The web may only `import type` from `@server/*`, and only in `sdk/client.ts`. Don't type a client against the merged `AppType`: that's what made the editor's TS server slow and report `never`.
 
 ## Pages and routes

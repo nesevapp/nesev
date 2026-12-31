@@ -4,7 +4,8 @@ import { todayIso } from "../../shared/dates";
 import { taxStatusInputSchema } from "../../shared/schemas/tax-status";
 import { db } from "../db";
 import { validate } from "../lib/validate";
-import { createTaxStatusPeriod, deleteTaxStatusPeriod, listTaxStatusPeriods, taxStatusAt, updateTaxStatusPeriod } from "../services/tax-status";
+import { listTaxStatusPeriods, taxStatusAt } from "../services/tax-status";
+import { createTaxStatusPeriod, deleteTaxStatusPeriod, updateTaxStatusPeriod } from "../services/tax-status-write";
 
 // Steuerstatus history (Kleinunternehmer, Soll/Ist with valid-from dates), see src/shared/tax-status.ts.
 // Every write returns the whole history (oldest first); invalid histories → 422 with a German message.

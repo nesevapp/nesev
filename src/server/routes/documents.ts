@@ -26,6 +26,7 @@ import {
 } from "../services/documents";
 import { removeDocumentAllocations } from "../services/bank-matching";
 import { freezeDocumentPdf } from "../services/pdf";
+import { guardFilings } from "../services/tax-filings";
 
 const idParam = validate("param", z.object({ id: z.coerce.number().int().positive() }));
 
@@ -66,7 +67,7 @@ const app = new Hono()
   .post("/:id/status", idParam, validate("json", documentStatusSchema), (c) => {
     const { id } = c.req.valid("param");
     const { removeAllocations, ...input } = c.req.valid("json");
-    const doc = db.transaction((tx) => {
+    const doc = guardFilings(db, (tx) => {
       if (input.action === "unpaid" && removeAllocations) removeDocumentAllocations(tx, id);
       return changeStatus(tx, id, input);
     });
