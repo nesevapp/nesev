@@ -1,6 +1,6 @@
 // Taking a mail apart: receipts, what is left over, sender/subject. The only module that knows postal-mime.
 
-import PostalMime, { type Attachment, decodeWords, type Email, type PostalMimeOptions } from "postal-mime";
+import PostalMime, { type Address, type Attachment, decodeWords, type Email, type PostalMimeOptions } from "postal-mime";
 import { RECEIPT_MAX_BYTES } from "../../shared/expenses";
 import { MAIL_MAX_RECEIPTS } from "../../shared/mail-inbox";
 import { type ReceiptType, sniffReceiptType } from "./receipt-type";
@@ -116,7 +116,7 @@ class MailParser extends ParserBase {
 const cap = (text: string, max: number) => (text.length <= max ? text : [...text].slice(0, max).join("").trim());
 
 /** One line without control, bidi or zero-width characters. */
-function cleanText(text: string, max: number): string {
+export function cleanText(text: string, max: number): string {
   const clean = text
     .replace(/\s+/g, " ")
     .replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, "") // Cs: half of a surrogate pair
@@ -127,7 +127,7 @@ function cleanText(text: string, max: number): string {
 }
 
 /** File name without path; "" if nothing usable is left. "10/2026.pdf" is no path, its slash becomes a dash. */
-function cleanFileName(raw: string): string {
+export function cleanFileName(raw: string): string {
   const name = cleanText(raw, 1000);
   const isPath = /^([a-z]:)?[\\/]|^\.{1,2}[\\/]/i.test(name);
   return (isPath ? name.replace(/^.*[\\/]/, "") : name.replace(/[\\/]+/g, "-")).replace(/^[.\s-]+|[.\s]+$/g, "");
@@ -149,9 +149,8 @@ function label(att: Attachment): string {
   return mime ? `Anhang ohne Namen (${mime})` : "Anhang ohne Namen";
 }
 
-function senderOf(email: Email): string {
-  const from = email.from ?? email.sender;
-  const box = from?.group ? (from.group[0] ?? { name: from.name, address: "" }) : from;
+/** "Name <address>", "" if there is neither */
+function mailboxText(box: { name?: string; address?: string } | undefined): string {
   // capped separately, so that a long name can't push the address out
   const name = cleanText(box?.name ?? "", 100);
   const address = cleanText(box?.address ?? "", 200);
@@ -159,8 +158,23 @@ function senderOf(email: Email): string {
   return name && name !== address ? `${name} <${address}>` : address;
 }
 
+export function senderOf(email: Email): string {
+  const from = email.from ?? email.sender;
+  return mailboxText(from?.group ? (from.group[0] ?? { name: from.name, address: "" }) : from);
+}
+
+const MAX_RECIPIENTS = 50;
+
+/** The To header, comma-separated; a group gives its members, or its name if it is empty ("undisclosed-recipients"). */
+export function recipientsOf(email: Email): string {
+  const boxes = (email.to ?? []).flatMap((to: Address) => (to.group ? (to.group.length ? to.group : [{ name: to.name }]) : [to]));
+  const texts = boxes.slice(0, MAX_RECIPIENTS).map(mailboxText).filter(Boolean);
+  const more = boxes.length - MAX_RECIPIENTS;
+  return [...texts, ...(more > 0 ? [`… und ${more} weitere`] : [])].join(", ");
+}
+
 /** postal-mime gives an ISO timestamp, or the header as sent if it is no date */
-function sentAtOf(email: Email): string | null {
+export function sentAtOf(email: Email): string | null {
   const date = email.date ?? "";
   return /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(date) && !Number.isNaN(Date.parse(date)) ? date : null;
 }
@@ -186,7 +200,7 @@ const holdsReceipt = (bytes: Uint8Array) => {
 };
 const ENCRYPTED_EXT = new Set(["p7m", "pgp", "gpg"]);
 const ENCRYPTED_MIME = new Set(["application/pgp-encrypted", "application/pkcs7-mime", "application/x-pkcs7-mime"]);
-const MESSAGE_MIME = new Set(["message/rfc822", "message/global"]);
+export const MESSAGE_MIME = new Set(["message/rfc822", "message/global"]);
 const IMAGE_EXT = new Set(["jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "svg", "tif", "tiff", "avif"]);
 /** what a file claims to be, by its extension or MIME subtype */
 const CLAIMED_TYPE: Record<string, string> = { pdf: "PDF", jpg: "JPG", jpeg: "JPG", png: "PNG", webp: "WebP", heic: "HEIC", heif: "HEIC" };
@@ -194,7 +208,7 @@ const CLAIMED_TYPE: Record<string, string> = { pdf: "PDF", jpg: "JPG", jpeg: "JP
 const MAIL_HEADERS = new Set(["from", "to", "subject", "date", "message-id", "content-type", "received"]);
 
 /** Content-IDs the HTML text refers to (<img src="cid:…">, url(cid:…)). */
-function referencedCids(html: string | undefined): Set<string> {
+export function referencedCids(html: string | undefined): Set<string> {
   const cids = new Set<string>();
   for (const [, ref] of (html ?? "").matchAll(/\bcid:([^"'<>\s]+)/gi)) {
     let cid = ref!.replace(/&(quot|apos|#34|#39);.*$/i, "").replace(/&amp;/gi, "&");
@@ -209,7 +223,7 @@ function referencedCids(html: string | undefined): Set<string> {
   return cids;
 }
 
-const normalizeCid = (id: string) => id.trim().replace(/^<|>$/g, "").trim().toLowerCase();
+export const normalizeCid = (id: string) => id.trim().replace(/^<|>$/g, "").trim().toLowerCase();
 
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.byteLength === b.byteLength && Buffer.compare(a, b) === 0;
 
@@ -298,13 +312,19 @@ async function takeForward(att: Attachment, bytes: Uint8Array, depth: number, ou
   }
 }
 
-async function takeApart(source: Uint8Array, depth: number, out: Collected): Promise<Email> {
+/** The mail as postal-mime reads it, except that files sent as text are attachments. Throws beyond the parser's limits. */
+export async function readMail(source: Uint8Array): Promise<{ email: Email; incomplete: boolean; fileInText: boolean }> {
   const parser = new MailParser();
   // postal-mime copies a view but not a whole buffer, and it only reads it
   const whole = source.byteLength === source.buffer.byteLength;
   const email = await parser.parse(whole ? source.buffer : source);
-  if (parser.incomplete) out.incomplete = true;
-  if (parser.fileInText) out.leftovers.add("Im Mailtext steckt möglicherweise eine Datei");
+  return { email, incomplete: parser.incomplete, fileInText: parser.fileInText };
+}
+
+async function takeApart(source: Uint8Array, depth: number, out: Collected): Promise<Email> {
+  const { email, incomplete, fileInText } = await readMail(source);
+  if (incomplete) out.incomplete = true;
+  if (fileInText) out.leftovers.add("Im Mailtext steckt möglicherweise eine Datei");
   const cids = referencedCids(email.html);
   for (const att of email.attachments) await takeAttachment(att, email, cids, depth, out);
   return email;

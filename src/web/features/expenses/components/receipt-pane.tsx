@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Crop, ExternalLink, FileUp, Loader2, Replace, Trash2 } from "lucide-react";
+import { Crop, ExternalLink, FileUp, Loader2, Mail, Replace, Trash2 } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -11,7 +11,11 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { formatTimestamp } from "@/features/expenses/inbox/inbox-files";
+import { originLabel, senderLabel, subjectLabel } from "@/features/mails/mail-labels";
+import { ShowMailButton } from "@/features/mails/show-mail-button";
 import { cn } from "@/lib/utils";
+import type { MailRef } from "@/sdk";
 import { DropOverlay, pickReceiptFiles, useWindowFileDrag } from "./file-drop";
 
 export interface ReceiptSource {
@@ -36,10 +40,12 @@ export interface ReceiptCropActions {
 
 /**
  * Receipt preview (PDF in an iframe, images inline) that doubles as a drop zone.
- * Without a receipt it renders a large drop zone; dropping or picking a file calls onFile.
+ * Without a receipt it renders a large drop zone; dropping or picking a file calls onFile. `mails`: the mails the
+ * expense came with; without a file they are the receipt.
  */
 export function ReceiptPane({
   receipt,
+  mails = [],
   onFile,
   onRemove,
   crop,
@@ -47,6 +53,7 @@ export function ReceiptPane({
   className,
 }: {
   receipt: ReceiptSource | null;
+  mails?: MailRef[];
   onFile: (file: File) => void;
   onRemove?: () => void;
   crop?: ReceiptCropActions;
@@ -62,16 +69,32 @@ export function ReceiptPane({
 
   if (!receipt) {
     return (
-      <div className={cn("relative", className)}>
+      <div className={cn("relative flex flex-col gap-3", className)}>
+        {mails[0] && (
+          <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-lg border bg-muted/30 px-4 py-3 text-sm">
+            <Mail className="size-5 shrink-0 text-muted-foreground" />
+            <div className="min-w-40 flex-1">
+              <div className="font-medium">Beleg: E-Mail</div>
+              <div className="truncate" title={mails[0].subject}>
+                {subjectLabel(mails[0].subject)}
+              </div>
+              <div className="truncate text-xs text-muted-foreground" title={mails[0].sender}>
+                {senderLabel(mails[0].sender)}
+                {mails[0].sentAt && ` · ${formatTimestamp(mails[0].sentAt)}`}
+              </div>
+            </div>
+            <ShowMailButton mails={mails} />
+          </div>
+        )}
         <button
           type="button"
           onClick={pick}
           disabled={busy}
-          className="flex h-full min-h-80 w-full flex-col items-center justify-center gap-3 rounded-lg border-2 border-dashed border-muted-foreground/25 bg-muted/30 p-8 text-center text-sm text-muted-foreground transition-colors hover:border-muted-foreground/50 hover:bg-muted/50 focus-visible:border-ring focus-visible:outline-none"
+          className="flex min-h-80 w-full flex-1 flex-col items-center justify-center gap-3 rounded-lg border-2 border-dashed border-muted-foreground/25 bg-muted/30 p-8 text-center text-sm text-muted-foreground transition-colors hover:border-muted-foreground/50 hover:bg-muted/50 focus-visible:border-ring focus-visible:outline-none"
         >
           {busy ? <Loader2 className="size-8 animate-spin" /> : <FileUp className="size-8 opacity-60" />}
-          <span className="font-medium text-foreground">Beleg hierher ziehen</span>
-          <span>oder klicken zum Auswählen · PDF, JPG, PNG, WebP · max. 20 MB</span>
+          <span className="font-medium text-foreground">{mails.length ? "Datei als Beleg hinzufügen (optional)" : "Beleg hierher ziehen"}</span>
+          <span>{mails.length ? "Hierher ziehen oder klicken" : "oder klicken zum Auswählen"} · PDF, JPG, PNG, WebP · max. 20 MB</span>
         </button>
         <DropOverlay active={dragging} onFiles={onFiles} label="Beleg ablegen" />
       </div>
@@ -145,6 +168,14 @@ export function ReceiptPane({
           >
             Original wiederherstellen
           </button>
+        </div>
+      )}
+      {mails.length > 0 && (
+        <div className="flex items-center gap-2 border-b bg-background px-3 py-1 text-xs text-muted-foreground">
+          <span className="min-w-0 flex-1 truncate" title={mails[0]!.sender}>
+            Kam {originLabel({ sourcePath: "", mails })}
+          </span>
+          <ShowMailButton mails={mails} variant="ghost" size="xs" />
         </div>
       )}
       <div className="min-h-0 flex-1">

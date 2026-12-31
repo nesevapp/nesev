@@ -271,6 +271,24 @@ describe("expenses service", () => {
     expect(existsSync(shared)).toBe(false);
   });
 
+  test("a linked mail counts as the receipt of an expense without attachment", async () => {
+    const db = createTestDb();
+    const [bare, mailed, both] = ["ohne", "Mail", "beides"].map((supplierName) => createExpense(db, { supplierName, issueDate: "2026-04-01", lines: [line()] }));
+    await setExpenseAttachment(db, both!.id, pdf(), dataDir);
+    const file = await writeMailFile(db, new TextEncoder().encode("Beleg im Text"), null, dataDir);
+    const ref = { sender: "Muster <rechnung@example.com>", subject: "Beleg", sentAt: "2026-04-01T08:00:00.000Z" };
+    const mailId = linkMail(db, file, { messageId: "", ...ref }, [{ expenseId: mailed!.id }, { expenseId: both!.id }]);
+
+    const ids = (attachment?: "with" | "without") => listExpenses(db, { attachment }).map((e) => e.id).sort();
+    expect(ids()).toEqual([bare!.id, mailed!.id, both!.id]);
+    expect(ids("with")).toEqual([mailed!.id, both!.id]);
+    expect(ids("without")).toEqual([bare!.id]);
+    const flags = listExpenses(db, {}).map((e) => [e.id, e.hasMail] as const);
+    expect(new Map(flags)).toEqual(new Map([[bare!.id, false], [mailed!.id, true], [both!.id, true]]));
+    expect(getExpense(db, mailed!.id)!.mails).toEqual([{ id: mailId, ...ref }]);
+    expect(getExpense(db, bare!.id)!.mails).toEqual([]);
+  });
+
   test("concurrent receipt uploads leave exactly the stored file on disk", async () => {
     const db = createTestDb();
     const dir = mkdtempSync(join(tmpdir(), "nesev-expenses-race-"));

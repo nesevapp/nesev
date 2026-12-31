@@ -9,6 +9,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 writeFileSync(join(dir, "logo.svg"), '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
 writeFileSync(join(dir, "a.png"), new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
 writeFileSync(join(dir, "page.html"), "<script>alert(1)</script>");
+writeFileSync(join(dir, "mail.eml"), "Content-Type: text/html\r\n\r\n<script>alert(1)</script>");
 writeFileSync(join(dir, "blob"), "<html><script>alert(1)</script>");
 
 describe("serveFile", () => {
@@ -18,6 +19,7 @@ describe("serveFile", () => {
     expect(svg.headers.get("content-security-policy")).toBe(SANDBOX_CSP);
     expect(svg.headers.get("content-type")).toContain("image/svg+xml");
     expect((await serveFile(dir, "page.html"))!.headers.get("content-security-policy")).toBe(SANDBOX_CSP);
+    expect((await serveFile(dir, "mail.eml"))!.headers.get("content-security-policy")).toBe(SANDBOX_CSP);
     const png = (await serveFile(dir, "a.png"))!;
     expect(png.headers.get("x-content-type-options")).toBe("nosniff");
     expect(png.headers.get("content-security-policy")).toBeNull();

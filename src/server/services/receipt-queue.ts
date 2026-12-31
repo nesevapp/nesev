@@ -7,6 +7,7 @@ import { expenses, type ReceiptAnalysis, receiptAnalyses } from "../db/schema";
 import { DATA_DIR } from "../lib/paths";
 import { AbortedError } from "../lib/ocr/run";
 import { analyzeReceipt, type AnalyzeOutput } from "./receipt-pipeline";
+import { mailRefs } from "./mails";
 import { getLlamaLease, getLlamaServer } from "./receipt-llama";
 import { getOcrSettings } from "./receipt-settings";
 import { getSettings } from "./settings";
@@ -41,6 +42,8 @@ export interface EnqueueResult {
   skipped: { expenseId: number; reason: string }[];
 }
 
+const hasMail = (db: DbOrTx, expenseId: number) => mailRefs(db, { expenseIds: [expenseId] }).has(expenseId);
+
 /** Queues one run per expense; skips expenses without receipt and ones already queued or running. */
 export function enqueueAnalyses(db: DbOrTx, expenseIds: readonly number[]): EnqueueResult {
   const result: EnqueueResult = { queued: [], skipped: [] };
@@ -56,7 +59,7 @@ export function enqueueAnalyses(db: DbOrTx, expenseIds: readonly number[]): Enqu
         continue;
       }
       if (!expense.attachmentPath) {
-        result.skipped.push({ expenseId, reason: "kein Beleg" });
+        result.skipped.push({ expenseId, reason: hasMail(tx, expenseId) ? "Beleg ist eine E-Mail, die Erkennung braucht eine Datei" : "kein Beleg" });
         continue;
       }
       const active = tx

@@ -424,6 +424,7 @@ export function ExpenseEditor({
         <div className="flex min-w-0 flex-col gap-3 lg:sticky lg:top-6 lg:h-[calc(100vh-10rem)] lg:self-start">
           <ReceiptPane
             receipt={receipt}
+            mails={expense?.mails}
             onFile={onFile}
             onRemove={onRemoveReceipt}
             crop={crop}

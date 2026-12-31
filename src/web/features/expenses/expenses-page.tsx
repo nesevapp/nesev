@@ -11,7 +11,7 @@ import {
   tableFeatures,
   useTable,
 } from "@tanstack/react-table";
-import { ArrowDown, ArrowUp, Check, Circle, FileText, Image, Loader2, Plus, Search, Upload, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Circle, FileText, Image, Loader2, Mail, Plus, Search, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import { formatDate, todayIso } from "@shared/dates";
 import { categoryLabel, VAT_TREATMENT_SHORT_LABELS } from "@shared/expenses";
@@ -44,6 +44,7 @@ import { CategoryOptions } from "./components/category-select";
 import { IncompleteBadge } from "./components/expense-badges";
 import { ExpenseMonthChart } from "./components/expense-month-chart";
 import { DropOverlay, pickReceiptFiles, splitReceiptFiles, useWindowFileDrag } from "./components/file-drop";
+import { receiptRank, receiptType } from "./expense-receipt";
 
 const ALL = "all";
 const RIGHT = new Set(["netCents", "taxCents", "grossCents"]);
@@ -130,7 +131,7 @@ const COLUMNS = col.columns([
     sortFn: "text",
     cell: ({ row }) => <PaidToggle expense={row.original} />,
   }),
-  col.accessor((e) => (e.attachmentPath ? 1 : 0), {
+  col.accessor(receiptRank, {
     id: "attachment",
     header: "Beleg",
     sortFn: "basic",
@@ -178,6 +179,14 @@ function PaidToggle({ expense }: { expense: ExpenseListItem }) {
 }
 
 function ReceiptLink({ expense }: { expense: ExpenseListItem }) {
+  if (receiptType(expense) === "mail") {
+    // no link: the list doesn't know which mail, a click opens the expense
+    return (
+      <span title="Beleg: E-Mail" className="inline-flex size-6 items-center justify-center text-muted-foreground">
+        <Mail className="size-4" role="img" aria-label="Beleg: E-Mail" />
+      </span>
+    );
+  }
   const url = receiptUrl(expense);
   if (!url) return <span className="text-muted-foreground/50">–</span>;
   const Icon = expense.attachmentPath?.endsWith(".pdf") ? FileText : Image;

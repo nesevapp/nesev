@@ -1,0 +1,156 @@
+import { useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
+import { CheckCheck, Loader2 } from "lucide-react";
+import { toast } from "sonner";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { senderLabel, subjectLabel } from "@/features/mails/mail-labels";
+import { ShowMailButton } from "@/features/mails/show-mail-button";
+import { apiErrorMessage, type MailReview, useMailReviewsDone, useMailReviewsRetry, useMailReviewToExpense } from "@/sdk";
+import { formatTimestamp } from "./inbox-files";
+
+/** the most ids one request takes (mailReviewIdsSchema) */
+const MAX_IDS = 500;
+
+/** "Mails prüfen": mails nesev could not (completely) take receipts from. */
+export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canFetch: boolean }) {
+  const navigate = useNavigate();
+  const done = useMailReviewsDone();
+  const retry = useMailReviewsRetry();
+  const toExpense = useMailReviewToExpense();
+  /** what "Alle erledigt" is about: the entries listed when it was clicked, not ones that arrive meanwhile */
+  const [asked, setAsked] = useState<number[]>([]);
+  const [confirm, setConfirm] = useState(false);
+  const busy = done.isPending || retry.isPending || toExpense.isPending;
+  const onError = (err: unknown) => toast.error(apiErrorMessage(err));
+
+  const onAllDone = async () => {
+    try {
+      let count = 0;
+      for (let i = 0; i < asked.length; i += MAX_IDS) count += (await done.mutateAsync(asked.slice(i, i + MAX_IDS))).done;
+      toast.success(count === 1 ? "1 Mail erledigt" : `${count} Mails erledigt`);
+    } catch (err) {
+      onError(err);
+    }
+  };
+
+  const onRetry = (id: number) =>
+    retry.mutate([id], { onSuccess: ({ retried }) => void (retried && toast.info("Die Mail wird erneut abgerufen.")), onError });
+
+  const onExpense = (id: number) =>
+    toExpense.mutate(id, { onSuccess: (expense) => void navigate({ to: "/expenses/$id", params: { id: expense.id } }), onError });
+
+  return (
+    <section className="mb-6" aria-labelledby="mail-reviews">
+      <div className="mb-2 flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 id="mail-reviews" className="text-sm font-medium">
+          Mails prüfen <span className="font-normal text-muted-foreground tabular">({reviews.length})</span>
+        </h2>
+        <p className="min-w-0 flex-1 text-sm text-muted-foreground">Hier fehlt vielleicht ein Beleg, bitte sieh nach.</p>
+        {reviews.length > 1 && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="text-muted-foreground"
+            disabled={busy}
+            onClick={() => {
+              setAsked(reviews.map((r) => r.id));
+              setConfirm(true);
+            }}
+          >
+            {done.isPending ? <Loader2 className="animate-spin" /> : <CheckCheck />}
+            Alle erledigt
+          </Button>
+        )}
+      </div>
+      {/* scrolls on its own: a long list must not push the receipts out of reach */}
+      <ul className="max-h-96 divide-y overflow-y-auto rounded-lg border">
+        {reviews.map((r) => {
+          const date = r.sentAt ?? r.receivedAt;
+          return (
+            <li key={r.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-3 py-2.5 text-sm">
+              <div className="min-w-64 flex-1">
+                <div className="truncate font-medium" title={r.subject}>
+                  {subjectLabel(r.subject)}
+                </div>
+                <div className="truncate text-xs text-muted-foreground" title={r.sender}>
+                  {senderLabel(r.sender)}
+                  {date && ` · ${formatTimestamp(date)}`}
+                </div>
+                <div className="mt-0.5 text-xs break-words text-warning">{r.reason}</div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                {r.mailId !== null && (
+                  <>
+                    <ShowMailButton
+                      mails={[{ id: r.mailId, sender: r.sender, subject: r.subject, sentAt: r.sentAt }]}
+                      variant="ghost"
+                      size="xs"
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      disabled={busy}
+                      title="Legt eine leere Ausgabe an, die Mail ist ihr Beleg"
+                      onClick={() => onExpense(r.id)}
+                    >
+                      {toExpense.isPending && toExpense.variables === r.id && <Loader2 className="animate-spin" />}
+                      Ausgabe aus Mail anlegen
+                    </Button>
+                  </>
+                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={busy || !canFetch}
+                  title={canFetch ? undefined : "Der Mail-Abruf ist pausiert"}
+                  onClick={() => onRetry(r.id)}
+                >
+                  Erneut abrufen
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={busy}
+                  title="Aus der Liste nehmen. Die gespeicherte Kopie wird gelöscht, außer ein Beleg braucht sie."
+                  onClick={() => done.mutate([r.id], { onError })}
+                >
+                  Erledigt
+                </Button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+
+      <AlertDialog open={confirm} onOpenChange={setConfirm}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Alle {asked.length} Mails erledigt?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Sie verschwinden aus der Liste, und ihre gespeicherten Kopien werden gelöscht, außer ein Beleg braucht sie. In deinem
+              Postfach ändert sich nichts.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Abbrechen</AlertDialogCancel>
+            <AlertDialogAction onClick={() => void onAllDone()}>Alle erledigt</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </section>
+  );
+}

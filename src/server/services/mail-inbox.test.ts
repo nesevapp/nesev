@@ -11,7 +11,7 @@ import { type ImapAccount, type ImapConnect, ImapError, type ImapMessageInfo } f
 import { parseMail } from "../lib/mail-attachments";
 import { mailSecretName, MemorySecretStore, SecretStoreError } from "../lib/secret-store";
 import { createExpense, deleteExpense, setExpenseAttachment } from "./expenses";
-import { getMailInbox, MailInbox, type MailInboxDeps, startMailInbox } from "./mail-inbox";
+import { finishReviews, getMailInbox, MailInbox, type MailInboxDeps, startMailInbox } from "./mail-inbox";
 import { addInboxFile, convertInboxItems, dismissInboxItems, type InboxTimers, listInboxItems } from "./receipt-inbox";
 
 const root = mkdtempSync(join(tmpdir(), "nesev-mail-inbox-test-"));
@@ -999,6 +999,23 @@ describe("review list", () => {
     expect(mailFiles(dataDir)).toHaveLength(1);
     expect(await inbox.reviewsDone(ids)).toBe(0);
     expect(await inbox.fetchNow()).toMatchObject({ mails: 0 });
+  });
+
+  test("an expense was made from the mail itself: read again in another folder, it is done and not offered again", async () => {
+    const { db, inbox, server } = await ready((s) => s.add(1, eml()));
+    const [review] = inbox.status().reviews;
+    const expense = createExpense(db, {});
+    db.transaction((tx) => {
+      tx.insert(mailLinks).values({ mailId: review!.mailId!, expenseId: expense.id }).run();
+      finishReviews(tx, [review!.id]);
+    });
+    server.folders.set("Neu", { uidValidity: "2", mails: server.folder.mails });
+    const { password: _, ...rest } = CONFIG;
+    await inbox.saveConfig({ ...rest, folder: "Neu" });
+    await inbox.fetchNow();
+    expect(server.fetched).toEqual([1, 1]);
+    expect(rows(db).map((r) => r.status)).toEqual(["done"]);
+    expect(links(db)).toEqual([{ item: null, expense: expense.id, message: null }]);
   });
 
   test("retry: read again right away with fresh attempts", async () => {

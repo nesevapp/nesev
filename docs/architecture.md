@@ -738,7 +738,8 @@ the link on the empty dashboard.
     TT.MM.JJJJ, decimal comma; text sanitized (no `;`/quotes), ≤ 60 chars.
   - Generic CSV without accounts (RZL/Excel): a row per document rate / expense line / payment.
   - ZIP streamed one file at a time: LIESMICH.txt, both CSVs, `belege/<Belegnr>.<ext>` (frozen PDFs, missing ones
-    rendered; expense receipts by attachment).
+    rendered; expense receipts by attachment). An expense without attachment but with linked mails gets all of them
+    (`<Belegnr>.eml`, `<Belegnr>_2.eml`, …); the CSVs name the first.
   - Expenses by Belegdatum; `anlagen` lines go to the asset account (AfA is the accountant's).
   - Privatanteil: the private part of an expense line goes gross, without tax, to the Privatkonto
     (`privateAccount`, default 9600, Export → Kontenzuordnung); for RC / ig. Erwerb with its share of the owed tax

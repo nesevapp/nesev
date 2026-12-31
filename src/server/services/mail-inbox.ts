@@ -15,7 +15,7 @@ import {
 } from "../../shared/mail-inbox";
 import type { z } from "../../shared/schemas/zod";
 import type { DbOrTx } from "../db/client";
-import { expenses, mailInbox, mailInboxMessages, mailLinks, receiptInboxItems } from "../db/schema";
+import { expenses, mailInbox, mailInboxMessages, mailLinks, mails, receiptInboxItems } from "../db/schema";
 import { connectImap, type ImapConnect, ImapError, type ImapFolder, type ImapMessageInfo, type ImapSession, isImapHostname } from "../lib/imap-source";
 import { type ParsedMail, parseMail } from "../lib/mail-attachments";
 import { DATA_DIR } from "../lib/paths";
@@ -86,7 +86,8 @@ interface Run {
 class Superseded extends Error {}
 class PasswordMissing extends Error {}
 
-const viennaDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Vienna", year: "numeric", month: "2-digit", day: "2-digit" });
+/** `format()` gives YYYY-MM-DD */
+export const viennaDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Vienna", year: "numeric", month: "2-digit", day: "2-digit" });
 
 /** Compared as a calendar day in Vienna: at 00:30 the UTC day is still the day before. Without a date: not before. */
 function receivedBefore(mail: ImapMessageInfo, sinceDate: string): boolean {
@@ -171,7 +172,8 @@ export class MailInbox {
     if (this.started) void this.fetchNow("schedule").catch(() => {}); // only rejects when stopped meanwhile
   }
 
-  private assertStarted(): void {
+  /** 409 unless this process fetches mails (not the MCP process): for everything that writes. */
+  assertStarted(): void {
     if (!this.started) throw new HTTPException(409, { message: NOT_STARTED });
   }
 
@@ -669,6 +671,8 @@ export class MailInbox {
           if (typeof target === "string") reasons.push(target);
           else targets.push(target);
         }
+        // the user made an expense from this mail itself: read again (other folder), it must not be offered once more
+        if (parsed && !parsed.receipts.length && hasExpense(tx, copy.sha256)) reasons.length = 0;
         if (reasons.length) targets.push({ messageId: id });
         unlinkMails(tx, [{ messageId: id }]); // of an earlier fetch
         const mailId = linkMail(tx, copy, { messageId, sender, subject, sentAt }, targets);
@@ -695,16 +699,7 @@ export class MailInbox {
   /** Ticks off open reviews; their mail copies go unless a receipt needs them. Returns the count. */
   async reviewsDone(ids: number[]): Promise<number> {
     this.assertStarted();
-    const done = this.db.transaction((tx) => {
-      const rows = tx
-        .update(mailInboxMessages)
-        .set({ status: "reviewed", reason: "", sender: "", subject: "", sentAt: null })
-        .where(and(inArray(mailInboxMessages.id, ids), eq(mailInboxMessages.status, "review")))
-        .returning({ id: mailInboxMessages.id })
-        .all();
-      unlinkMails(tx, rows.map((r) => ({ messageId: r.id })));
-      return rows.length;
-    });
+    const done = this.db.transaction((tx) => finishReviews(tx, ids));
     if (done) await tidyUpMails(this.db, this.dataDir);
     return done;
   }
@@ -781,6 +776,27 @@ function currentTarget(tx: DbOrTx, file: AddFileResult): MailLinkTarget | string
   }
   const expense = expenseId != null && tx.select({ id: expenses.id }).from(expenses).where(eq(expenses.id, expenseId)).get();
   return expense ? { expenseId: expense.id } : "Beleg war schon übernommen, die Ausgabe dazu wurde aber gelöscht";
+}
+
+function hasExpense(tx: DbOrTx, sha256: string): boolean {
+  return !!tx
+    .select({ id: mailLinks.id })
+    .from(mailLinks)
+    .innerJoin(mails, eq(mails.id, mailLinks.mailId))
+    .where(and(eq(mails.sha256, sha256), isNotNull(mailLinks.expenseId)))
+    .get();
+}
+
+/** Ticks off the open reviews among `ids` and drops their links to mail copies. Returns the count. */
+export function finishReviews(tx: DbOrTx, ids: number[]): number {
+  const rows = tx
+    .update(mailInboxMessages)
+    .set({ status: "reviewed", reason: "", sender: "", subject: "", sentAt: null })
+    .where(and(inArray(mailInboxMessages.id, ids), eq(mailInboxMessages.status, "review")))
+    .returning({ id: mailInboxMessages.id })
+    .all();
+  unlinkMails(tx, rows.map((r) => ({ messageId: r.id })));
+  return rows.length;
 }
 
 export function countOpenReviews(db: DbOrTx): number {

@@ -193,6 +193,12 @@ const expenseList: Builder = (d) => {
   return withTotal(card, { label: "Summe brutto", cents: cents(d.sumGross) });
 };
 
+const inboxSource = (x: Data): string => {
+  if (x.source !== "mail") return x.source === "folder" ? "Ordner" : "hochgeladen";
+  const sender = x.mails?.[0]?.sender;
+  return sender ? `Mail von ${sender}` : "Mail";
+};
+
 /** list_receipt_inbox: files waiting in the Belege-Eingang */
 const receiptInbox: Builder = (d) => {
   if (!Array.isArray(d.items)) return null;
@@ -203,7 +209,7 @@ const receiptInbox: Builder = (d) => {
       { key: "date", label: "Eingegangen" },
       { key: "source", label: "Quelle" },
     ],
-    row: (x) => ({ file: x.fileName ?? "", date: deDate(x.receivedAt), source: x.source === "folder" ? "Ordner" : "hochgeladen" }),
+    row: (x) => ({ file: x.fileName ?? "", date: deDate(x.receivedAt), source: inboxSource(x) }),
     rowPath: () => "/expenses/inbox",
     count: d.total,
     link: { label: "Belege-Eingang öffnen", path: "/expenses/inbox" },

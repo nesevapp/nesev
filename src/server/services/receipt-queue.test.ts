@@ -8,6 +8,7 @@ import { createTestDb } from "../db/client";
 import { receiptAnalyses } from "../db/schema";
 import { AbortedError } from "../lib/ocr/run";
 import { createDraftsFromFiles, createExpense, setExpenseAttachment } from "./expenses";
+import { linkMail, writeMailFile } from "./mails";
 import type { AnalyzeOutput } from "./receipt-pipeline";
 import {
   cancelAnalysis,
@@ -50,6 +51,14 @@ describe("receipt analysis queue", () => {
     await setExpenseAttachment(db, ids[0]!, pdf("replaced.pdf"), dataDir);
     expect(db.select().from(receiptAnalyses).all()).toEqual([]);
     expect(queueOverview(db)).toEqual({ items: [], queued: 0, running: 0 });
+  });
+
+  test("a mail as the only receipt can't be analysed, and the reason says so", async () => {
+    const db = createTestDb();
+    const { id } = createExpense(db, { supplierName: "Per Mail" });
+    const file = await writeMailFile(db, new TextEncoder().encode("Beleg im Text"), null, dataDir);
+    linkMail(db, file, { messageId: "", sender: "", subject: "Beleg", sentAt: null }, [{ expenseId: id }]);
+    expect(enqueueAnalyses(db, [id])).toEqual({ queued: [], skipped: [{ expenseId: id, reason: "Beleg ist eine E-Mail, die Erkennung braucht eine Datei" }] });
   });
 
   test("enqueue skips expenses without receipt and ones already queued", async () => {

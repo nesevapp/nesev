@@ -3,7 +3,7 @@ import { unzipSync } from "fflate";
 import { DEFAULT_ACCOUNTING_EXPORT_SETTINGS, resolveAccountingExportSettings } from "../../shared/accounting-export";
 import { calcTotals } from "../../shared/totals";
 import { createTestDb } from "../db/client";
-import { bankAccounts, bankMatches, bankTransactions, clients, documentItems, documents, expenseLines, expenses, type NewDocument } from "../db/schema";
+import { bankAccounts, bankMatches, bankTransactions, clients, documentItems, documents, expenseLines, expenses, mailLinks, mails, type NewDocument } from "../db/schema";
 import {
   accountingExportSummary,
   accountingZipStream,
@@ -362,5 +362,33 @@ describe("summary and ZIP", () => {
     expect(new TextDecoder().decode(zip["belege/RE-2026-0001.pdf"])).toBe("%PDF-fake");
     expect([...zip["belege/ER-2026-0002.jpg"]!]).toEqual([1, 2, 3]);
     expect(new TextDecoder("windows-1252").decode(zip["buchungen-bmd.csv"])).toContain("ER-2026-0002;;E;A;ER-2026-0002.jpg");
+  });
+
+  test("without an attachment the linked mails are the receipt (.eml)", async () => {
+    const { db, expense } = setup();
+    const mail = (id: number, expenseIds: number[]) => {
+      db.insert(mails).values({ id, storedPath: `receipts/mails/2026/${id}.eml`, sha256: `${id}` }).run();
+      db.insert(mailLinks).values(expenseIds.map((expenseId) => ({ mailId: id, expenseId }))).run();
+    };
+    const [both, one, two, none] = [{ attachmentPath: "receipts/2026/a.pdf" }, {}, {}, {}].map((over) => expense("domestic", [{ net: 100 }], over));
+    mail(1, [both!.id, two!.id]);
+    mail(2, [one!.id]);
+    mail(3, [two!.id]);
+    expect(accountingExportSummary(db, RANGE, NO_PAYMENTS).missingReceipts).toEqual([none!.number!]);
+    expect(genericCsv(db, RANGE, NO_PAYMENTS)).toContain("belege/ER-2026-0003.eml");
+
+    const stream = accountingZipStream(db, RANGE, NO_PAYMENTS, { readFile: async (p) => (p ? new TextEncoder().encode(p) : null) });
+    const zip = unzipSync(new Uint8Array(await new Response(stream).arrayBuffer()));
+    const receipts = Object.entries(zip).filter(([name]) => name.startsWith("belege/"));
+    expect(Object.fromEntries(receipts.map(([name, bytes]) => [name, new TextDecoder().decode(bytes)]))).toEqual({
+      "belege/ER-2026-0001.pdf": "receipts/2026/a.pdf",
+      "belege/ER-2026-0002.eml": "receipts/mails/2026/2.eml",
+      "belege/ER-2026-0003.eml": "receipts/mails/2026/1.eml",
+      "belege/ER-2026-0003_2.eml": "receipts/mails/2026/3.eml",
+    });
+    const bmd = new TextDecoder("windows-1252").decode(zip["buchungen-bmd.csv"]);
+    expect(bmd).toContain(";ER-2026-0003.eml");
+    expect(bmd).not.toContain("_2.eml");
+    expect(new TextDecoder().decode(zip["LIESMICH.txt"])).toContain(".eml");
   });
 });

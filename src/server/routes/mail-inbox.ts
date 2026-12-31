@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { mailInboxConfigSchema, mailInboxEnabledSchema, mailInboxTestSchema, mailReviewIdsSchema } from "../../shared/mail-inbox";
 import { db } from "../db";
+import { noIdleTimeout } from "../lib/no-idle-timeout";
 import { validate } from "../lib/validate";
 import { createExpenseFromReview } from "../services/mail-expense";
 import { getMailInbox } from "../services/mail-inbox";
@@ -15,21 +16,21 @@ const app = new Hono()
   /** Account (without the password), last fetch, error and the review list. */
   .get("/", (c) => c.json(getMailInbox(db).status()))
   /** "Verbindung testen": logs in and lists the folders; stores nothing. */
-  .post("/test", validate("json", mailInboxTestSchema), async (c) =>
+  .post("/test", noIdleTimeout, validate("json", mailInboxTestSchema), async (c) =>
     c.json({ folders: await getMailInbox(db).testConnection(c.req.valid("json")) }),
   )
-  .put("/", validate("json", mailInboxConfigSchema), async (c) => c.json(await getMailInbox(db).saveConfig(c.req.valid("json"))))
-  .post("/enabled", validate("json", mailInboxEnabledSchema), async (c) =>
+  .put("/", noIdleTimeout, validate("json", mailInboxConfigSchema), async (c) => c.json(await getMailInbox(db).saveConfig(c.req.valid("json"))))
+  .post("/enabled", noIdleTimeout, validate("json", mailInboxEnabledSchema), async (c) =>
     c.json(await getMailInbox(db).setEnabled(c.req.valid("json").enabled)),
   )
   /** "Jetzt abrufen", also "Erneut versuchen" after an error: one attempt. */
-  .post("/fetch", async (c) => {
+  .post("/fetch", noIdleTimeout, async (c) => {
     const inbox = getMailInbox(db);
     const result = await inbox.fetchNow();
     return c.json({ result, status: inbox.status() });
   })
   /** "Zugang entfernen": account, password and review list; receipts and their mails stay. */
-  .delete("/", async (c) => c.json(await getMailInbox(db).remove()))
+  .delete("/", noIdleTimeout, async (c) => c.json(await getMailInbox(db).remove()))
   .post("/reviews/done", validate("json", mailReviewIdsSchema), async (c) =>
     c.json({ done: await getMailInbox(db).reviewsDone(c.req.valid("json").ids) }),
   )
