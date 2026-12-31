@@ -13,7 +13,9 @@ you start so we can agree on the approach. What already exists is listed in the 
 3. **Email sending (SMTP):** PDF attachment, text templates per document type, mark as sent automatically, send log.
    The MCP server gets an email tool once this exists.
 4. **Down payment and final invoices** (Anzahlungs- & Schlussrechnung) from accepted offers.
-5. **Packaging:** the desktop app for Windows and Linux; notarized macOS builds only if there is demand (needs a paid
+5. **Receipts in a foreign currency:** the expense keeps the amount on the invoice (e.g. USD) and takes the euro amount
+   and the payment date from the bank transaction once you confirm the match. No exchange rates from the internet.
+6. **Packaging:** the desktop app for Windows and Linux; notarized macOS builds only if there is demand (needs a paid
    Apple Developer ID); Windows support; a Docker image.
 
 ## Year-end work (Jahresabschluss)
@@ -44,5 +46,5 @@ Done: checklist, Beilage E 1a, U 1 and E 1 with files for FinanzOnline. Left:
 
 ## Ideas, not planned
 
-Multi-currency, time tracking, using the balance of the last bank import as the forecast's starting balance,
+Outgoing invoices in other currencies, time tracking, using the balance of the last bank import as the forecast's starting balance,
 sending e-invoices via USP/Peppol, a PDF made from an invoice in the mail text (today the mail itself is the receipt).
