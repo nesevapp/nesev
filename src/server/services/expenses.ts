@@ -27,6 +27,7 @@ import { runHelper } from "../lib/ocr/helper";
 import { CommandError } from "../lib/ocr/run";
 import { DATA_DIR } from "../lib/paths";
 import { unmatch } from "./bank-matching";
+import { tidyUpMails } from "./mails";
 import { guardFilings } from "./tax-filings";
 
 // Expenses (Ausgaben / Belege). Semantics of the tables and totals: see src/shared/expenses.ts.
@@ -223,6 +224,7 @@ export function setExpensePaid(db: DbOrTx, id: number, paidAt: string | null): E
 /**
  * Deletes the expense (lines cascade) and its receipt file. Its bank allocations are removed via `unmatch` first,
  * so the transactions go back to "open" instead of staying "matched" with nothing allocated.
+ * Its links to stored mails cascade; mail copies nothing else refers to are removed.
  */
 export async function deleteExpense(db: DbOrTx, id: number, dataDir = DATA_DIR): Promise<void> {
   const expense = guardFilings(db, (tx) => {
@@ -233,6 +235,7 @@ export async function deleteExpense(db: DbOrTx, id: number, dataDir = DATA_DIR):
     return row;
   });
   await removeReceiptFiles(expense, dataDir);
+  await tidyUpMails(db, dataDir);
 }
 
 // --- receipts ----------------------------------------------------------------------------------

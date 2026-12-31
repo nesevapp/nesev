@@ -31,6 +31,7 @@ import {
   updateExpense,
 } from "./expenses";
 import { applyMatch } from "./bank-matching";
+import { linkMail, writeMailFile } from "./mails";
 
 const dataDir = mkdtempSync(join(tmpdir(), "nesev-expenses-test-"));
 afterAll(() => rmSync(dataDir, { recursive: true, force: true }));
@@ -251,6 +252,23 @@ describe("expenses service", () => {
     await deleteExpense(db, e.id, dataDir);
     expect(db.select().from(bankMatches).all()).toEqual([]);
     expect(db.select().from(bankTransactions).get()!.status).toBe("open");
+  });
+
+  test("deleting an expense removes the mail copy only it refers to", async () => {
+    const db = createTestDb();
+    const [e, other] = [createExpense(db, { supplierName: "X" }), createExpense(db, { supplierName: "Y" })];
+    const meta = { messageId: "<1@example.com>", sender: "rechnung@example.com", subject: "Rechnung", sentAt: null };
+    const store = async (text: string, ids: number[]) => {
+      const file = await writeMailFile(db, new TextEncoder().encode(text), null, dataDir);
+      linkMail(db, file, meta, ids.map((expenseId) => ({ expenseId })));
+      return join(dataDir, file.storedPath);
+    };
+    const own = await store("eins", [e.id]);
+    const shared = await store("zwei", [e.id, other.id]);
+    await deleteExpense(db, e.id, dataDir);
+    expect([existsSync(own), existsSync(shared)]).toEqual([false, true]);
+    await deleteExpense(db, other.id, dataDir);
+    expect(existsSync(shared)).toBe(false);
   });
 
   test("concurrent receipt uploads leave exactly the stored file on disk", async () => {

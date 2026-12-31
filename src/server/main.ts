@@ -3,6 +3,7 @@ import { db } from "./db";
 import { DATA_DIR, DATA_DIR_SOURCE, DB_PATH, WEB_DIST_DIR } from "./lib/paths";
 import { startBackupScheduler } from "./services/backup";
 import { initDocumentImportQueue } from "./services/document-import";
+import { startMailInbox } from "./services/mail-inbox";
 import { startPdfRefreeze } from "./services/pdf-refreeze";
 import { startReceiptInbox } from "./services/receipt-inbox";
 import { getLlamaServer } from "./services/receipt-llama";
@@ -31,6 +32,8 @@ if (DB_PATH !== ":memory:") startRecurringScheduler(db);
 if (DB_PATH !== ":memory:") startPdfRefreeze(db);
 // Belege-Eingang: poll the inbox folder (copies new files, never analyses them)
 if (DB_PATH !== ":memory:") startReceiptInbox(db);
+// receipts by mail: poll the IMAP folder if one is set up (read-only, off by default)
+if (DB_PATH !== ":memory:") startMailInbox(db);
 if (DB_PATH !== ":memory:") {
   // receipt analysis: recover runs interrupted by a restart, resume the queue
   initReceiptQueue(db);

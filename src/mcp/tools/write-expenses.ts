@@ -3,6 +3,7 @@ import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, sep } from "node:path";
 import { z } from "zod";
+import { sniffReceiptType } from "../../server/lib/receipt-type";
 import {
   defaultVatTreatment,
   EXPENSE_CATEGORY_KEYS,
@@ -26,16 +27,6 @@ import { expenseDetail, ExpenseDetail } from "./expenses";
 
 const MIME_BY_EXT: Record<string, string> = Object.fromEntries(Object.entries(RECEIPT_MIME_TYPES).map(([mime, ext]) => [ext, mime]));
 
-/** first bytes of the accepted receipt types */
-function sniff(bytes: Uint8Array): string | null {
-  const ascii = (from: number, to: number) => String.fromCharCode(...bytes.slice(from, to));
-  if (ascii(0, 4) === "%PDF") return "pdf";
-  if (bytes[0] === 0x89 && ascii(1, 4) === "PNG") return "png";
-  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpg";
-  if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "webp";
-  return null;
-}
-
 /**
  * Reads and checks a local receipt file like the UI does (PDF/JPG/PNG/WebP by content, ≤ 20 MB, not empty). Only
  * files inside the user's home folder (after resolving symlinks): the path comes from a model, so it must not reach
@@ -56,7 +47,7 @@ export async function readReceiptFile(path: string, home = homedir()): Promise<F
   const ext = extRaw === "jpeg" ? "jpg" : extRaw;
   if (!MIME_BY_EXT[ext]) throw new ToolError("Nur PDF, JPG, PNG oder WebP erlaubt");
   const bytes = new Uint8Array(await Bun.file(real).arrayBuffer());
-  const actual = sniff(bytes);
+  const actual = sniffReceiptType(bytes);
   if (actual !== ext) throw new ToolError(`Der Inhalt von ${basename(full)} ist kein gültiges ${ext.toUpperCase()}`);
   return new File([bytes], basename(full), { type: MIME_BY_EXT[ext] });
 }

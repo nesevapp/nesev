@@ -716,7 +716,7 @@ export const mailInboxMessages = sqliteTable(
     id: integer("id").primaryKey({ autoIncrement: true }),
     uidValidity: text("uid_validity").notNull(),
     uid: integer("uid").notNull(),
-    /** with uid and size the identity of a mail: some servers reuse the same UIDVALIDITY across folders */
+    /** with the uid the identity of a mail: some servers use the same UIDVALIDITY for every folder */
     internalDate: str("internal_date"),
     /** as the server reports it (approximate) */
     size: integer("size").notNull().default(0),
