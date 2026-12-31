@@ -33,6 +33,7 @@ Done: checklist, Beilage E 1a, U 1 and E 1 with files for FinanzOnline. Left:
 - **Bank presets** (George, ELBA, BAWAG, Revolut Business) are not yet verified against real exports. camt and the
   N26, Revolut and Wise CSV formats are tested.
 - **BMD export** has not been tested against a real BMD import (see [docs/tax-notes.md](docs/tax-notes.md)).
+- **Receipts by e-mail** in the desktop app and on Linux, and with more mail providers.
 - **Windows** is untested.
 
 ## Assistant
@@ -44,4 +45,4 @@ Done: checklist, Beilage E 1a, U 1 and E 1 with files for FinanzOnline. Left:
 ## Ideas, not planned
 
 Multi-currency, time tracking, using the balance of the last bank import as the forecast's starting balance,
-sending e-invoices via USP/Peppol.
+sending e-invoices via USP/Peppol, a PDF made from an invoice in the mail text (today the mail itself is the receipt).

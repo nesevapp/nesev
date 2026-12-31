@@ -33,8 +33,8 @@ Contents: [Server, data dir and first start](#server-data-dir-and-first-start) �
   (`bun run dev`, `bun start`); the CLI (`nesev start` / `desktop`) calls the same function. With a data dir it
   dynamically imports `src/server/main.ts`, which opens the DB (migrations run here), adds the SPA fallback in
   production and starts the background work: daily backups, the recurring-invoice scheduler, PDF re-freeze, the
-  Belege-Eingang scanner, receipt-queue recovery and llama-server orphan reaping. `src/server/app.ts` (the Hono app,
-  `AppType`) stays side-effect free because the MCP server imports it in a second process.
+  Belege-Eingang scanner, the mail fetch, receipt-queue recovery and llama-server orphan reaping. `src/server/app.ts`
+  (the Hono app, `AppType`) stays side-effect free because the MCP server imports it in a second process.
 - **Data dir resolution** (`lib/data-location.ts`, resolved once per process):
   1. `NESEV_DATA_DIR` (demo, tests, eval, experiments, power users);
   2. `dataDir` in the per-user config file: macOS `~/Library/Application Support/nesev/config.json`, Linux
@@ -374,7 +374,84 @@ start, optional end, active, notes). They only feed the forecast; nothing is boo
   remembered by path/size/mtime so it isn't re-read.
 - Page: list with preview and multi-select; „Als Ausgabe anlegen“ (one draft per item), „Anlegen + analysieren“ (then
   the web calls `POST /api/receipts/analyze` – explicit), „Verwerfen“, drop zone / „Dateien hinzufügen“, „Jetzt
-  prüfen“. A badge on „Ausgaben“ in the sidebar.
+  prüfen“ (folder and mailbox). A badge on „Ausgaben“ in the sidebar counts new receipts and mails to check.
+
+**Receipts by mail** (Einstellungen → Belegerkennung → „Rechnungen per E-Mail“; `services/mail-inbox.ts`,
+`/api/mail-inbox`; off until set up): reads one IMAP folder, without subfolders, and puts attached receipts into the
+Belege-Eingang. As with the folder nothing is analysed and no expense is created.
+- **Fetching:** 10 s after the start, then every 15 min unless paused, plus „Jetzt abrufen“. Concurrent calls share one
+  fetch; it stops after 10 min and the rest follows next time. One `MailInbox` per process on `globalThis`, started only
+  by `main.ts`. The MCP process loads the module too but never fetches: there everything except the status answers 409.
+  Routes that wait for the mail server switch off Bun.serve's 10 s idle timeout (`lib/no-idle-timeout.ts`).
+- **Connection** (`lib/imap-source.ts`, the only module that knows imapflow): port 993, TLS 1.2 or newer, certificate
+  always checked, DNS names only. Read-only (`EXAMINE`, `BODY.PEEK`); a folder the server reports as writable is
+  refused. A refused or incomplete answer never counts as "nothing there": the list is compared with the folder's mail
+  count, and a mail that isn't delivered counts as gone only if a search confirms it.
+- **Tables:** `mail_inbox` (the account, one row; not in `settings`, which the API and MCP tools return),
+  `mail_inbox_messages` (one row per mail seen), `mails` (stored copies), `mail_links` (what a copy belongs to: inbox
+  item, expense or review entry).
+- **Identity of a mail:** UIDVALIDITY + UID + the time the server received it (the size only if that is missing), because
+  some servers reuse UIDs under the same UIDVALIDITY. There is no "last UID": every fetch compares the whole list with
+  the rows, so a broken mail blocks no others, and an old mail moved into the folder later is still found.
+- **Statuses:**
+
+| Status | Meaning |
+|---|---|
+| `retry` | started or failed, read again on the next fetch |
+| `skipped` | received before the start date |
+| `done` | all receipts taken |
+| `review` | no receipt or something left over, listed under „Mails prüfen“ with the reason |
+| `reviewed` | ticked off, or turned into an expense |
+
+- **Attempts:** at most 3, counted before the download, so a mail that breaks the connection or the process also ends in
+  `review`. Mails with the fewest attempts come first. A problem of the mail itself doesn't stop the fetch; a problem with
+  the connection, disk or database does, or it would use up the attempts of all mails.
+- **Start date:** a calendar day in Vienna. It only counts when the folder is taken in (first fetch, another account,
+  folder, start date or UIDVALIDITY), which needs a complete list. A new start date only reconsiders `skipped` mails.
+- **UIDVALIDITY changed:** all mails from the start date on are read again. Receipts nesev already has are recognised by
+  sha256, and the new result replaces an old review entry of the same mail.
+- **Gone mails:** a mail waiting for another attempt that is no longer in the folder goes to `review`. If the folder
+  changes or a UID now belongs to another mail, open entries are set aside (`uid_validity` = `gone-<id>`) and stay with
+  their copy.
+- **Revision:** every configuration change aborts a running fetch and raises `mail_inbox.revision`; a fetch writes only
+  while the revision is the one it started with. Saving checks login and folder first, then stores the password, then the
+  configuration.
+- **Taking a mail apart** (`lib/mail-attachments.ts`, the only module that runs postal-mime): the content decides what a
+  file is, not its name or MIME type. Forwarded mails are read too. Pictures shown in the mail text, calendar entries,
+  contacts and signatures are ignored; anything else that isn't taken gives a reason for the review list (encrypted,
+  unsupported type, too large, mail possibly incomplete). A receipt nesev already has isn't added again, only linked to
+  the mail. A dismissed one doesn't come back (unlike a file dropped again); the mail goes to the review list.
+- **Limits:** mail 50 MB (larger ones go to `review` without a download), receipt 20 MB, 20 receipts per mail, forwarded
+  mails 3 levels deep and 50 per mail.
+- **Mail copies** (`services/mails.ts`): the unchanged mail in `<data dir>/receipts/mails/<year>/<sha12>.eml`, one file
+  per mail. Converting an inbox item moves its links to the expense. A copy nothing refers to any more is deleted (item
+  dismissed, review ticked off, expense deleted). Files are only deleted while holding the database's write lock, because
+  the MCP process may clean up at the same time.
+- **Review list** („Mails prüfen“): „Mail anzeigen“, „Ausgabe aus Mail anlegen“, „Erneut abrufen“, „Erledigt“.
+- **Mail as receipt** (`services/mail-expense.ts`): „Ausgabe aus Mail anlegen“ creates an expense without lines (supplier
+  from the sender unless the subject says it was forwarded, date of the mail) with the copy linked. An expense without an
+  attachment but with a linked mail counts as having a receipt (list, filter, export). Receipt OCR needs a file and
+  skips it.
+- **Showing mails** (`services/mail-view.ts`, `lib/mail-html.ts`, `/api/mails/:id`, `…/html`, `…/eml`): text as plain
+  text; HTML as a page of its own in an `<iframe sandbox="">` with `MAIL_CSP` (no scripts, no requests, opaque origin). HTML with more
+  than 20,000 tags isn't rewritten (it would block the server) and shows a note instead.
+  As a second layer the HTML is rewritten: only harmless attributes stay, so links and remote images are gone, and
+  pictures sent with the mail are embedded as `data:` URIs.
+- **Password** (`lib/secret-store.ts`): macOS keychain through `/usr/bin/security` (passed on stdin, not in the process
+  list), elsewhere `Bun.secrets`. The entry is bound to the real path of the data dir, host and user, so after moving the
+  data the password has to be entered again. „Zugang entfernen“ deletes it together with the account and the review
+  list; receipts and their mails stay.
+- **Errors** (`MailInboxErrorKind`, German texts of our own, never the server's):
+  - `auth` (login refused): no automatic retry until the user acts, also after a restart, because repeated wrong
+    logins can lock an account.
+  - `password` (none stored), `secret-locked`, `secret-unavailable`: no automatic retry until the user acts or nesev
+    restarts (every try could open another unlock dialog).
+  - `folder`, `tls`, `network`, `timeout`, `unavailable`, `protocol`, `aborted`, `secret-failed`, `internal`: tried
+    again on the next fetch.
+  - The Belege-Eingang warns at once about the first two groups, `folder` and `tls`, about the others only once the last
+    complete fetch is more than 24 hours ago (or there was none).
+- Several receipts of one mail are shown together with a hint, as they may be about the same payment; each still becomes
+  its own expense.
 
 ## Receipt OCR
 - Upload never analyses anything. The user queues an analysis per receipt or in bulk, and a background worker
@@ -701,7 +778,7 @@ the link on the empty dashboard.
 
 ## Data, export & backups
 - The data dir (see [above](#server-data-dir-and-first-start)) holds `nesev.db` (SQLite, WAL), `pdfs/` (frozen PDFs),
-  `receipts/` (by year, plus `inbox/`), `imports/` (staged PDFs of the invoice import; in backups and restore), `assets/` (logo, letterhead), `backups/` and `bin/` (helpers compiled on first
+  `receipts/` (by year, plus `inbox/` and `mails/`), `imports/` (staged PDFs of the invoice import; in backups and restore), `assets/` (logo, letterhead), `backups/` and `bin/` (helpers compiled on first
   use, e.g. the Apple Vision OCR helper).
 - Every DB transaction is `BEGIN IMMEDIATE` (default in `db/client.ts`) with WAL + `busy_timeout`, so the MCP process
   can write concurrently. Migrations run when the server (or MCP server) opens the DB.
@@ -747,10 +824,10 @@ the link on the empty dashboard.
     The generic CSV has a „Privatanteil“ column.
 
 ## Update hint
-`services/update-check.ts`, `GET/PUT /api/update`: the only request nesev makes on its own. When the web app asks (not
-at startup, so tests and scripts never hit the network), the server reads `releases/latest` from the GitHub API at most
-once a day (an hour after an error), compares its tag with `VERSION` (`src/cli/version.ts`) and flags it as a security
-release when the notes mention "security"/`GHSA-`. On by default; `updateCheck` in the per-user config file (setup
+`services/update-check.ts`, `GET/PUT /api/update`: the only request nesev makes on its own, unless
+[receipts by mail](#expenses-ausgaben) are set up. When the web app asks (not at startup, so tests and scripts never hit
+the network), the server reads `releases/latest` from the GitHub API at most once a day (an hour after an error),
+compares its tag with `VERSION` (`src/cli/version.ts`) and flags it as a security release when the notes mention "security"/`GHSA-`. On by default; `updateCheck` in the per-user config file (setup
 checkbox, switch under Export & Backup), `NESEV_UPDATE_CHECK=0` turns it off and locks the switch. The sidebar shows a
 dismissible card (per version; security updates come back) with `nesev update` or the git commands for a checkout;
 in the desktop app (`install: "desktop"`, from `NESEV_SHELL=desktop`) a link to download the new app from the
@@ -761,9 +838,12 @@ Details and the threat model are in [SECURITY.md](../SECURITY.md). In code:
 - `lib/origin-guard.ts`: loopback `Host` only (against DNS rebinding), no foreign `Origin` / cross-site writes;
   `NESEV_ALLOWED_HOSTS` adds hostnames.
 - `lib/security-headers.ts`: CSP for the SPA, nosniff, frame-ancestors. Files from the data dir are served with
-  nosniff and SVG/XML/HTML sandboxed; logo type sniffed from content and SVGs with scripts/external references refused.
+  nosniff and SVG/XML/HTML/EML sandboxed; logo type sniffed from content and SVGs with scripts/external references
+  refused.
 - CSV/BMD text cells neutralised against formula injection, body limits on uploads, capped inflate for embedded
   e-invoice files.
+- `lib/mail-html.ts`, `lib/secret-store.ts`: stored mails in a sandbox without scripts and requests, the IMAP password
+  only in the system's password store (see [Expenses](#expenses-ausgaben)).
 
 ## Background service (macOS, Linux)
 The binary installs it with `nesev service install` (`src/cli/service.ts`, shared with the checkout installer):
