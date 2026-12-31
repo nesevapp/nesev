@@ -120,6 +120,13 @@
       "when": 1797970487397,
       "tag": "0016_year_end",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1798691634276,
+      "tag": "0017_mail_inbox",
+      "breakpoints": true
     }
   ]
 }

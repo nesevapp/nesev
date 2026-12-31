@@ -10,6 +10,7 @@ import {
 import type { Allowance } from "../../shared/allowances";
 import type { DisposalKind } from "../../shared/assets";
 import type { TaxFilingKind } from "../../shared/tax-filings";
+import type { MailMessageStatus } from "../../shared/mail-inbox";
 import type { DocumentStatus, DocumentType, NumberedType, TemplateDocType } from "../../shared/documents";
 import type { TaxMode } from "../../shared/tax";
 import type { EInvoiceFormat } from "../../shared/einvoice";
@@ -683,6 +684,96 @@ export const receiptInboxItems = sqliteTable(
     ...timestamps,
   },
   (t) => [uniqueIndex("receipt_inbox_sha_uq").on(t.sha256), index("receipt_inbox_status_idx").on(t.status)],
+);
+
+/**
+ * Belege-Eingang per E-Mail (services/mail-inbox.ts): the IMAP account, at most one row (id 1). Kept out of `settings`,
+ * which /api/settings and the MCP tools return. The password is never stored here (lib/secret-store.ts).
+ */
+export const mailInbox = sqliteTable("mail_inbox", {
+  id: integer("id").primaryKey(), // singleton: always 1
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(false),
+  host: str("host"),
+  username: str("username"),
+  /** folder path as the server lists it */
+  folder: str("folder"),
+  /** "YYYY-MM-DD" (Vienna): mails received earlier are skipped, but only when the folder is first taken in */
+  sinceDate: str("since_date"),
+  /** UIDVALIDITY of the folder; null = the mails already in it are not taken in yet */
+  uidValidity: text("uid_validity"),
+  /** +1 on every config change; a running fetch writes only while it is unchanged */
+  revision: integer("revision").notNull().default(0),
+  /** the server refused the login: no automatic retry until the user acts */
+  authFailedAt: text("auth_failed_at"),
+  lastSuccessAt: text("last_success_at"),
+  ...timestamps,
+});
+
+/** One row per mail seen in the folder. The state lives only here, the mailbox is never changed. */
+export const mailInboxMessages = sqliteTable(
+  "mail_inbox_messages",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    uidValidity: text("uid_validity").notNull(),
+    uid: integer("uid").notNull(),
+    /** with uid and size the identity of a mail: some servers reuse the same UIDVALIDITY across folders */
+    internalDate: str("internal_date"),
+    /** as the server reports it (approximate) */
+    size: integer("size").notNull().default(0),
+    status: text("status").$type<MailMessageStatus>().notNull().default("retry"),
+    /** counted before each download, so a mail that kills the connection or the process still ends in "review" */
+    attempts: integer("attempts").notNull().default(0),
+    /** German, for the review list */
+    reason: str("reason"),
+    /** sender/subject/sentAt only for mails in the review list */
+    sender: str("sender"),
+    subject: str("subject"),
+    sentAt: text("sent_at"),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("mail_inbox_messages_uid_uq").on(t.uidValidity, t.uid), index("mail_inbox_messages_status_idx").on(t.status)],
+);
+
+/** Unchanged copy of a mail (.eml) as evidence for a receipt; exists as long as mail_links refer to it. */
+export const mails = sqliteTable(
+  "mails",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    /** relative to data dir, "receipts/mails/<year>/<sha12>.eml" */
+    storedPath: text("stored_path").notNull(),
+    sha256: text("sha256").notNull(),
+    sizeBytes: integer("size_bytes").notNull().default(0),
+    messageId: str("message_id"),
+    sender: str("sender"),
+    subject: str("subject"),
+    sentAt: text("sent_at"),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("mails_sha_uq").on(t.sha256)],
+);
+
+/** What a mail copy belongs to: exactly one of the three references is set per row. */
+export const mailLinks = sqliteTable(
+  "mail_links",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    mailId: integer("mail_id")
+      .notNull()
+      .references(() => mails.id, { onDelete: "cascade" }),
+    inboxItemId: integer("inbox_item_id").references(() => receiptInboxItems.id, { onDelete: "cascade" }),
+    expenseId: integer("expense_id").references(() => expenses.id, { onDelete: "cascade" }),
+    /** open entry of the review list */
+    messageId: integer("message_id").references(() => mailInboxMessages.id, { onDelete: "cascade" }),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex("mail_links_item_uq").on(t.mailId, t.inboxItemId),
+    uniqueIndex("mail_links_expense_uq").on(t.mailId, t.expenseId),
+    uniqueIndex("mail_links_message_uq").on(t.mailId, t.messageId),
+    index("mail_links_item_idx").on(t.inboxItemId),
+    index("mail_links_expense_idx").on(t.expenseId),
+    index("mail_links_message_idx").on(t.messageId),
+  ],
 );
 
 /**
