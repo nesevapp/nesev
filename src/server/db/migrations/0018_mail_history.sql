@@ -1,0 +1,1 @@
+ALTER TABLE `mail_inbox_messages` ADD `expense_id` integer REFERENCES expenses(id) ON DELETE set null;

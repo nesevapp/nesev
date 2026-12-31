@@ -12,7 +12,7 @@ const status = (over: Partial<MailInboxStatus> = {}): MailInboxStatus => ({
   lastSuccessAt: hoursAgo(1),
   error: null,
   reviews: [],
-  counts: { retry: 0, skipped: 0, done: 0, review: 0, reviewed: 0 },
+  counts: { retry: 0, skipped: 0, done: 0, review: 0, reviewed: 0, converted: 0 },
   ...over,
 });
 const failed = (kind: MailInboxErrorKind) => ({ kind, message: `Fehler ${kind}` });

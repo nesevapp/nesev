@@ -425,9 +425,9 @@ export const receiptAnalyses = sqliteTable(
       .references(() => expenses.id, { onDelete: "cascade" }),
     /** "queued" | "running" | "done" | "failed" | "cancelled" */
     status: text("status").notNull().default("queued"),
-    /** attachment analysed (to detect a replaced receipt) */
+    /** file or mail copy analysed (to detect a replaced receipt) */
     attachmentPath: text("attachment_path"),
-    /** how the text was obtained: "xml" | "pdf_text" | "vision" | "tesseract" | ... */
+    /** how the text was obtained: "mail" | "xml" | "pdf_text" | "vision" | "tesseract" | ... */
     textSource: text("text_source"),
     text: str("text"),
     /** extracted fields with confidences (JSON, shape owned by the receipt-ocr feature) */
@@ -725,10 +725,12 @@ export const mailInboxMessages = sqliteTable(
     attempts: integer("attempts").notNull().default(0),
     /** German, for the review list */
     reason: str("reason"),
-    /** sender/subject/sentAt only for mails in the review list */
+    /** sender/subject/sentAt only for mails that are or were in the review list (the latter for the history) */
     sender: str("sender"),
     subject: str("subject"),
     sentAt: text("sent_at"),
+    /** "converted": the expense made from the mail, null once that is deleted */
+    expenseId: integer("expense_id").references(() => expenses.id, { onDelete: "set null" }),
     ...timestamps,
   },
   (t) => [uniqueIndex("mail_inbox_messages_uid_uq").on(t.uidValidity, t.uid), index("mail_inbox_messages_status_idx").on(t.status)],

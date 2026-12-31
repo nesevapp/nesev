@@ -181,7 +181,7 @@ export class MailInbox {
 
   status(): MailInboxStatus {
     const cfg = this.config();
-    const counts: Record<MailMessageStatus, number> = { retry: 0, skipped: 0, done: 0, review: 0, reviewed: 0 };
+    const counts: Record<MailMessageStatus, number> = { retry: 0, skipped: 0, done: 0, review: 0, reviewed: 0, converted: 0 };
     for (const row of this.db
       .select({ status: mailInboxMessages.status, n: count() })
       .from(mailInboxMessages)
@@ -283,9 +283,9 @@ export class MailInbox {
       };
       this.db.transaction((tx) => {
         if (!sameFolder) {
-          // two folders can have the same UIDVALIDITY, so rows of another one must not stay; what is open keeps its copy
+          // two folders can have the same UIDVALIDITY, so rows of another one must not stay; what is open or in the history does
           const copies = tx.select({ id: mailLinks.messageId }).from(mailLinks).where(isNotNull(mailLinks.messageId));
-          setAside(tx, or(eq(mailInboxMessages.status, "review"), inArray(mailInboxMessages.id, copies)));
+          setAside(tx, or(ne(mailInboxMessages.status, "retry"), inArray(mailInboxMessages.id, copies)));
           tx.delete(mailInboxMessages).where(notLike(mailInboxMessages.uidValidity, `${GONE}%`)).run();
         }
         if (sameFolder && !sameStart) tx.delete(mailInboxMessages).where(eq(mailInboxMessages.status, "skipped")).run();
@@ -727,21 +727,22 @@ export class MailInbox {
 /** `uidValidity` of open rows whose mail can't be fetched any more (another folder, or its UID now is another mail) */
 const GONE = "gone-";
 
-/** Retry rows are open too: settleGoneMails() puts those set aside on the review list. */
-const isOpen = inArray(mailInboxMessages.status, ["review", "retry"]);
+/** Open or in the history. Retry rows are open too: settleGoneMails() puts those set aside on the review list. */
+const isKept = inArray(mailInboxMessages.status, ["review", "retry", "reviewed", "converted"]);
 
-/** Takes open rows out of the folder's numbering, so that the review entries and their mail copies stay. */
+/** Takes these rows out of the folder's numbering, so that review entries, their mail copies and the history stay. */
 function setAside(tx: DbOrTx, which: SQL | undefined): void {
   tx.update(mailInboxMessages)
-    .set({ uidValidity: sql`${GONE} || ${mailInboxMessages.id}` })
-    .where(and(isOpen, which))
+    // updatedAt is when the entry was finished, for the history
+    .set({ uidValidity: sql`${GONE} || ${mailInboxMessages.id}`, updatedAt: sql`${mailInboxMessages.updatedAt}` })
+    .where(and(isKept, which))
     .run();
 }
 
 /** The row's UID belongs to another mail now. */
 function dropRow(tx: DbOrTx, row: MessageRow): void {
   setAside(tx, eq(mailInboxMessages.id, row.id));
-  tx.delete(mailInboxMessages).where(and(eq(mailInboxMessages.id, row.id), not(isOpen))).run();
+  tx.delete(mailInboxMessages).where(and(eq(mailInboxMessages.id, row.id), not(isKept))).run();
 }
 
 /** The same mail was read again under another numbering: its new result replaces an old review entry. */
@@ -789,11 +790,14 @@ function hasExpense(tx: DbOrTx, sha256: string): boolean {
     .get();
 }
 
-/** Ticks off the open reviews among `ids` and drops their links to mail copies. Returns the count. */
-export function finishReviews(tx: DbOrTx, ids: number[]): number {
+/**
+ * Finishes the open reviews among `ids` and drops their links to mail copies: ticked off, or turned into `expenseId`.
+ * Sender and subject stay for the history. Returns the count.
+ */
+export function finishReviews(tx: DbOrTx, ids: number[], expenseId: number | null = null): number {
   const rows = tx
     .update(mailInboxMessages)
-    .set({ status: "reviewed", reason: "", sender: "", subject: "", sentAt: null })
+    .set({ status: expenseId === null ? "reviewed" : "converted", reason: "", expenseId })
     .where(and(inArray(mailInboxMessages.id, ids), eq(mailInboxMessages.status, "review")))
     .returning({ id: mailInboxMessages.id })
     .all();

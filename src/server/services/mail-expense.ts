@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import type { DbOrTx } from "../db/client";
 import { mailInboxMessages, mailLinks, mails } from "../db/schema";
+import { isForwarded, senderName } from "../lib/mail-text";
 import { DATA_DIR } from "../lib/paths";
 import { createExpense, type ExpenseWithLines, requireExpense, supplierSuggestions } from "./expenses";
 import { finishReviews, getMailInbox, viennaDay } from "./mail-inbox";
@@ -12,12 +13,6 @@ import { finishReviews, getMailInbox, viennaDay } from "./mail-inbox";
 
 const MAX_AGE_YEARS = 10;
 
-/** "Muster GmbH <rechnung@muster.example>" → "Muster GmbH"; "" if there is only an address. */
-function senderName(sender: string): string {
-  const name = sender.replace(/\s*<[^<>]*>$/, "").trim();
-  return /\S@\S/.test(name) ? "" : name;
-}
-
 /** A supplier with earlier expenses comes with UID, country and tax treatment, as when picked in the form. */
 function supplierOf(db: DbOrTx, name: string) {
   if (!name) return {};
@@ -25,9 +20,6 @@ function supplierOf(db: DbOrTx, name: string) {
   if (!known) return { supplierName: name };
   return { supplierName: known.name, supplierUid: known.uid, supplierCountry: known.country, vatTreatment: known.vatTreatment };
 }
-
-/** Forwarded by hand: the sender is then whoever forwarded it, not the supplier. */
-const isForwarded = (subject: string) => /^(fwd?|wg|wtr)\s*:/i.test(subject);
 
 /** The mail's day in Vienna. The sender controls the date, and the expense number takes its year from it. */
 function mailDay(sentAt: string | null, now: Date): string | undefined {
@@ -40,7 +32,8 @@ function mailDay(sentAt: string | null, now: Date): string | undefined {
 }
 
 /**
- * Turns an open review entry into an expense draft that has the mail copy as its receipt; the entry is done. All in one
+ * Turns an open review entry into an expense draft that has the mail copy as its receipt; the entry is done. The amounts
+ * come from the Belegerkennung, which the web queues with the same click. All in one
  * transaction, so a second call or a fetch reading the mail again finds the entry either untouched or finished.
  */
 export async function createExpenseFromReview(db: DbOrTx, reviewId: number, dataDir = DATA_DIR): Promise<ExpenseWithLines> {
@@ -65,9 +58,9 @@ export async function createExpenseFromReview(db: DbOrTx, reviewId: number, data
       description: mail.subject,
       issueDate: mailDay(mail.sentAt, new Date()) ?? mailDay(review.receivedAt, new Date()),
     });
-    // before finishReviews drops the review's link: the copy is never without one
+    // before the review's link is dropped: the copy is never without one
     tx.insert(mailLinks).values({ mailId: mail.id, expenseId: id }).run();
-    finishReviews(tx, [reviewId]);
+    finishReviews(tx, [reviewId], id);
     return requireExpense(tx, id);
   });
 }

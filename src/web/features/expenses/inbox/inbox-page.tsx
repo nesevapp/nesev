@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { originLabel, subjectLabel } from "@/features/mails/mail-labels";
 import { ShowMailButton } from "@/features/mails/show-mail-button";
 import {
@@ -22,6 +23,7 @@ import {
 import { DropOverlay, useWindowFileDrag } from "../components/file-drop";
 import { formatTimestamp, INBOX_ACCEPT_LABEL, pickInboxFiles, splitInboxFiles } from "./inbox-files";
 import { convertHint, groupByMail } from "./inbox-groups";
+import { InboxHistory } from "./inbox-history";
 import { InboxList, isPdf } from "./inbox-list";
 import { InboxSources } from "./inbox-sources";
 import { MailReviews } from "./mail-reviews";
@@ -29,8 +31,10 @@ import { useInboxCheck, useRefreshAfterFetch } from "./use-inbox-check";
 
 const EMPTY: InboxItem[] = [];
 
-/** /expenses/inbox: receipts from the inbox folder, from mails or dropped here, waiting to become expenses. */
-export function InboxPage() {
+export type InboxView = "open" | "history";
+
+/** /expenses/inbox: receipts from the inbox folder, from mails or dropped here, waiting to become expenses, and what became of them. */
+export function InboxPage({ view, setView }: { view: InboxView; setView: (view: InboxView) => void }) {
   const navigate = useNavigate();
   const { data: items = EMPTY, isPending } = useQuery(inboxItemsQuery());
   const { data: mail, isPending: mailPending } = useQuery(mailInboxStatusQuery);
@@ -75,7 +79,10 @@ export function InboxPage() {
       onSuccess: ({ added, duplicates }) => {
         if (added.length) toast.success(added.length === 1 ? "1 Beleg im Eingang" : `${added.length} Belege im Eingang`);
         for (const d of duplicates) toast.info(`${d.name}: ${d.reason}`);
-        if (added[0]) setActiveId(added[0].id);
+        if (added[0]) {
+          setActiveId(added[0].id);
+          setView("open");
+        }
       },
       onError: (err) => toast.error(apiErrorMessage(err)),
     });
@@ -114,6 +121,7 @@ export function InboxPage() {
   };
 
   const n = targets.length;
+  const openCount = items.length + reviews.length;
   return (
     <Page
       title="Belege-Eingang"
@@ -148,9 +156,18 @@ export function InboxPage() {
 
       <InboxSources />
 
-      {reviews.length > 0 && <MailReviews reviews={reviews} canFetch={!!mail?.config?.enabled} />}
+      <Tabs value={view} onValueChange={(v) => setView(v as InboxView)} className="mb-6">
+        <TabsList>
+          <TabsTrigger value="open">Offen{openCount > 0 && ` (${openCount})`}</TabsTrigger>
+          <TabsTrigger value="history">Verlauf</TabsTrigger>
+        </TabsList>
+      </Tabs>
 
-      {isPending || (items.length === 0 && (mailPending || reviews.length > 0)) ? null : items.length === 0 ? (
+      {view === "history" && <InboxHistory />}
+
+      {view === "open" && reviews.length > 0 && <MailReviews reviews={reviews} canFetch={!!mail?.config?.enabled} />}
+
+      {view !== "open" || isPending || (items.length === 0 && (mailPending || reviews.length > 0)) ? null : items.length === 0 ? (
         <button
           type="button"
           onClick={() => pickInboxFiles(onFiles)}

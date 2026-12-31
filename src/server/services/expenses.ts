@@ -483,8 +483,8 @@ export async function createDraftsFromFiles(db: DbOrTx, files: File[], dataDir =
 
 // --- suppliers ---------------------------------------------------------------------------------
 
-/** Distinct previous suppliers (latest expense wins), most frequently used first. */
-export function supplierSuggestions(db: DbOrTx, q?: string, limit = 10): SupplierSuggestion[] {
+/** Distinct previous suppliers (latest expense wins), most frequently used first. `exceptId`: an expense that doesn't count. */
+export function supplierSuggestions(db: DbOrTx, q?: string, limit = 10, exceptId?: number): SupplierSuggestion[] {
   const term = q?.trim();
   const rows = db
     .select({
@@ -497,7 +497,7 @@ export function supplierSuggestions(db: DbOrTx, q?: string, limit = 10): Supplie
       issueDate: expenses.issueDate,
     })
     .from(expenses)
-    .where(and(ne(expenses.supplierName, ""), term ? contains(expenses.supplierName, term) : undefined))
+    .where(and(ne(expenses.supplierName, ""), term ? contains(expenses.supplierName, term) : undefined, exceptId ? ne(expenses.id, exceptId) : undefined))
     .orderBy(desc(expenses.issueDate), desc(expenses.id))
     .all();
 

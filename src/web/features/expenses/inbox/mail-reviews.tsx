@@ -15,7 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { senderLabel, subjectLabel } from "@/features/mails/mail-labels";
 import { ShowMailButton } from "@/features/mails/show-mail-button";
-import { apiErrorMessage, type MailReview, useMailReviewsDone, useMailReviewsRetry, useMailReviewToExpense } from "@/sdk";
+import { apiErrorMessage, type MailReview, useAnalyzeReceipts, useMailReviewsDone, useMailReviewsRetry, useMailReviewToExpense } from "@/sdk";
 import { formatTimestamp } from "./inbox-files";
 
 /** the most ids one request takes (mailReviewIdsSchema) */
@@ -27,12 +27,13 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
   const done = useMailReviewsDone();
   const retry = useMailReviewsRetry();
   const toExpense = useMailReviewToExpense();
+  const analyze = useAnalyzeReceipts();
   /** what "Alle erledigt" is about: the entries listed when it was clicked, not ones that arrive meanwhile */
   const [asked, setAsked] = useState<number[]>([]);
   const [confirm, setConfirm] = useState(false);
   /** entry whose mail already gave a receipt: asked first, or the payment might be booked twice */
   const [again, setAgain] = useState<number | null>(null);
-  const busy = done.isPending || retry.isPending || toExpense.isPending;
+  const busy = done.isPending || retry.isPending || toExpense.isPending || analyze.isPending;
   const onError = (err: unknown) => toast.error(apiErrorMessage(err));
 
   const onAllDone = async () => {
@@ -48,8 +49,16 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
   const onRetry = (id: number) =>
     retry.mutate([id], { onSuccess: ({ retried }) => void (retried && toast.info("Die Mail wird erneut abgerufen.")), onError });
 
-  const onExpense = (id: number) =>
-    toExpense.mutate(id, { onSuccess: (expense) => void navigate({ to: "/expenses/$id", params: { id: expense.id } }), onError });
+  /** The click also starts the Belegerkennung; the editor takes over what it finds, unsaved. */
+  const onExpense = async (id: number) => {
+    try {
+      const expense = await toExpense.mutateAsync(id);
+      await analyze.mutateAsync([expense.id]).catch((err) => toast.error(`Analyse nicht gestartet: ${apiErrorMessage(err)}`));
+      void navigate({ to: "/expenses/$id", params: { id: expense.id }, state: { fillFromAnalysis: true } });
+    } catch (err) {
+      onError(err);
+    }
+  };
 
   return (
     <section className="mb-6" aria-labelledby="mail-reviews">
@@ -104,10 +113,10 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
                       variant="ghost"
                       size="xs"
                       disabled={busy}
-                      title="Legt eine leere Ausgabe an, die Mail ist ihr Beleg"
-                      onClick={() => (r.receiptTaken ? setAgain(r.id) : onExpense(r.id))}
+                      title="Legt eine Ausgabe an, die Mail ist ihr Beleg. Betrag und Position liest die Belegerkennung aus dem Text."
+                      onClick={() => (r.receiptTaken ? setAgain(r.id) : void onExpense(r.id))}
                     >
-                      {toExpense.isPending && toExpense.variables === r.id && <Loader2 className="animate-spin" />}
+                      {(toExpense.isPending || analyze.isPending) && toExpense.variables === r.id && <Loader2 className="animate-spin" />}
                       Ausgabe aus Mail anlegen
                     </Button>
                   </>
@@ -127,7 +136,7 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
                   variant="outline"
                   size="xs"
                   disabled={busy}
-                  title="Aus der Liste nehmen. Die gespeicherte Kopie wird gelöscht, außer ein Beleg braucht sie."
+                  title="In den Verlauf verschieben. Die gespeicherte Kopie wird gelöscht, außer ein Beleg braucht sie."
                   onClick={() => done.mutate([r.id], { onError })}
                 >
                   Erledigt
@@ -143,7 +152,7 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
           <AlertDialogHeader>
             <AlertDialogTitle>Alle {asked.length} Mails erledigt?</AlertDialogTitle>
             <AlertDialogDescription>
-              Sie verschwinden aus der Liste, und ihre gespeicherten Kopien werden gelöscht, außer ein Beleg braucht sie. In deinem
+              Sie kommen in den Verlauf, und ihre gespeicherten Kopien werden gelöscht, außer ein Beleg braucht sie. In deinem
               Postfach ändert sich nichts.
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -164,7 +173,7 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Abbrechen</AlertDialogCancel>
-            <AlertDialogAction onClick={() => again !== null && onExpense(again)}>Trotzdem anlegen</AlertDialogAction>
+            <AlertDialogAction onClick={() => again !== null && void onExpense(again)}>Trotzdem anlegen</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

@@ -375,6 +375,9 @@ start, optional end, active, notes). They only feed the forecast; nothing is boo
 - Page: list with preview and multi-select; „Als Ausgabe anlegen“ (one draft per item), „Anlegen + analysieren“ (then
   the web calls `POST /api/receipts/analyze` – explicit), „Verwerfen“, drop zone / „Dateien hinzufügen“, „Jetzt
   prüfen“ (folder and mailbox). A badge on „Ausgaben“ in the sidebar counts new receipts and mails to check.
+- **Verlauf** (second tab, `services/inbox-history.ts`, `GET /history`): what became of receipts and mails, newest first,
+  at most 200: the expense (or that it was deleted), „Verworfen“, „Erledigt“. Read from `receipt_inbox_items` and
+  `mail_inbox_messages`, no log of its own; the date is the row's `updated_at`.
 
 **Receipts by mail** (Einstellungen → Belegerkennung → „Rechnungen per E-Mail“; `services/mail-inbox.ts`,
 `/api/mail-inbox`; off until set up): reads one IMAP folder, without subfolders, and puts attached receipts into the
@@ -401,7 +404,8 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
 | `skipped` | received before the start date |
 | `done` | all receipts taken |
 | `review` | no receipt or something left over, listed under „Mails prüfen“ with the reason |
-| `reviewed` | ticked off, or turned into an expense |
+| `reviewed` | ticked off |
+| `converted` | turned into an expense (`expense_id`, null once that is deleted) |
 
 - **Attempts:** at most 3, counted before the download, so a mail that breaks the connection or the process also ends in
   `review`. Mails with the fewest attempts come first. A problem of the mail itself doesn't stop the fetch; a problem with
@@ -412,7 +416,7 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
   sha256, and the new result replaces an old review entry of the same mail.
 - **Gone mails:** a mail waiting for another attempt that is no longer in the folder goes to `review`. If the folder
   changes or a UID now belongs to another mail, open entries are set aside (`uid_validity` = `gone-<id>`) and stay with
-  their copy.
+  their copy, and so do finished ones, for the history.
 - **Revision:** every configuration change aborts a running fetch and raises `mail_inbox.revision`; a fetch writes only
   while the revision is the one it started with. Saving checks login and folder first, then stores the password, then the
   configuration.
@@ -430,8 +434,9 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
 - **Review list** („Mails prüfen“): „Mail anzeigen“, „Ausgabe aus Mail anlegen“, „Erneut abrufen“, „Erledigt“.
 - **Mail as receipt** (`services/mail-expense.ts`): „Ausgabe aus Mail anlegen“ creates an expense without lines (supplier
   from the sender unless the subject says it was forwarded, date of the mail) with the copy linked. An expense without an
-  attachment but with a linked mail counts as having a receipt (list, filter, export). Receipt OCR needs a file and
-  skips it.
+  attachment but with a linked mail counts as having a receipt (list, filter, export, Belegerkennung). The click also
+  queues the Belegerkennung, and the editor (history state `fillFromAnalysis`) takes over its suggestions once, as
+  „Alle übernehmen“ would: only empty fields, marked, not saved until the user saves.
 - **Showing mails** (`services/mail-view.ts`, `lib/mail-html.ts`, `/api/mails/:id`, `…/html`, `…/eml`): text as plain
   text; HTML as a page of its own in an `<iframe sandbox="">` with `MAIL_CSP` (no scripts, no requests, opaque origin). HTML with more
   than 20,000 tags isn't rewritten (it would block the server) and shows a note instead.
@@ -439,8 +444,8 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
   pictures sent with the mail are embedded as `data:` URIs.
 - **Password** (`lib/secret-store.ts`): macOS keychain through `/usr/bin/security` (passed on stdin, not in the process
   list), elsewhere `Bun.secrets`. The entry is bound to the real path of the data dir, host and user, so after moving the
-  data the password has to be entered again. „Zugang entfernen“ deletes it together with the account and the review
-  list; receipts and their mails stay.
+  data the password has to be entered again. „Zugang entfernen“ deletes it together with the account, the review
+  list and the mails' part of the history; receipts and their mails stay.
 - **Errors** (`MailInboxErrorKind`, German texts of our own, never the server's):
   - `auth` (login refused): no automatic retry until the user acts, also after a restart, because repeated wrong
     logins can lock an account.
@@ -457,6 +462,9 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
 - Upload never analyses anything. The user queues an analysis per receipt or in bulk, and a background worker
   processes the queue one receipt at a time. Suggestions only fill empty fields in the editor and are saved only when
   the user saves; „Alle übernehmen“ skips low-confidence (red) suggestions and names them in the toast.
+- A mail as receipt (`lib/mail-text.ts`): sender, subject, date and text instead of OCR, always in text mode. The HTML
+  version is preferred if it has amounts; links are left out, and an amount alone on its line joins the label before it.
+  The sender is the supplier unless the mail was forwarded.
 - Pipeline: embedded ZUGFeRD/XRechnung XML (no model) → PDF text layer → Apple Vision OCR (Tesseract fallback) →
   rule-based extractor + local model (llama.cpp, temperature 0, thinking off, JSON-schema `response_format`).
 - Model access: only llama.cpp. `services/receipt-llm.ts` holds the prompt, the schema, the answer mapping and the

@@ -147,6 +147,8 @@ function findTaxLines(lines: string[], gross: number | undefined, netTotal: numb
 
 const ISSUE_LABEL = /(rechnungsdatum|belegdatum|ausstellungsdatum|invoice date|date of issue|issue date|datum|date)\b/i;
 const DUE_LABEL = /(fällig|faellig|zahlbar bis|due date|payment due|due on|zahlungsziel|fälligkeit|bis\s+\d)/i;
+/** a period for something else than paying */
+const NOT_DUE = /refund|return|cancel|withdraw|erstattung|rückgabe|widerruf|rücktritt|kündig|storn|reklam/i;
 const NOT_ISSUE = /(fällig|faellig|due|leistung|liefer|zeitraum|period|zahlbar|gültig|valid|geburts|seit)/i;
 
 function datesIn(line: string): string[] {
@@ -167,7 +169,7 @@ function findDates(lines: string[]) {
     if (first) issueDate = rules(datesIn(first)[0]!, 0.55);
   }
   if (!dueDate && issueDate) {
-    const days = /(?:innerhalb|within|binnen)\s+(?:von\s+)?(\d{1,3})\s+(?:tagen|days)/i.exec(lines.join("\n"));
+    const days = /(?:innerhalb|within|binnen)\s+(?:von\s+)?(\d{1,3})\s+(?:tagen|days)/i.exec(lines.filter((l) => !NOT_DUE.test(l)).join("\n"));
     if (days) dueDate = rules(addDays(issueDate.value, Number(days[1])), 0.5);
   }
   return { issueDate, dueDate };

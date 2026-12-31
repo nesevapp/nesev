@@ -40,7 +40,8 @@ To keep that safe:
     checked by content and limited in size and number; nothing is analysed or booked without you. Look at a receipt
     before you turn it into an expense or pay it.
   - The backup ZIP contains the stored mail copies. Its database, like the daily snapshots, holds the server, user name,
-    folder, the list of mails to check, and sender and subject of these and the stored mails, but not the password.
+    folder, the list of mails to check (also those you are done with), and sender and subject of these and the stored
+    mails, but not the password.
   - Stored mails are shown as plain text or in a sandboxed frame with its own Content Security Policy: no scripts, no
     requests (images from the internet stay off), no links. The `.eml` download is the unchanged original.
 - The in-app assistant is a small local model that reads untrusted text (receipts, client data). It can't do anything

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { inboxFolderSchema, inboxIdsSchema, inboxListQuerySchema } from "../../shared/schemas/receipt-inbox";
 import { db } from "../db";
 import { validate } from "../lib/validate";
+import { inboxHistory } from "../services/inbox-history";
 import { countOpenReviews } from "../services/mail-inbox";
 import {
   addUploadedFiles,
@@ -43,6 +44,8 @@ const app = new Hono()
     const reviews = countOpenReviews(db);
     return c.json({ count: items + reviews, items, reviews });
   })
+  /** "Verlauf": receipts and mails that are done, with the expense made from them. */
+  .get("/history", (c) => c.json(inboxHistory(db)))
   /** Folder, last scan, error and skipped files. */
   .get("/status", (c) => c.json(getInboxScanner(db).status()))
   /** "Jetzt prüfen": scan now; files seen for the first time are checked once more shortly after. */

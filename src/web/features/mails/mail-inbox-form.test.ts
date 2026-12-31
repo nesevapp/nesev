@@ -98,7 +98,7 @@ describe("fetchMessage", () => {
     lastSuccessAt: "2026-12-31T10:00:00.000Z",
     error: null,
     reviews: [],
-    counts: { retry: 0, skipped: 0, done: 0, review: 0, reviewed: 0 },
+    counts: { retry: 0, skipped: 0, done: 0, review: 0, reviewed: 0, converted: 0 },
   };
   const text = (r: Partial<MailFetchResult>) => fetchMessage({ ...result, ...r }, status, null)?.text;
 

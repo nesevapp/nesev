@@ -923,7 +923,7 @@ describe("what becomes of a mail", () => {
       receivedAt: "2026-10-05T10:00:00.000Z",
     });
     expect(reviews.every((r) => r.mailId !== null)).toBe(true);
-    expect(counts).toEqual({ retry: 0, skipped: 0, done: 0, review: 2, reviewed: 0 });
+    expect(counts).toEqual({ retry: 0, skipped: 0, done: 0, review: 2, reviewed: 0, converted: 0 });
     expect(listInboxItems(db)).toHaveLength(1);
     expect(links(db)).toHaveLength(3);
   });
@@ -994,7 +994,7 @@ describe("review list", () => {
     const ids = inbox.status().reviews.map((r) => r.id);
     expect(ids).toHaveLength(2);
     expect(await inbox.reviewsDone([...ids, 999])).toBe(2);
-    expect(rows(db).map((r) => [r.status, r.subject])).toEqual([["reviewed", ""], ["reviewed", ""]]);
+    expect(rows(db).map((r) => [r.status, r.subject])).toEqual([["reviewed", "Rechnung Oktober"], ["reviewed", "Rechnung Oktober"]]);
     expect(links(db)).toEqual([{ item: listInboxItems(db)[0]!.id, expense: null, message: null }]);
     expect(mailFiles(dataDir)).toHaveLength(1);
     expect(await inbox.reviewsDone(ids)).toBe(0);
@@ -1007,15 +1007,29 @@ describe("review list", () => {
     const expense = createExpense(db, {});
     db.transaction((tx) => {
       tx.insert(mailLinks).values({ mailId: review!.mailId!, expenseId: expense.id }).run();
-      finishReviews(tx, [review!.id]);
+      finishReviews(tx, [review!.id], expense.id);
     });
     server.folders.set("Neu", { uidValidity: "2", mails: server.folder.mails });
     const { password: _, ...rest } = CONFIG;
     await inbox.saveConfig({ ...rest, folder: "Neu" });
     await inbox.fetchNow();
     expect(server.fetched).toEqual([1, 1]);
-    expect(rows(db).map((r) => r.status)).toEqual(["done"]);
+    expect(rows(db).map((r) => r.status).sort()).toEqual(["converted", "done"]);
     expect(links(db)).toEqual([{ item: null, expense: expense.id, message: null }]);
+  });
+
+  test("the history outlives another folder with its dates, and goes with the account", async () => {
+    const { db, inbox, server } = await ready((s) => (s.add(1, eml({ subject: "Newsletter" })), s.add(2, invoice("a"))));
+    await inbox.reviewsDone(inbox.status().reviews.map((r) => r.id));
+    const finished = "2026-10-05T12:00:00.000Z";
+    db.update(mailInboxMessages).set({ updatedAt: finished }).where(eq(mailInboxMessages.status, "reviewed")).run();
+    server.folders.set("Neu", { uidValidity: "2", mails: [] });
+    const { password: _, ...rest } = CONFIG;
+    await inbox.saveConfig({ ...rest, folder: "Neu" });
+    expect(rows(db)).toMatchObject([{ status: "reviewed", subject: "Newsletter", updatedAt: finished }]);
+    expect(rows(db)[0]!.uidValidity).toStartWith("gone-");
+    await inbox.remove();
+    expect(rows(db)).toEqual([]);
   });
 
   test("retry: read again right away with fresh attempts", async () => {

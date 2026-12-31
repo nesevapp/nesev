@@ -69,7 +69,8 @@ export function ReceiptPane({
 
   if (!receipt) {
     return (
-      <div className={cn("relative flex flex-col gap-3", className)}>
+      // a mail is the receipt: the drop zone only takes the room it needs, the rest is for the Belegerkennung
+      <div className={cn("relative flex flex-col gap-3", className, mails.length > 0 && "flex-none")}>
         {mails[0] && (
           <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-lg border bg-muted/30 px-4 py-3 text-sm">
             <Mail className="size-5 shrink-0 text-muted-foreground" />
@@ -90,9 +91,12 @@ export function ReceiptPane({
           type="button"
           onClick={pick}
           disabled={busy}
-          className="flex min-h-80 w-full flex-1 flex-col items-center justify-center gap-3 rounded-lg border-2 border-dashed border-muted-foreground/25 bg-muted/30 p-8 text-center text-sm text-muted-foreground transition-colors hover:border-muted-foreground/50 hover:bg-muted/50 focus-visible:border-ring focus-visible:outline-none"
+          className={cn(
+            "flex w-full flex-col items-center justify-center rounded-lg border-2 border-dashed border-muted-foreground/25 bg-muted/30 text-center text-sm text-muted-foreground transition-colors hover:border-muted-foreground/50 hover:bg-muted/50 focus-visible:border-ring focus-visible:outline-none",
+            mails.length ? "gap-1 p-4" : "min-h-80 flex-1 gap-3 p-8",
+          )}
         >
-          {busy ? <Loader2 className="size-8 animate-spin" /> : <FileUp className="size-8 opacity-60" />}
+          {busy ? <Loader2 className={cn("animate-spin", mails.length ? "size-5" : "size-8")} /> : <FileUp className={cn("opacity-60", mails.length ? "size-5" : "size-8")} />}
           <span className="font-medium text-foreground">{mails.length ? "Datei als Beleg hinzufügen (optional)" : "Beleg hierher ziehen"}</span>
           <span>{mails.length ? "Hierher ziehen oder klicken" : "oder klicken zum Auswählen"} · PDF, JPG, PNG, WebP · max. 20 MB</span>
         </button>

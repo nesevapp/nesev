@@ -211,6 +211,12 @@ describe("extractWithRules", () => {
   });
 });
 
+test("a period for a refund is no payment term", () => {
+  const { fields } = extractWithRules("Muster Ltd\nInvoice date 01.10.2026\nTotal 9,99 EUR\nYou may ask for a full refund within 15 days.", OWN);
+  expect(fields.issueDate?.value).toBe("2026-10-01");
+  expect(fields.dueDate).toBeUndefined();
+});
+
 describe("observationsToText", () => {
   test("joins label and amount on the same baseline, in reading order", () => {
     const text = observationsToText([

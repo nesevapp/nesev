@@ -9,8 +9,9 @@ import { z } from "./schemas/zod";
  * - "done": all receipts taken
  * - "review": nothing taken or something left over, the user has to look at it
  * - "reviewed": ticked off by the user
+ * - "converted": the user made an expense from the mail itself
  */
-export type MailMessageStatus = "retry" | "skipped" | "done" | "review" | "reviewed";
+export type MailMessageStatus = "retry" | "skipped" | "done" | "review" | "reviewed" | "converted";
 
 export const MAIL_MAX_ATTEMPTS = 3;
 export const MAIL_IMAP_PORT = 993;

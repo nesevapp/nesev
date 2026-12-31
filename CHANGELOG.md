@@ -7,7 +7,7 @@ they are called out here, and database migrations always run automatically on st
 
 ## [Unreleased]
 
-Database migration 0017 runs automatically on start (a snapshot is written first).
+Database migrations 0017 and 0018 run automatically on start (a snapshot is written first).
 
 ### Added
 
@@ -18,12 +18,15 @@ Database migration 0017 runs automatically on start (a snapshot is written first
 - **Mails prüfen:** mails without a receipt, or with something nesev couldn't take, are listed in the Belege-Eingang
   with the reason.
 - **Mail as receipt:** nesev keeps a copy of the mail with each receipt („Mail anzeigen“). If the invoice is in the mail
-  text, „Ausgabe aus Mail anlegen“ creates an expense with the mail as its receipt. The accountant export then contains
-  the mail (`.eml`).
+  text, „Ausgabe aus Mail anlegen“ creates an expense with the mail as its receipt, and the Belegerkennung fills in
+  amount and position from the text; you check and save. The accountant export then contains the mail (`.eml`).
+- **Verlauf** in the Belege-Eingang: what became of receipts and mails, with a link to the expense.
 - Several receipts from one mail are shown together, as they may be about the same payment (invoice and payment receipt).
 
 ### Changed
 
+- Belegerkennung: the expense itself no longer counts as an earlier expense of the supplier, and a refund period is no
+  longer taken for the due date.
 - Belege-Eingang: „Jetzt prüfen“ checks the folder and the mailbox, and the count in the sidebar includes mails to check.
 - **After updating, restart Claude Desktop and other MCP clients.** With an MCP server still running the old version,
   an expense created from the Belege-Eingang loses the link to its mail.

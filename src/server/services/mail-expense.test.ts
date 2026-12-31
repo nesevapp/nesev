@@ -93,7 +93,7 @@ describe("createExpenseFromReview", () => {
       mails: [{ id: mailId, subject: "Deine Rechnung" }],
     });
     expect(listExpenses(db, { attachment: "without" })).toHaveLength(0);
-    expect(db.select().from(mailInboxMessages).get()).toMatchObject({ status: "reviewed", reason: "", sender: "", subject: "", sentAt: null });
+    expect(db.select().from(mailInboxMessages).get()).toMatchObject({ status: "converted", expenseId: expense.id, reason: "", sender: MAIL.sender, subject: MAIL.subject });
     expect(db.select().from(mailLinks).all()).toMatchObject([{ mailId, expenseId: expense.id, messageId: null }]);
     expect(inbox.status().reviews).toHaveLength(0);
     expect(existsSync(abs)).toBe(true);
@@ -221,7 +221,7 @@ describe("createExpenseFromReview", () => {
     expect(expense.mails).toHaveLength(1);
     // the next fetch leaves it alone
     await inbox.fetchNow();
-    expect(inbox.status()).toMatchObject({ reviews: [], counts: { reviewed: 1, review: 0 } });
+    expect(inbox.status()).toMatchObject({ reviews: [], counts: { converted: 1, review: 0 } });
     expect(db.select().from(expenses).all()).toHaveLength(1);
     expect(db.select().from(mailInbox).where(eq(mailInbox.id, 1)).get()?.lastSuccessAt).toBeString();
   });

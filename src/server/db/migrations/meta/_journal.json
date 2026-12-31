@@ -127,6 +127,13 @@
       "when": 1798691634276,
       "tag": "0017_mail_inbox",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1798696314685,
+      "tag": "0018_mail_history",
+      "breakpoints": true
     }
   ]
 }

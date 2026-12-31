@@ -121,6 +121,7 @@ export const keys = {
     all: ["receipt-inbox"] as const,
     list: (status: string) => ["receipt-inbox", "list", status] as const,
     count: ["receipt-inbox", "count"] as const,
+    history: ["receipt-inbox", "history"] as const,
     status: ["receipt-inbox", "status"] as const,
   },
   mailInbox: {
