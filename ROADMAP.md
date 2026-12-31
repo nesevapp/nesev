@@ -13,9 +13,7 @@ you start so we can agree on the approach. What already exists is listed in the 
 3. **Email sending (SMTP):** PDF attachment, text templates per document type, mark as sent automatically, send log.
    The MCP server gets an email tool once this exists.
 4. **Down payment and final invoices** (Anzahlungs- & Schlussrechnung) from accepted offers.
-5. **Receipts in a foreign currency:** the expense keeps the amount on the invoice (e.g. USD) and takes the euro amount
-   and the payment date from the bank transaction once you confirm the match. No exchange rates from the internet.
-6. **Packaging:** the desktop app for Windows and Linux; notarized macOS builds only if there is demand (needs a paid
+5. **Packaging:** the desktop app for Windows and Linux; notarized macOS builds only if there is demand (needs a paid
    Apple Developer ID); Windows support; a Docker image.
 
 ## Year-end work (Jahresabschluss)
@@ -36,6 +34,8 @@ Done: checklist, Beilage E 1a, U 1 and E 1 with files for FinanzOnline. Left:
   N26, Revolut and Wise CSV formats are tested.
 - **BMD export** has not been tested against a real BMD import (see [docs/tax-notes.md](docs/tax-notes.md)).
 - **Receipts by e-mail** in the desktop app and on Linux, and with more mail providers.
+- **Receipts in a foreign currency:** tried with one real invoice in USD and made-up bank transactions so far; feedback on
+  real statements is welcome. A credit card that debits one sum per month needs the card's own statement as CSV.
 - **Windows** is untested.
 
 ## Assistant

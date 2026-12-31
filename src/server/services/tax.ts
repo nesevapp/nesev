@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNotNull, ne } from "drizzle-orm";
 import { E1A_LABELS } from "../../shared/e1a";
+import { formatOriginal, isEuroMissing, originalAmountOf } from "../../shared/currency";
 import { formatDate } from "../../shared/dates";
 import { DOCUMENT_TYPE_LABELS } from "../../shared/documents";
 import {
@@ -123,7 +124,7 @@ export class TaxData {
   get expenses() {
     return this.once("expenses", () => loadExpenses(this.db));
   }
-  /** dates of the expenses without lines */
+  /** expenses that count nowhere yet: without lines, or in a foreign currency without a euro amount */
   get incompleteExpenses() {
     return this.once("incompleteExpenses", () => loadIncompleteExpenses(this.db));
   }
@@ -655,7 +656,7 @@ function loadExpenses(db: DbOrTx): LoadedExpense[] {
   const out: LoadedExpense[] = [];
   for (const e of rows) {
     const ls = (linesBy.get(e.id) ?? []).sort((a, b) => a.position - b.position);
-    if (ls.length === 0) continue; // draft receipt without lines
+    if (ls.length === 0 || isEuroMissing(e)) continue; // draft receipt without lines, or no euro amount yet
     const treatment = e.vatTreatment as VatTreatment;
     out.push({
       ref: {
@@ -687,20 +688,33 @@ function loadExpenses(db: DbOrTx): LoadedExpense[] {
   return out;
 }
 
-function loadIncompleteExpenses(db: DbOrTx): string[] {
-  const withLines = new Set(db.select({ id: expenseLines.expenseId }).from(expenseLines).all().map((l) => l.id));
-  return db
-    .select({ id: expenses.id, issueDate: expenses.issueDate })
-    .from(expenses)
-    .all()
-    .filter((e) => !withLines.has(e.id))
-    .map((e) => e.issueDate);
+interface IncompleteExpenses {
+  /** dates of the expenses without lines */
+  withoutLines: string[];
+  euroMissing: { date: string; label: string }[];
 }
 
-/** Expenses without lines (unvollständig, e.g. a dropped receipt) dated in [from, to]: excluded from reports. */
+function loadIncompleteExpenses(db: DbOrTx): IncompleteExpenses {
+  const withLines = new Set(db.select({ id: expenseLines.expenseId }).from(expenseLines).all().map((l) => l.id));
+  const rows = db.select().from(expenses).orderBy(expenses.issueDate, expenses.id).all();
+  return {
+    withoutLines: rows.filter((e) => !withLines.has(e.id) && !isEuroMissing(e)).map((e) => e.issueDate),
+    euroMissing: rows.filter(isEuroMissing).map((e) => ({
+      date: e.issueDate,
+      label: `${[e.number, e.supplierName].filter(Boolean).join(" ") || "Beleg"} (${formatOriginal(originalAmountOf(e)!)})`,
+    })),
+  };
+}
+
+/** Expenses without lines (unvollständig, e.g. a dropped receipt) or euro amount, dated in [from, to]: excluded from reports. */
 function incompleteExpenseWarning(data: TaxData, from: string, to: string): string[] {
-  const n = data.incompleteExpenses.filter((date) => date >= from && date <= to).length;
-  return n ? [`${n} unvollständige ${n === 1 ? "Ausgabe" : "Ausgaben"} (ohne Positionen) in diesem Zeitraum nicht berücksichtigt.`] : [];
+  const { withoutLines, euroMissing } = data.incompleteExpenses;
+  const n = withoutLines.filter((date) => date >= from && date <= to).length;
+  const missing = euroMissing.filter((e) => e.date >= from && e.date <= to);
+  return [
+    ...(n ? [`${n} unvollständige ${n === 1 ? "Ausgabe" : "Ausgaben"} (ohne Positionen) in diesem Zeitraum nicht berücksichtigt.`] : []),
+    ...(missing.length ? [`Euro-Betrag fehlt, deshalb nicht berücksichtigt: ${missing.map((e) => e.label).join(", ")}. Ordne die Bankbuchung zu oder trage den Betrag in Euro ein.`] : []),
+  ];
 }
 
 function expenseEventsAt(e: LoadedExpense, date: string, before: number, after: number, note: string): ExpenseEvent[] {

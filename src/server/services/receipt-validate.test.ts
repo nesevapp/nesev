@@ -69,8 +69,23 @@ describe("validateFields", () => {
   });
 
   test("foreign currency warning", () => {
-    const { warnings } = validateFields({ currency: f("USD"), grossCents: f(2000) }, TODAY);
+    const { fields, warnings } = validateFields({ currency: f("USD"), grossCents: f(2000) }, TODAY);
     expect(warnings[0]).toContain("USD");
+    expect(fields.grossCents).toBeUndefined();
+    expect(fields.originalAmount?.value).toEqual({ currency: "USD", cents: 2000 });
+  });
+
+  test("supplier outside the EU without VAT: reverse charge, unless earlier expenses say otherwise", () => {
+    const treatment = (country: string, vat: ReceiptFields["vatTreatment"], more: ReceiptFields = {}) =>
+      validateFields({ supplierCountry: f(country), vatTreatment: vat, ...more }, TODAY).fields.vatTreatment?.value;
+    expect(treatment("US", f("none" as const))).toBe("reverse_charge");
+    expect(treatment("US", f("domestic" as const))).toBe("reverse_charge");
+    expect(treatment("US", f("import" as const))).toBe("import");
+    expect(treatment("US", f("none" as const, 0.85, "supplier"))).toBe("none");
+    expect(treatment("DE", f("none" as const))).toBe("none");
+    expect(treatment("AT", f("domestic" as const))).toBe("domestic");
+    const vat = [{ taxRateBp: 2000, netCents: 1000, taxCents: 200, grossCents: 1200 }];
+    expect(treatment("US", f("domestic" as const), { taxLines: f(vat) })).toBe("domestic");
   });
 });
 

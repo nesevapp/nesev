@@ -1,5 +1,6 @@
 import { and, asc, between, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { afaForYear, formatAssetNumber } from "../../shared/assets";
+import { formatOriginal, isEuroMissing, originalAmountOf } from "../../shared/currency";
 import { formatDate, todayIso } from "../../shared/dates";
 import { DOCUMENT_TYPE_LABELS } from "../../shared/documents";
 import { categoryLabel, isExpenseIncomplete } from "../../shared/expenses";
@@ -88,7 +89,7 @@ function build(data: TaxData, year: number, today: string, lastBackup: string | 
 
   const ear = computeEar(data, year, { sources: true });
   const expenseRows = db
-    .select({ id: expenses.id, number: expenses.number, supplierName: expenses.supplierName, issueDate: expenses.issueDate, dueDate: expenses.dueDate, lineCount: sql<number>`count(${expenseLines.id})` })
+    .select({ id: expenses.id, number: expenses.number, supplierName: expenses.supplierName, issueDate: expenses.issueDate, dueDate: expenses.dueDate, grossCents: expenses.grossCents, originalCurrency: expenses.originalCurrency, originalCents: expenses.originalCents, lineCount: sql<number>`count(${expenseLines.id})` })
     .from(expenses)
     .leftJoin(expenseLines, eq(expenseLines.expenseId, expenses.id))
     .groupBy(expenses.id)
@@ -155,10 +156,13 @@ function build(data: TaxData, year: number, today: string, lastBackup: string | 
   } else add("unsupported", "todo", `Den Jahresabschluss ${year} kann nesev nicht berechnen`, report.reason);
 
   // ── receipts and assets ──
-  const incomplete = ofYear.filter(isExpenseIncomplete);
+  const euroMissing = ofYear.filter(isEuroMissing);
+  if (euroMissing.length)
+    add("euro-missing", "todo", count(euroMissing.length, "Ausgabe hat noch keinen Euro-Betrag", "Ausgaben haben noch keinen Euro-Betrag"), "Der Beleg ist in einer Fremdwährung. Ordne die Bankbuchung zu oder trage den Betrag in Euro ein, bis dahin zählt die Ausgabe nicht mit.", euroMissing.map((e) => ({ label: `${e.number || e.supplierName || "Beleg"}, ${formatOriginal(originalAmountOf(e)!)}`, target: { kind: "expense", id: e.id } })));
+  const incomplete = ofYear.filter((e) => isExpenseIncomplete(e) && !isEuroMissing(e));
   if (incomplete.length)
     add("incomplete-expenses", "todo", count(incomplete.length, "Ausgabe ist unvollständig", "Ausgaben sind unvollständig"), "Lieferant oder Beträge fehlen. Belege ohne Positionen zählen nirgends mit.", incomplete.map((e) => ({ label: e.number || e.supplierName || "Beleg", target: { kind: "expense", id: e.id } })));
-  else if (ofYear.length) add("incomplete-expenses", "ok", "Alle Ausgaben haben Beträge");
+  else if (ofYear.length && !euroMissing.length) add("incomplete-expenses", "ok", "Alle Ausgaben haben Beträge");
   const withoutAsset = expensesWithoutAsset(db, from, to);
   const unlinked = withoutAsset.filter((e) => e.netCents >= 0);
   for (const e of withoutAsset) {

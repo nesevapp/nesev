@@ -1,10 +1,12 @@
-import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { type AutoMatchMode, type MatchInput, normalizeIban } from "../../shared/bank";
+import { isEuroMissing, type OriginalAmount, originalAmountOf, ratePlausible, rateText } from "../../shared/currency";
 import type { DbOrTx } from "../db/client";
 import { bankMatches, bankTransactions, type BankTransaction, clients, documents, expenses, reminders } from "../db/schema";
 import { getTransaction, invoicePaymentStates, lastPaymentDate, paidCentsByExpense, type TransactionRow } from "./bank";
 import { settleInvoice } from "./documents";
+import { clearEuroAmount, fillEuroAmount } from "./expense-lines";
 import { guardEach, guardFilings } from "./tax-filings";
 
 // Payment matching: suggestions for open bank transactions, auto-apply, applying/reverting allocations.
@@ -24,6 +26,13 @@ import { guardEach, guardFilings } from "./tax-filings";
 //   counterparty IBAN paid this client/supplier before (learned from earlier matches)      30
 //   counterparty/purpose name similarity                                                 ≤ 20
 //   booked before the invoice date                                                       −40
+// Expenses without an amount: the name counts up to 40, never auto-applied. Receipts in a foreign currency without a
+// euro amount yet, in addition:
+//   the booking gives a plausible exchange rate (shared/currency.ts, ratePlausible)        30, an impossible one −40
+//   booked around the invoice date (−3 … +14 days), tells the months of a subscription apart    4
+//   (rate and date alone stay below SUGGEST_MIN_SCORE: many payments have a plausible amount)
+// Confirming such a match writes the euro amount and the payment date into the expense (bank_matches.setsAmount);
+// removing the match takes both back.
 // Auto-apply ("safe"): number + exact amount, or exact amount + learned IBAN — and only if exactly one
 // candidate qualifies for the transaction and no other transaction of the run claims the same target.
 // "aggressive" additionally: exact amount + name similarity ≥ 0.8, and number with a partial amount.
@@ -224,6 +233,8 @@ export interface ExpenseCandidate {
   openCents: number;
   /** receipt without amounts yet (gross 0): matched by name/purpose only, never auto-applied */
   noAmount: boolean;
+  /** amount in the receipt's currency, if that isn't the euro */
+  original: OriginalAmount | null;
 }
 
 export type Candidate = InvoiceCandidate | ExpenseCandidate;
@@ -294,18 +305,21 @@ export function openExpenses(db: DbOrTx, ids?: number[]): ExpenseCandidate[] {
   const rows = db
     .select()
     .from(expenses)
-    .where(and(isNull(expenses.paidAt), ids ? inArray(expenses.id, ids) : undefined))
+    // a receipt without its euro amount needs the booking even if it is marked as paid
+    .where(and(or(isNull(expenses.paidAt), and(isNotNull(expenses.originalCurrency), eq(expenses.grossCents, 0))), ids ? inArray(expenses.id, ids) : undefined))
     .all();
   const paid = paidCentsByExpense(db, rows.map((r) => r.id));
   return rows.flatMap((r): ExpenseCandidate[] => {
     const paidCents = paid.get(r.id) ?? 0;
     const openCents = r.grossCents - paidCents;
+    if (r.paidAt && !isEuroMissing(r)) return [];
     const noAmount = r.grossCents === 0 && paidCents === 0;
     if (openCents <= 0 && !noAmount) return [];
     return [
       {
         kind: "expense",
         noAmount,
+        original: originalAmountOf(r),
         id: r.id,
         number: r.number ?? "",
         supplierInvoiceNumber: r.supplierInvoiceNumber,
@@ -374,7 +388,11 @@ export type ReasonCode =
   | "name"
   | "name_similar"
   | "before_issue"
-  | "no_amount";
+  | "no_amount"
+  | "euro_missing"
+  | "rate_ok"
+  | "rate_off"
+  | "date_near";
 
 export const REASON_LABELS: Record<ReasonCode, string> = {
   number: "Rechnungsnummer im Verwendungszweck",
@@ -390,6 +408,10 @@ export const REASON_LABELS: Record<ReasonCode, string> = {
   name_similar: "Name ähnlich",
   before_issue: "Zahlung vor Belegdatum",
   no_amount: "Beleg ohne Beträge",
+  euro_missing: "Euro-Betrag fehlt",
+  rate_ok: "Kurs plausibel",
+  rate_off: "Kurs passt nicht",
+  date_near: "Datum passt",
 };
 
 export interface Suggestion {
@@ -408,6 +430,8 @@ export interface Suggestion {
   reasons: { code: ReasonCode; label: string }[];
   /** proposed allocation for one-click "Zuordnen" */
   amountCents: number;
+  /** receipt in a foreign currency whose euro amount this allocation will set */
+  original: OriginalAmount | null;
   /** would be applied automatically (mode "safe" or the account's mode) */
   auto: boolean;
 }
@@ -421,7 +445,7 @@ interface Scored {
 
 type TxLike = Pick<BankTransaction, "id" | "amountCents" | "bookingDate" | "counterpartyName" | "counterpartyIban" | "purpose" | "reference">;
 
-function scorePair(tx: TxLike, remaining: number, c: Candidate, refs: TextRun[], learned: LearnedIbans): Scored {
+function scorePair(tx: TxLike, remaining: number, c: Candidate, refs: TextRun[], { learned, rates }: Pick<MatchContext, "learned" | "rates">): Scored {
   const codes: ReasonCode[] = [];
   let score = 0;
   const text = `${tx.purpose} ${tx.reference}`;
@@ -447,7 +471,19 @@ function scorePair(tx: TxLike, remaining: number, c: Candidate, refs: TextRun[],
   }
 
   const noAmount = c.kind === "expense" && c.noAmount;
-  if (noAmount) {
+  if (noAmount && c.original) {
+    codes.push("euro_missing");
+    const ok = remaining > 0 ? ratePlausible(c.original, remaining, rateAround(rates, c.original.currency, tx.bookingDate)) : null;
+    if (ok !== null) {
+      codes.push(ok ? "rate_ok" : "rate_off");
+      score += ok ? 30 : -40;
+    }
+    const days = daysFrom(c.issueDate, tx.bookingDate);
+    if (days >= -3 && days <= 14) {
+      codes.push("date_near");
+      score += 4;
+    }
+  } else if (noAmount) {
     codes.push("no_amount");
   } else if (remaining === c.openCents) {
     codes.push("amount_exact");
@@ -495,7 +531,7 @@ const SUGGEST_MIN_SCORE = 35;
 const MAX_SUGGESTIONS = 3;
 
 function qualifiesForAuto(s: Scored, mode: AutoMatchMode): boolean {
-  if (mode === "off" || s.codes.includes("before_issue") || s.codes.includes("no_amount")) return false;
+  if (mode === "off" || s.codes.includes("before_issue") || s.codes.includes("no_amount") || s.codes.includes("euro_missing")) return false;
   const has = (c: ReasonCode) => s.codes.includes(c);
   const number = has("number") || has("number_weak") || has("reminder_number") || has("supplier_number");
   const exact = has("amount_exact") || has("amount_reminder");
@@ -512,10 +548,42 @@ export interface MatchContext {
   invoices: InvoiceCandidate[];
   expenses: ExpenseCandidate[];
   learned: LearnedIbans;
+  rates: KnownRate[];
+}
+
+/** Exchange rate of an earlier receipt in a foreign currency, from its two amounts. */
+export interface KnownRate {
+  currency: string;
+  date: string;
+  /** units of the currency per euro */
+  rate: number;
+}
+
+/** From 5,00 on: below that the rounding to the cent makes the rate too vague. */
+const MIN_RATE_CENTS = 500;
+
+function knownRates(db: DbOrTx): KnownRate[] {
+  return db
+    .select()
+    .from(expenses)
+    .where(and(isNotNull(expenses.originalCurrency), gt(expenses.originalCents, MIN_RATE_CENTS - 1), gt(expenses.grossCents, 0)))
+    .all()
+    .filter((e) => ratePlausible(originalAmountOf(e)!, e.grossCents) !== false)
+    .map((e) => ({ currency: e.originalCurrency!, date: e.paidAt ?? e.issueDate, rate: e.originalCents! / e.grossCents }));
+}
+
+/** The known rate closest to `date`, at most half a year away. */
+function rateAround(rates: readonly KnownRate[], currency: string, date: string): number | null {
+  let best: { days: number; rate: number } | null = null;
+  for (const r of rates) {
+    const days = Math.abs(daysFrom(r.date, date));
+    if (r.currency === currency && days <= 183 && (!best || days < best.days)) best = { days, rate: r.rate };
+  }
+  return best?.rate ?? null;
 }
 
 export function loadContext(db: DbOrTx): MatchContext {
-  return { invoices: openInvoices(db), expenses: openExpenses(db), learned: learnedIbans(db) };
+  return { invoices: openInvoices(db), expenses: openExpenses(db), learned: learnedIbans(db), rates: knownRates(db) };
 }
 
 function scoreAll(tx: TxLike, remaining: number, ctx: MatchContext): Scored[] {
@@ -523,7 +591,7 @@ function scoreAll(tx: TxLike, remaining: number, ctx: MatchContext): Scored[] {
   const refs = textRuns(`${tx.purpose} ${tx.reference}`);
   const pool: Candidate[] = tx.amountCents > 0 ? ctx.invoices : ctx.expenses;
   return pool
-    .map((c) => scorePair(tx, remaining, c, refs, ctx.learned))
+    .map((c) => scorePair(tx, remaining, c, refs, ctx))
     .filter((s) => s.score >= SUGGEST_MIN_SCORE)
     .sort((a, b) => b.score - a.score || a.candidate.issueDate.localeCompare(b.candidate.issueDate));
 }
@@ -538,6 +606,10 @@ function proposedAmount(remaining: number, s: Scored, numberHits: number): numbe
 
 function toSuggestion(s: Scored, remaining: number, numberHits: number, auto: boolean): Suggestion {
   const c = s.candidate;
+  const amountCents = proposedAmount(remaining, s, numberHits);
+  const original = c.kind === "expense" && c.noAmount ? c.original : null;
+  const rate = original && rateText(original, amountCents);
+  const labelOf = (code: ReasonCode) => REASON_LABELS[code] + (rate && (code === "rate_ok" || code === "rate_off") ? ` (${rate})` : "");
   return {
     kind: c.kind,
     id: c.id,
@@ -551,8 +623,9 @@ function toSuggestion(s: Scored, remaining: number, numberHits: number, auto: bo
     openCents: c.openCents,
     score: s.score,
     confidence: s.score >= 90 ? "high" : s.score >= 60 ? "medium" : "low",
-    reasons: s.codes.map((code) => ({ code, label: REASON_LABELS[code] })),
-    amountCents: proposedAmount(remaining, s, numberHits),
+    reasons: s.codes.map((code) => ({ code, label: labelOf(code) })),
+    amountCents,
+    original,
     auto,
   };
 }
@@ -600,10 +673,14 @@ export function searchCandidates(
   const refs = tx ? textRuns(`${tx.purpose} ${tx.reference}`) : [];
   return pool
     .filter(matchesQuery)
-    .map((c) => (tx ? scorePair(tx, remaining, c, refs, ctx.learned) : { candidate: c, score: 0, codes: [], nameSim: 0 }))
+    .map((c) => (tx ? scorePair(tx, remaining, c, refs, ctx) : { candidate: c, score: 0, codes: [], nameSim: 0 }))
     .sort((a, b) => b.score - a.score || b.candidate.issueDate.localeCompare(a.candidate.issueDate))
     .slice(0, 50)
-    .map((s) => ({ ...toSuggestion(s, remaining, 0, false), amountCents: Math.min(remaining || s.candidate.openCents, s.candidate.openCents) }));
+    .map((s) => {
+      const suggestion = toSuggestion(s, remaining, 0, false);
+      const open = s.candidate.openCents;
+      return { ...suggestion, amountCents: suggestion.original ? remaining : Math.min(remaining || open, open) };
+    });
 }
 
 // ── Applying / reverting ────────────────────────────────────────────────────────
@@ -651,7 +728,8 @@ function bookingDatesOf(db: DbOrTx, target: { documentId?: number; expenseId?: n
 /**
  * Allocate (part of) a transaction to invoices / expenses. Incoming money goes to invoices (final, sent or
  * already paid), outgoing to expenses or credit notes (refunds). The allocations may not exceed the
- * transaction's unallocated amount; a target may be overpaid.
+ * transaction's unallocated amount; a target may be overpaid. An expense in a foreign currency without a euro amount
+ * takes the allocated amount as its own.
  */
 export function applyMatch(db: DbOrTx, transactionId: number, input: MatchInput, source: "auto" | "manual" = "manual"): TransactionRow {
   guardFilings(db, (t) => {
@@ -685,8 +763,11 @@ export function applyMatch(db: DbOrTx, transactionId: number, input: MatchInput,
           throw unprocessable("Ausgabe nicht gefunden");
         }
       }
+      const setsAmount = !!a.expenseId && fillEuroAmount(t, a.expenseId, a.amountCents);
+      // the booking also says when it was paid
+      if (setsAmount) t.update(expenses).set({ paidAt: null }).where(eq(expenses.id, a.expenseId!)).run();
       t.insert(bankMatches)
-        .values({ transactionId, documentId: a.documentId ?? null, expenseId: a.expenseId ?? null, amountCents: a.amountCents, source })
+        .values({ transactionId, documentId: a.documentId ?? null, expenseId: a.expenseId ?? null, amountCents: a.amountCents, source, setsAmount })
         .run();
     }
     refreshTxStatus(t, transactionId);
@@ -714,6 +795,7 @@ export function unmatch(db: DbOrTx, by: { transactionId: number } | { matchId: n
       .where(inArray(bankMatches.id, rows.map((r) => r.id)))
       .run();
     refreshTxStatus(t, txId);
+    for (const r of rows) if (r.setsAmount) clearEuroAmount(t, r.expenseId!, r.amountCents);
     targets.forEach((tg, i) => {
       if (tg.documentId) settleInvoice(t, tg.documentId, before[i]!);
       else if (tg.expenseId) settleExpense(t, tg.expenseId, before[i]!);

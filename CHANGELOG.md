@@ -7,7 +7,7 @@ they are called out here, and database migrations always run automatically on st
 
 ## [Unreleased]
 
-Database migrations 0017 and 0018 run automatically on start (a snapshot is written first).
+Database migrations 0017 to 0019 run automatically on start (a snapshot is written first).
 
 ### Added
 
@@ -23,8 +23,17 @@ Database migrations 0017 and 0018 run automatically on start (a snapshot is writ
 - **Verlauf** in the Belege-Eingang: what became of receipts and mails, with a link to the expense.
 - Several receipts from one mail are shown together, as they may be about the same payment (invoice and payment receipt).
 
+- **Rechnungen in Fremdwährung:** an expense keeps the amount on the invoice (e.g. 0,57 USD) and shows „Euro-Betrag
+  fehlt“ until the euros are known. Bank suggests the matching transaction by supplier, date and a plausible exchange
+  rate; when you confirm, nesev enters the euro amount and the payment date and shows the rate. You can also type the
+  euro amount in. Never matched automatically, and no exchange rates are loaded from the internet. UVA, EAR,
+  Jahresabschluss and the accountant export name the expenses that still lack their euro amount.
+
 ### Changed
 
+- Belegerkennung: amounts in a foreign currency can no longer be taken over as euros. For suppliers outside the EU that
+  charge no VAT it suggests Reverse Charge.
+- An open expense shows the payment date set by a bank match at once. Before, saving could write the old values back.
 - Belegerkennung: the expense itself no longer counts as an earlier expense of the supplier, and a refund period is no
   longer taken for the due date.
 - Belege-Eingang: „Jetzt prüfen“ checks the folder and the mailbox, and the count in the sidebar includes mails to check.

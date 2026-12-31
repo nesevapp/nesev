@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Search } from "lucide-react";
 import { toast } from "sonner";
+import { formatOriginal } from "@shared/currency";
 import { formatDate } from "@shared/dates";
 import { centsToInput, formatCents, parseMoneyToCents } from "@shared/money";
 import { Button } from "@/components/ui/button";
@@ -24,7 +25,7 @@ import {
   type MatchSuggestion,
   useApplyMatch,
 } from "@/sdk";
-import { Amount } from "../format";
+import { Amount, euroSetText } from "../format";
 
 type Selected = { s: MatchSuggestion; input: string };
 const keyOf = (s: Pick<MatchSuggestion, "kind" | "id">) => `${s.kind}-${s.id}`;
@@ -79,7 +80,8 @@ function MatchForm({ tx, onClose }: { tx: BankTransaction; onClose: () => void }
       { transactionId: tx.id, json: { allocations } },
       {
         onSuccess: () => {
-          toast.success(allocations.length === 1 ? "Zugeordnet" : `${allocations.length} Belegen zugeordnet`);
+          const euros = [...selected.values()].flatMap(({ s, input }) => (s.original ? [euroSetText(s.original, parseMoneyToCents(input)!)] : []));
+          toast.success(allocations.length === 1 ? "Zugeordnet" : `${allocations.length} Belegen zugeordnet`, { description: euros.join(" ") || undefined });
           onClose();
         },
         onError: (err) => toast.error(apiErrorMessage(err)),
@@ -146,7 +148,7 @@ function MatchForm({ tx, onClose }: { tx: BankTransaction; onClose: () => void }
                     )}
                   </button>
                   <div className="text-right text-xs">
-                    <div className="tabular text-sm">{formatCents(s.openCents)}</div>
+                    <div className="tabular text-sm">{s.original ? formatOriginal(s.original) : formatCents(s.openCents)}</div>
                     {s.paidCents > 0 && <div className="text-muted-foreground">offen von {formatCents(s.dueCents)}</div>}
                   </div>
                   {sel && (

@@ -374,6 +374,12 @@ export const expenses = sqliteTable(
     netCents: integer("net_cents").notNull().default(0),
     taxCents: integer("tax_cents").notNull().default(0),
     grossCents: integer("gross_cents").notNull().default(0),
+    /**
+     * Receipt in a foreign currency: ISO 4217 code and amount payable as printed (hundredths). Both null for euros.
+     * The amounts above and the lines are always euros; gross 0 with an original amount = euro amount still missing.
+     */
+    originalCurrency: text("original_currency"),
+    originalCents: integer("original_cents"),
     /** uploaded receipt relative to data dir, e.g. "receipts/2026/ER-2026-0001.pdf" */
     attachmentPath: text("attachment_path"),
     attachmentName: str("attachment_name"),
@@ -518,6 +524,8 @@ export const bankMatches = sqliteTable(
     amountCents: integer("amount_cents").notNull(),
     /** "auto" | "manual" */
     source: text("source").notNull().default("manual"),
+    /** the expense got its euro amount from this match (receipt in a foreign currency); removing it takes it back */
+    setsAmount: integer("sets_amount", { mode: "boolean" }).notNull().default(false),
     ...timestamps,
   },
   (t) => [

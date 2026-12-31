@@ -8,6 +8,7 @@ import {
   resolveAccountingExportSettings,
   revenueAccountKey,
 } from "../../shared/accounting-export";
+import { formatOriginal, isEuroMissing, originalAmountOf } from "../../shared/currency";
 import { formatDate } from "../../shared/dates";
 import { DOCUMENT_TYPE_LABELS } from "../../shared/documents";
 import { categoryLabel, deductibleTaxCents, type ExpenseCategoryKey, expensePrivateCents, getExpenseCategory, isCapitalized, VAT_TREATMENT_SHORT_LABELS, type VatTreatment } from "../../shared/expenses";
@@ -176,7 +177,7 @@ function loadExpenses(db: DbOrTx, range: ExportRange, status: TaxStatusTimeline)
   const out: ExpenseRow[] = [];
   for (const e of rows) {
     const ls = (byExpense.get(e.id) ?? []).sort((a, b) => a.position - b.position);
-    if (ls.length === 0) continue; // incomplete draft receipt
+    if (ls.length === 0 || isEuroMissing(e)) continue; // incomplete draft receipt, or no euro amount yet
     const treatment = e.vatTreatment as VatTreatment;
     const number = e.number || `ER-${e.id}`;
     const smallBusiness = status.smallBusinessAt(e.issueDate);
@@ -731,12 +732,16 @@ function assetSaleWarnings(db: DbOrTx, sales: AssetSale[]): string[] {
 export function accountingExportSummary(db: DbOrTx, range: ExportRange, options: AccountingExportOptions): AccountingExportSummary {
   const l = load(db, range, options);
   const warnings: string[] = [];
-  const incomplete = db
-    .select({ id: expenses.id })
+  const left = db
+    .select()
     .from(expenses)
     .where(between(expenses.issueDate, range.from, range.to))
     .all()
-    .filter((e) => !l.expenses.some((x) => x.id === e.id)).length;
+    .filter((e) => !l.expenses.some((x) => x.id === e.id));
+  const euroMissing = left.filter(isEuroMissing);
+  const incomplete = left.length - euroMissing.length;
+  if (euroMissing.length)
+    warnings.push(`Euro-Betrag fehlt, nicht enthalten: ${euroMissing.map((e) => `${e.number || e.supplierName} (${formatOriginal(originalAmountOf(e)!)})`).join(", ")}.`);
   if (incomplete) warnings.push(`${incomplete} unvollständige ${incomplete === 1 ? "Ausgabe" : "Ausgaben"} (ohne Positionen) nicht enthalten.`);
   for (const d of l.docs) {
     if (d.taxMode === "EU_REVERSE_CHARGE" && !d.clientUid.trim()) warnings.push(`${d.number}: Reverse Charge ohne UID des Kunden.`);

@@ -67,6 +67,7 @@ import {
   useUploadReceipt,
 } from "@/sdk";
 import { AssetHint, DeductedTwiceHint } from "./components/asset-hint";
+import { CurrencyFields } from "./components/currency-fields";
 import { FixedCostHint } from "./components/fixed-cost-hint";
 import { ExpenseBadges } from "./components/expense-badges";
 import { ExpenseLinesEditor, lineShare, newLine } from "./components/expense-lines-editor";
@@ -87,6 +88,8 @@ export function toFormValues(e: Expense): ExpenseFormValues {
     dueDate: e.dueDate,
     paidAt: e.paidAt,
     vatTreatment: e.vatTreatment,
+    originalCurrency: e.originalCurrency,
+    originalCents: e.originalCents,
     description: e.description,
     notes: e.notes,
     lines: e.lines.map((l) => ({
@@ -111,6 +114,8 @@ export function emptyFormValues(): ExpenseFormValues {
     dueDate: null,
     paidAt: null,
     vatTreatment: "domestic",
+    originalCurrency: null,
+    originalCents: null,
     description: "",
     notes: "",
     lines: [newLine()],
@@ -200,6 +205,13 @@ export function ExpenseEditor({
     defaultValues: expense ? toFormValues(expense) : (initialValues ?? emptyFormValues()),
   });
   const { control, formState } = form;
+  // The expense may have changed since it was cached (a bank booking set its amount and payment date): show that, or
+  // saving would write the old values back. Entries not saved yet stay.
+  const { isDirty } = formState;
+  useEffect(() => {
+    if (expense && !isDirty) form.reset(toFormValues(expense));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expense, form]);
   const [treatment, lines, issueDate, supplierName] = useWatch({ control, name: ["vatTreatment", "lines", "issueDate", "supplierName"] });
   const [supplierCountry, supplierUid] = useWatch({ control, name: ["supplierCountry", "supplierUid"] });
   const foreignVat = isForeignVatSuspect({ vatTreatment: treatment, supplierCountry: supplierCountry ?? "", supplierUid }, (lines ?? []).some((l) => !!l.taxCents));
@@ -261,6 +273,12 @@ export function ExpenseEditor({
     new Promise((resolve) => {
       void form.handleSubmit(
         async (values) => {
+          if (values.originalCurrency && !values.originalCents) {
+            form.setError("originalCents", { message: "Betrag fehlt" }, { shouldFocus: true });
+            toast.error("Bitte Eingaben prüfen");
+            resolve(null);
+            return;
+          }
           try {
             let saved = expense
               ? await update.mutateAsync({ id: expense.id, json: values })
@@ -633,6 +651,7 @@ export function ExpenseEditor({
                   </FormItem>
                 )}
               />
+              <CurrencyFields form={form} treatment={treatment} className={hl("originalAmount")} />
               <FixedCostHint expenseId={expense?.id ?? null} pending={expense ? undefined : linkTo} />
             </section>
 

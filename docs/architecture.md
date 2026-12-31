@@ -335,6 +335,11 @@ start, optional end, active, notes). They only feed the forecast; nothing is boo
     (`GET /api/expenses/suppliers/shares?name=`); the GWG limit is checked on the full cost.
 - `grossCents` = amount payable to the supplier. For reverse charge / ig. Erwerb that equals net, and the
   self-assessed tax is owed and deductible (see the header of `src/shared/expenses.ts`).
+- **Foreign currency** (`src/shared/currency.ts`): `originalCurrency` + `originalCents` = amount payable as printed
+  (hundredths, both null for euros). Lines and cached totals are always euros. Gross 0 with an original amount =
+  „Euro-Betrag fehlt“ (`isEuroMissing`, derived, not stored): filter `euro_missing`, left out of UVA/EAR/export with a
+  warning that names the expense, a todo in the year checklist. The euros come from the bank match (see Bank) or are
+  typed in. nesev loads no exchange rates; the ranges in `CURRENCIES` only tell a possible rate from an impossible one.
 - Receipts (PDF/JPG/PNG/WebP, ≤ 20 MB) go to `<data dir>/receipts/<year>/`. Dropping several files creates
   incomplete drafts (no lines), which reports exclude with a warning.
 - The list page has a small column chart (gross per month by Belegdatum, computed client-side from the filtered rows;
@@ -496,6 +501,10 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
   Vision helper, Tesseract and llama.cpp (binary, model, vision, server).
 - **Checks and post-processing:**
   - Amounts must add up, UID and IBAN must be valid, known suppliers are recognised.
+  - Currency other than EUR: the total becomes `originalAmount`, `grossCents` and `taxLines` are dropped
+    (`separateOriginalAmount`, also on reading older results), so they can't be taken for euros. Taking it over adds a
+    line with category and rate but without an amount, and empties lines that hold the same number as euros.
+  - Supplier outside the EU, no VAT on the receipt, no earlier expense that says otherwise → Reverse Charge.
   - Descriptions are cut to a short form (≤ 6 words / 60 chars; `shortDescription` in `src/shared/receipts.ts`).
   - Category keywords in two tiers: unambiguous trades/suppliers (Elektriker, Installateur, Reparatur, Wartung →
     Instandhaltung; Werkstätte/Tankstelle → KFZ; Steuerberater → Beratung; SVS) at 0.7, which overrides the model
@@ -734,6 +743,11 @@ Card „Umsatzsteuererklärung (U 1)“ on the same page; it also works for year
     Everything else is a one-click suggestion.
   - Split and partial payments are supported. A covered invoice becomes paid with the booking date; unmatching
     reverts that.
+  - Expenses in a foreign currency without a euro amount: suggested by supplier name / IBAN / invoice number plus a
+    plausible rate (closest rate known from another expense within half a year ± 12 %, else the range of the currency)
+    and the date. Rate and date alone are no suggestion; never auto-applied. Confirming writes the allocated amount into
+    the first line as the amount payable (`fillEuroAmount` in `services/expense-lines.ts`) and the booking date into
+    `paidAt`. `bank_matches.setsAmount` marks such a match: removing it takes the amount back, unless it was changed since.
 - **Payment status of invoices** (`settleInvoice` in `services/documents.ts`):
   - An invoice is paid once finalized credit notes plus bank allocations cover its gross. Finalizing a credit note
     checks this too: paidAt = the later of its issue date and the last payment. A payment marked by hand is never

@@ -13,6 +13,7 @@ import {
 } from "@tanstack/react-table";
 import { ArrowDown, ArrowUp, Check, Circle, FileText, Image, Loader2, Mail, Plus, Search, Upload, X } from "lucide-react";
 import { toast } from "sonner";
+import { formatOriginal, originalAmountOf } from "@shared/currency";
 import { formatDate, todayIso } from "@shared/dates";
 import { categoryLabel, VAT_TREATMENT_SHORT_LABELS } from "@shared/expenses";
 import { formatBp, formatCents } from "@shared/money";
@@ -41,7 +42,7 @@ import {
   useSetExpensePaid,
 } from "@/sdk";
 import { CategoryOptions } from "./components/category-select";
-import { IncompleteBadge } from "./components/expense-badges";
+import { EuroMissingBadge, IncompleteBadge } from "./components/expense-badges";
 import { ExpenseMonthChart } from "./components/expense-month-chart";
 import { DropOverlay, pickReceiptFiles, splitReceiptFiles, useWindowFileDrag } from "./components/file-drop";
 import { receiptRank, receiptType } from "./expense-receipt";
@@ -90,7 +91,7 @@ const COLUMNS = col.columns([
             <span className="truncate">
               {e.supplierName || <span className="text-muted-foreground">{e.attachmentName || "Ohne Lieferant"}</span>}
             </span>
-            {e.incomplete && <IncompleteBadge className="shrink-0" />}
+            {e.incomplete ? <IncompleteBadge className="shrink-0" /> : e.euroMissing && <EuroMissingBadge className="shrink-0" />}
           </div>
           {(e.description || e.vatTreatment !== "domestic" || e.minBusinessShareBp < 10000) && (
             <div className="truncate text-xs text-muted-foreground">
@@ -124,7 +125,20 @@ const COLUMNS = col.columns([
   }),
   col.accessor("netCents", { header: "Netto", sortFn: "basic", cell: (info) => money(info.getValue()) }),
   col.accessor("taxCents", { header: "USt.", sortFn: "basic", cell: (info) => money(info.getValue()) }),
-  col.accessor("grossCents", { header: "Brutto", sortFn: "basic", cell: (info) => money(info.getValue()) }),
+  col.accessor("grossCents", {
+    header: "Brutto",
+    sortFn: "basic",
+    cell: ({ row }) => {
+      const original = originalAmountOf(row.original);
+      if (!original) return money(row.original.grossCents);
+      return (
+        <div className="tabular">
+          {!row.original.euroMissing && formatCents(row.original.grossCents)}
+          <div className="text-xs whitespace-nowrap text-muted-foreground">{formatOriginal(original)}</div>
+        </div>
+      );
+    },
+  }),
   col.accessor((e) => e.paidAt ?? "", {
     id: "paid",
     header: "Bezahlt",
@@ -342,6 +356,7 @@ export function ExpensesPage({
             <SelectItem value="open">Offen</SelectItem>
             <SelectItem value="paid">Bezahlt</SelectItem>
             <SelectItem value="incomplete">Unvollständig</SelectItem>
+            <SelectItem value="euro_missing">Euro-Betrag fehlt</SelectItem>
           </SelectContent>
         </Select>
         <Select

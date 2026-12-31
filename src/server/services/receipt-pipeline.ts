@@ -263,7 +263,8 @@ export async function analyzeReceipt(input: AnalyzeInput): Promise<AnalyzeOutput
   // 5. supplier history + validation
   const history = supplierHistory(input.db, fields, input.context.smallBusiness, input.expenseId);
   let v = validateFields(history.fields, input.today);
-  const amountBasis = detectAmountBasis(text, v.fields);
+  // how euro amounts are entered; an amount in another currency isn't
+  const amountBasis = v.fields.originalAmount ? undefined : detectAmountBasis(text, v.fields);
   if (amountBasis?.value === "gross") {
     const repaired = repairGrossTaxLines(text, v.fields);
     if (repaired) {

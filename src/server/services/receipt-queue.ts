@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { and, asc, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
-import type { AnalysisQueueItem, AnalysisStatus, ReceiptExtraction, TextSource } from "../../shared/receipts";
+import { type AnalysisQueueItem, type AnalysisStatus, type ReceiptExtraction, separateOriginalAmount, type TextSource } from "../../shared/receipts";
 import type { DbOrTx } from "../db/client";
 import { expenses, type ReceiptAnalysis, receiptAnalyses } from "../db/schema";
 import { DATA_DIR } from "../lib/paths";
@@ -27,11 +27,12 @@ export type AnalysisDTO = Omit<ReceiptAnalysis, "status" | "textSource" | "resul
 const now = () => new Date().toISOString();
 
 function toDTO(row: ReceiptAnalysis, currentPath: string | null): AnalysisDTO {
+  const result = row.result as ReceiptExtraction | null;
   return {
     ...row,
     status: row.status as AnalysisStatus,
     textSource: row.textSource as TextSource | null,
-    result: (row.result as ReceiptExtraction | null) ?? null,
+    result: result ? { ...result, fields: separateOriginalAmount(result.fields) } : null,
     stale: row.attachmentPath !== currentPath,
   };
 }

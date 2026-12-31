@@ -183,6 +183,11 @@ are entered as their own expense.
 other state. nesev can't see which country's VAT was charged: editor and UVA only warn when a supplier abroad without an
 ATU number has VAT with the treatment „Inland“.
 
+**Foreign currency.** § 20 Abs 6 UStG allows the BMF's average rate, the last ECB rate, or the daily rate if bank notices
+prove it. nesev uses what the bank debited. Open points: a fee contained in the card's rate becomes part of the tax base
+(a fee booked on its own is an expense „Bankgebühren“), and the self-assessed VAT of a period can't be reported before the
+transaction is there, so the UVA warns about expenses without a euro amount.
+
 ## Year end (Jahresabschluss)
 
 Supported: 2025 and 2026. The 2026 values come from the law; the 2026 forms weren't published when this was written, so

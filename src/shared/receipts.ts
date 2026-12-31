@@ -14,6 +14,7 @@
 // covers the case that the model can't run. The model runs in a llama.cpp `llama-server` that nesev starts
 // itself for a batch and stops again. Validation (sums, rates, UID, IBAN, dates) happens in code.
 
+import type { OriginalAmount } from "./currency";
 import {
   EXPENSE_CATEGORY_KEYS,
   type ExpenseCategoryKey,
@@ -121,6 +122,8 @@ export interface ReceiptFields {
   dueDate?: FieldSuggestion<string>;
   /** ISO 4217, e.g. "EUR" */
   currency?: FieldSuggestion<string>;
+  /** receipt in a foreign currency: its total; grossCents and taxLines (always euros) are then left out */
+  originalAmount?: FieldSuggestion<OriginalAmount>;
   grossCents?: FieldSuggestion<number>;
   iban?: FieldSuggestion<string>;
   description?: FieldSuggestion<string>;
@@ -158,6 +161,7 @@ export const RECEIPT_FIELD_LABELS: Record<ReceiptFieldKey, string> = {
   issueDate: "Rechnungsdatum",
   dueDate: "Fällig am",
   currency: "Währung",
+  originalAmount: "Betrag laut Beleg",
   grossCents: "Gesamtbetrag",
   iban: "IBAN",
   description: "Beschreibung",
@@ -166,6 +170,18 @@ export const RECEIPT_FIELD_LABELS: Record<ReceiptFieldKey, string> = {
   taxLines: "Steueraufteilung",
   amountBasis: "Eingabe",
 };
+
+/**
+ * Amounts in a foreign currency must never be taken for euros: they become `originalAmount`. Also applied to results
+ * stored before that field existed.
+ */
+export function separateOriginalAmount(fields: ReceiptFields): ReceiptFields {
+  const { currency, grossCents, taxLines, amountBasis: _basis, ...rest } = fields;
+  if (!currency || currency.value === "EUR" || !(grossCents || taxLines)) return fields;
+  const total = grossCents ?? { ...taxLines!, value: taxLines!.value.reduce((s, r) => s + r.grossCents, 0) };
+  const originalAmount = { ...total, value: { currency: currency.value, cents: total.value }, confidence: Math.min(currency.confidence, total.confidence) };
+  return { ...rest, currency, ...(total.value ? { originalAmount } : {}) };
+}
 
 export const AMOUNT_BASIS_LABELS: Record<AmountBasis, string> = {
   gross: "Brutto (Preise inkl. USt)",
@@ -210,7 +226,7 @@ export function confidenceLevel(confidence: number): ConfidenceLevel {
  * Expense lines for the suggested tax breakdown: one line per rate with the suggested category.
  * Self-assessed treatments (reverse charge / ig. Erwerb): the receipt shows no VAT, so a 0 % row becomes
  * the Austrian standard rate with the self-assessed tax. Without a breakdown, the gross total becomes one
- * line at 20 % (or 0 % for "none").
+ * line at 20 % (or 0 % for "none"). Foreign currency: one line without an amount, the euros come later.
  */
 export function suggestedLines(
   fields: ReceiptFields,
@@ -229,6 +245,7 @@ export function suggestedLines(
     deductibleBp,
   });
 
+  if (fields.originalAmount) return [toLine(0, treatment === "none" ? 0 : 2000, 0)];
   if (treatment === "none") {
     const total = rows.length ? rows.reduce((s, r) => s + r.grossCents, 0) : (fields.grossCents?.value ?? 0);
     return total ? [toLine(total, 0, 0)] : [];

@@ -11,16 +11,24 @@ export function IncompleteBadge({ className }: { className?: string }) {
   );
 }
 
-/** Status badges for the editor title: unvollständig, bezahlt / offen / überfällig. */
+export function EuroMissingBadge({ className }: { className?: string }) {
+  return (
+    <span className={cn(BADGE, "border-dashed border-warning-border bg-warning-muted text-warning", className)} title="Rechnung in Fremdwährung: zählt erst mit, wenn der Euro-Betrag feststeht">
+      Euro-Betrag fehlt
+    </span>
+  );
+}
+
+/** Status badges for the editor title: unvollständig / Euro-Betrag fehlt, bezahlt / offen / überfällig. */
 export function ExpenseBadges({
   expense,
 }: {
-  expense: { incomplete: boolean; paidAt: string | null; dueDate: string | null };
+  expense: { incomplete: boolean; euroMissing: boolean; paidAt: string | null; dueDate: string | null };
 }) {
   const overdue = !expense.paidAt && !!expense.dueDate && expense.dueDate < todayIso();
   return (
     <span className="flex items-center gap-1.5">
-      {expense.incomplete && <IncompleteBadge />}
+      {expense.incomplete ? <IncompleteBadge /> : expense.euroMissing && <EuroMissingBadge />}
       {expense.paidAt ? (
         <span className={cn(BADGE, "border-success-border bg-success-muted text-success")}>Bezahlt</span>
       ) : overdue ? (

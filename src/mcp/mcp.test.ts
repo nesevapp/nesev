@@ -850,6 +850,19 @@ describe("record tools (updates, fixed costs, assets)", () => {
     }
   });
 
+  test("receipt in a foreign currency: the original amount is kept apart from the euros", async () => {
+    const line = { category: "software_abos" };
+    const e = await callTool("create_expense", { supplierName: "Sample LLC", supplierCountry: "US", issueDate: `${year}-03-01`, originalCurrency: "usd", originalAmount: "12,50", lines: [line] });
+    expect(e.data).toMatchObject({ originalAmount: "12,50 USD", euroMissing: true, statusLabel: "Euro-Betrag fehlt", vatTreatment: "reverse_charge", gross: { cents: 0 } });
+    expect((await callTool("list_expenses", { status: "euro_missing" })).data.expenses.map((x: Data) => x.id)).toEqual([e.data.id]);
+    // without an original amount the euros stay mandatory
+    expect((await callTool("create_expense", { supplierName: "X", issueDate: `${year}-03-01`, lines: [line] })).isError).toBe(true);
+    const euros = await callTool("update_expense", { id: e.data.id, lines: [{ ...line, gross: 11.4 }] });
+    expect(euros.data).toMatchObject({ euroMissing: false, gross: { cents: 1140 }, tax: { cents: 228 } });
+    expect(euros.text).toContain("1 € = 1,0965 USD");
+    expect((await callTool("update_expense", { id: e.data.id, originalCurrency: null })).data.originalAmount).toBeNull();
+  });
+
   test("create_fixed_cost and link_expense_to_fixed_cost (suggested and explicit slot)", async () => {
     const fc = await callTool("create_fixed_cost", {
       name: "Cloud-Server",

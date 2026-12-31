@@ -1,7 +1,8 @@
 import { addDays, todayIso } from "../../shared/dates";
 import { EXPENSE_TAX_RATES_BP, isSelfAssessed } from "../../shared/expenses";
-import { formatCents } from "../../shared/money";
-import type { FieldSuggestion, ReceiptFields, ReceiptFieldKey, TaxLineSuggestion } from "../../shared/receipts";
+import { formatCents, formatCentsPlain } from "../../shared/money";
+import { type FieldSuggestion, type ReceiptFieldKey, type ReceiptFields, separateOriginalAmount, type TaxLineSuggestion } from "../../shared/receipts";
+import { isEuCountry } from "../../shared/tax";
 import { gwgOrAsset } from "./receipt-heuristics";
 import { checkUid, ibanValid, normalizeSupplierName, uidCountry } from "./receipt-parse";
 
@@ -29,7 +30,7 @@ export interface ValidationResult {
 }
 
 export function validateFields(input: ReceiptFields, today = todayIso()): ValidationResult {
-  const fields: ReceiptFields = { ...input };
+  let fields: ReceiptFields = { ...input };
   const warnings: string[] = [];
   const treatment = fields.vatTreatment?.value;
 
@@ -95,6 +96,20 @@ export function validateFields(input: ReceiptFields, today = todayIso()): Valida
   if (fields.iban && !ibanValid(fields.iban.value)) fields.iban = adjust(fields.iban, 0.3, "Prüfziffer ungültig");
   if (fields.supplierCountry && !/^[A-Z]{2}$/.test(fields.supplierCountry.value)) delete fields.supplierCountry;
 
+  // --- supplier outside the EU, no VAT on the receipt ----------------------------------------
+  const country = fields.supplierCountry;
+  if (
+    country &&
+    country.confidence >= 0.5 &&
+    country.value !== "AT" &&
+    !isEuCountry(country.value) &&
+    !rows.some((r) => r.taxCents !== 0) &&
+    (treatment === "domestic" || treatment === "none" || !treatment) &&
+    fields.vatTreatment?.source !== "supplier"
+  ) {
+    fields.vatTreatment = { value: "reverse_charge", confidence: 0.7, source: "rules", note: "Leistung von außerhalb der EU ohne USt.; bei Waren „Einfuhr“ wählen" };
+  }
+
   // --- dates ---------------------------------------------------------------------------------
   const issue = fields.issueDate?.value;
   if (issue && (issue > addDays(today, 31) || issue < addDays(today, -5 * 365))) {
@@ -107,9 +122,8 @@ export function validateFields(input: ReceiptFields, today = todayIso()): Valida
 
   const currency = fields.currency?.value;
   if (currency && currency !== "EUR") {
-    warnings.push(`Beleg in ${currency} – Beträge bitte in EUR umrechnen`);
-    fields.grossCents = adjust(fields.grossCents, 0.5, `Betrag in ${currency}`);
-    fields.taxLines = adjust(fields.taxLines, 0.5, `Beträge in ${currency}`);
+    fields = separateOriginalAmount(fields);
+    warnings.push(`Beleg in ${currency}: Der Euro-Betrag kommt aus der Bankbuchung, wenn du sie zuordnest, oder du trägst ihn selbst ein`);
   }
 
   for (const k of Object.keys(fields) as ReceiptFieldKey[]) if (!fields[k]) delete fields[k];
@@ -178,7 +192,8 @@ function namePrefix(a: string, b: string): boolean {
 }
 
 function describe(key: ReceiptFieldKey, value: unknown): string {
-  if (key === "grossCents") return formatCents(value as number);
+  // the currency isn't settled here
+  if (key === "grossCents") return formatCentsPlain(value as number);
   if (key === "taxLines") return (value as TaxLineSuggestion[]).map((r) => `${r.taxRateBp / 100} %: ${formatCents(r.grossCents)}`).join(", ");
   return String(value);
 }

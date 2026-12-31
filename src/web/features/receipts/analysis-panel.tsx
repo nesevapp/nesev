@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronRight, Loader2, ScanText, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { countryName } from "@shared/countries";
+import { formatOriginal, type OriginalAmount } from "@shared/currency";
 import { formatDate } from "@shared/dates";
 import {
   calcExpenseTotals,
@@ -52,6 +53,7 @@ export type ApplyKey =
   | "category"
   | "description"
   | "amountBasis"
+  | "originalAmount"
   | "lines";
 
 export interface ApplyTarget {
@@ -80,6 +82,7 @@ const LABELS: Record<ApplyKey, string> = {
   category: "Kategorie",
   description: "Beschreibung",
   amountBasis: "Eingabe",
+  originalAmount: "Betrag",
   lines: "Positionen",
 };
 
@@ -94,6 +97,7 @@ const ORDER: ApplyKey[] = [
   "category",
   "description",
   "amountBasis",
+  "originalAmount",
   "lines",
 ];
 
@@ -125,6 +129,8 @@ function display(key: ApplyKey, value: unknown, fields: ReceiptFields, treatment
       return categoryLabel(value as string);
     case "amountBasis":
       return AMOUNT_BASIS_LABELS[value as AmountBasis];
+    case "originalAmount":
+      return formatOriginal(value as OriginalAmount);
     case "lines":
       return linesSummary(suggestedLines(fields, treatment));
     default:
@@ -280,7 +286,7 @@ function Suggestions({
   // re-render on every relevant form change so conflicts stay current
   const watched = useWatch({
     control: form.control,
-    name: ["supplierName", "supplierUid", "supplierCountry", "supplierInvoiceNumber", "issueDate", "dueDate", "vatTreatment", "description", "lines"],
+    name: ["supplierName", "supplierUid", "supplierCountry", "supplierInvoiceNumber", "issueDate", "dueDate", "vatTreatment", "description", "lines", "originalCurrency", "originalCents"],
   });
   const treatment = (watched[6] ?? "domestic") as VatTreatment;
   const lines = (watched[8] ?? []) as FormLine[];
@@ -289,6 +295,7 @@ function Suggestions({
     if (key === "lines") return lines;
     if (key === "category") return lines.map((l) => l.category);
     if (key === "amountBasis") return target.grossMode ? "gross" : "net";
+    if (key === "originalAmount") return { currency: form.getValues("originalCurrency") ?? "EUR", cents: form.getValues("originalCents") ?? 0 } satisfies OriginalAmount;
     return form.getValues(key);
   };
 
@@ -297,6 +304,7 @@ function Suggestions({
     if (key === "amountBasis") return true;
     if (key === "lines") return untouchedLines(lines);
     if (key === "category") return untouchedLines(lines) || lines.every((l) => l.category === DEFAULT_EXPENSE_CATEGORY);
+    if (key === "originalAmount") return !form.getValues("originalCurrency");
     const v = form.getValues(key);
     if (key === "issueDate" || key === "supplierCountry" || key === "vatTreatment") {
       return !v || (target.draft && !form.getFieldState(key).isDirty);
@@ -314,6 +322,10 @@ function Suggestions({
     }
     if (key === "category") return lines.length > 0 && lines.every((l) => l.category === value);
     if (key === "amountBasis") return target.grossMode === (value === "gross");
+    if (key === "originalAmount") {
+      const o = value as OriginalAmount;
+      return form.getValues("originalCurrency") === o.currency && form.getValues("originalCents") === o.cents;
+    }
     const cur = form.getValues(key);
     if (typeof cur === "string" && typeof value === "string") {
       return cur.replace(/\s+/g, "").toUpperCase() === value.replace(/\s+/g, "").toUpperCase();
@@ -340,6 +352,18 @@ function Suggestions({
       case "amountBasis":
         target.setGrossMode(s.value === "gross");
         break;
+      case "originalAmount": {
+        const o = s.value as OriginalAmount;
+        form.setValue("originalCurrency", o.currency, opts);
+        form.setValue("originalCents", o.cents, opts);
+        // category, description and rate are known, only the euros aren't
+        const entered = form.getValues("lines");
+        if (untouchedLines(entered)) form.setValue("lines", suggestedLines(fields, form.getValues("vatTreatment")), opts);
+        // the foreign amount was entered as euros
+        else if (calcExpenseTotals(entered as ExpenseFormData["lines"], form.getValues("vatTreatment")).grossCents === o.cents)
+          form.setValue("lines", entered.map((l) => ({ ...l, netCents: 0, taxCents: 0 })), opts);
+        break;
+      }
       case "lines": {
         const next = suggestedLines(fields, form.getValues("vatTreatment"));
         if (next.length) form.setValue("lines", next, opts);
@@ -375,7 +399,7 @@ function Suggestions({
         description: `Wird erst beim Speichern übernommen.${skippedText ? ` ${skippedText}` : ""}`,
       });
     }
-    if (auto && !applicable("lines")) toast.info("Kein Betrag erkannt", { description: "Bitte die Position selbst eintragen." });
+    if (auto && !applicable("lines") && !applicable("originalAmount")) toast.info("Kein Betrag erkannt", { description: "Bitte die Position selbst eintragen." });
     if (keys.length) return;
     if (skipped.length) toast.info("Nichts übernommen", { description: skippedText });
     else if (!auto) toast.info("Keine leeren Felder zum Ausfüllen");
@@ -506,7 +530,7 @@ function InfoRows({ fields, formTotal }: { fields: ReceiptFields; formTotal: num
     });
   }
   if (fields.iban) items.push({ label: "IBAN", s: fields.iban, text: <span className="font-mono text-xs">{fields.iban.value}</span> });
-  if (fields.currency && fields.currency.value !== "EUR") items.push({ label: "Währung", s: fields.currency, text: fields.currency.value });
+  if (fields.currency && fields.currency.value !== "EUR" && !fields.originalAmount) items.push({ label: "Währung", s: fields.currency, text: fields.currency.value });
   if (!items.length) return null;
   return (
     <div className="grid gap-1 rounded-md bg-muted/40 px-2 py-1.5">

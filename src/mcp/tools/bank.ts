@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { BANK_TX_STATUS_LABELS, BANK_TX_STATUSES, type BankTxStatus, formatIban } from "../../shared/bank";
+import { formatOriginal, type OriginalAmount } from "../../shared/currency";
 import type { DocumentType } from "../../shared/documents";
 import { call, idParam } from "../api";
 import { bullets, deDate, eur, euroAmount, isoDate, join, Money, money } from "../format";
@@ -30,6 +31,7 @@ const Suggestion = z.object({
   name: z.string(),
   issueDate: z.string(),
   open: Money,
+  originalAmount: z.string().nullable().describe("receipt in a foreign currency: allocating sets the expense's euro amount and payment date, so ask the user first"),
   proposedAmount: Money.describe("amount to allocate"),
   confidence: z.enum(["high", "medium", "low"]),
   reasons: z.array(z.string()),
@@ -79,6 +81,7 @@ interface ApiSuggestion {
   issueDate: string;
   openCents: number;
   amountCents: number;
+  original: OriginalAmount | null;
   confidence: "high" | "medium" | "low";
   reasons: { label: string }[];
 }
@@ -132,6 +135,7 @@ function suggestion(ctx: ToolContext, s: ApiSuggestion): z.input<typeof Suggesti
     name: s.name,
     issueDate: s.issueDate,
     open: money(s.openCents),
+    originalAmount: s.original && formatOriginal(s.original),
     proposedAmount: money(s.amountCents),
     confidence: s.confidence,
     reasons: s.reasons.map((r) => r.label),
@@ -191,7 +195,7 @@ async function transactionDetail(ctx: ToolContext, id: number, headline?: string
     data.suggestions.length
       ? `Vorschläge:\n${bullets(
           data.suggestions.map((s) =>
-            join(`${s.kind} id ${s.id} ${s.number} ${s.name}`, `offen ${s.open.formatted}`, `Vorschlag ${s.proposedAmount.formatted}`, s.confidence, s.reasons.join(", ")),
+            join(`${s.kind} id ${s.id} ${s.number} ${s.name}`, s.originalAmount ?? `offen ${s.open.formatted}`, `Vorschlag ${s.proposedAmount.formatted}`, s.confidence, s.reasons.join(", ")),
           ),
         )}`
       : null,
@@ -357,7 +361,7 @@ export function registerBankTools(server: McpServer, ctx: ToolContext) {
         ctx.api.bank.candidates.$get({ query: { direction: d.data.direction, q: query, transactionId: String(id) } }),
       );
       const suggestions = found.slice(0, 10).map((s) => suggestion(ctx, s));
-      const lines = suggestions.map((s) => join(`${s.kind} id ${s.id} ${s.number} ${s.name}`, `offen ${s.open.formatted}`, s.reasons.join(", ")));
+      const lines = suggestions.map((s) => join(`${s.kind} id ${s.id} ${s.number} ${s.name}`, s.originalAmount ?? `offen ${s.open.formatted}`, s.reasons.join(", ")));
       const text = `${d.text}\nSuche „${query}“:\n${bullets(lines, "(keine offenen Belege gefunden)")}`;
       return { text, data: { ...d.data, suggestions } };
     },

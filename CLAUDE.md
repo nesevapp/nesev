@@ -43,6 +43,7 @@ Bun · Hono (typed RPC via `hc`, `AppType`) · SQLite (`bun:sqlite`) + Drizzle �
 
 ## Invariants – don't break these
 - Money is integer **cents**, quantity is **milli-units** (1000 = 1), rates are **basis points** (2000 = 20 %). Dates are `YYYY-MM-DD` strings. Format and parse only via `src/shared/money.ts`.
+- Expense amounts are always euros. A receipt in a foreign currency keeps its amount in `originalCurrency`/`originalCents`; never convert it or show it as euros (`src/shared/currency.ts`).
 - Totals come only from `calcTotals(items, taxMode)` (shared by UI, API and PDF). Documents cache net/tax/gross whenever items change.
 - Finalized documents are immutable: gapless number from `nextNumber()` inside the finalize transaction (format per Nummernkreis, `src/shared/numbering.ts`; never parse numbers assuming `RE-YYYY-NNNN`), client/seller snapshots, frozen PDF in `<data dir>/pdfs`. Corrections go through credit notes only. Imported invoices (`documents.source = "import"`) keep their verbatim number and original PDF and are never rendered.
 - Credit notes store **positive** amounts. Every revenue figure has to subtract them.

@@ -5,6 +5,7 @@ import { Ban, History, Landmark, Link2, Link2Off, MoreHorizontal, RotateCcw, Sea
 import { toast } from "sonner";
 import { BANK_TX_STATUS_LABELS, type BankTxStatus, formatIban } from "@shared/bank";
 import { formatDate } from "@shared/dates";
+import { formatOriginal } from "@shared/currency";
 import { formatCents } from "@shared/money";
 import { Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
@@ -38,7 +39,7 @@ import { AccountForm, AccountsDialog } from "./components/account-form";
 import { ImportDialog } from "./components/import-dialog";
 import { ImportsDialog } from "./components/imports-dialog";
 import { MatchDialog } from "./components/match-dialog";
-import { Amount, lockedMatchesText, type Period, PERIOD_LABELS, PERIODS, periodRange } from "./format";
+import { Amount, euroSetText, lockedMatchesText, type Period, PERIOD_LABELS, PERIODS, periodRange } from "./format";
 
 export interface BankSearch {
   account?: number;
@@ -298,7 +299,8 @@ function Transactions({
         json: { allocations: [s.kind === "document" ? { documentId: s.id, amountCents: s.amountCents } : { expenseId: s.id, amountCents: s.amountCents }] },
       },
       {
-        onSuccess: () => toast.success(`${tx.counterpartyName || "Buchung"} → ${s.number || s.name}`),
+        onSuccess: () =>
+          toast.success(`${tx.counterpartyName || "Buchung"} → ${s.number || s.name}`, { description: s.original ? euroSetText(s.original, s.amountCents) : undefined }),
         onError: (err) => toast.error(apiErrorMessage(err)),
       },
     );
@@ -541,9 +543,11 @@ function Suggestion({
   onApply: (s: MatchSuggestion) => void;
   onMore: () => void;
 }) {
-  const reasons = s.reasons.filter((r) => r.code !== "overpaid" && r.code !== "partial").map((r) => r.label);
-  const note =
-    s.dueCents === 0
+  // the note below already shows the original amount
+  const reasons = s.reasons.filter((r) => r.code !== "overpaid" && r.code !== "partial" && r.code !== "euro_missing").map((r) => r.label);
+  const note = s.original
+    ? `${formatOriginal(s.original)}, übernimmt ${formatCents(s.amountCents)}`
+    : s.dueCents === 0
       ? null
       : s.amountCents < remaining
       ? `Teilbetrag ${formatCents(s.amountCents)}`
@@ -576,7 +580,7 @@ function Suggestion({
         </div>
         {(note || more > 0) && (
           <div className="text-muted-foreground">
-            {note && <span className="text-warning">{note}</span>}
+            {note && <span className={cn(!s.original && "text-warning")}>{note}</span>}
             {note && more > 0 && " · "}
             {more > 0 && (
               <button type="button" className="hover:text-foreground hover:underline" onClick={onMore}>
