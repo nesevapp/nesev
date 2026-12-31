@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { FormSection } from "@/components/form-fields";
@@ -11,9 +11,16 @@ import { MailInboxAccountStatus } from "./mail-inbox-account-status";
 export function MailInboxSettings() {
   const { data: status, error } = useQuery(mailInboxStatusQuery);
   const [editing, setEditing] = useState(false);
+  const block = useRef<HTMLDivElement>(null);
+
+  const close = () => {
+    setEditing(false);
+    // the form is much taller than what replaces it, which would end up above the visible part
+    requestAnimationFrame(() => block.current?.scrollIntoView({ block: "nearest" }));
+  };
 
   return (
-    <div className="max-w-4xl">
+    <div ref={block} className="max-w-4xl scroll-my-8">
       <FormSection
         title="Rechnungen per E-Mail"
         description={
@@ -30,7 +37,7 @@ export function MailInboxSettings() {
         {!status ? (
           <p className="text-sm text-muted-foreground">{error ? apiErrorMessage(error) : "Lädt…"}</p>
         ) : editing ? (
-          <MailInboxAccountForm status={status} onClose={() => setEditing(false)} />
+          <MailInboxAccountForm status={status} onClose={close} />
         ) : status.config ? (
           <MailInboxAccountStatus status={status} config={status.config} onEdit={() => setEditing(true)} />
         ) : (

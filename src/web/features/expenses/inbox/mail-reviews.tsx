@@ -55,13 +55,13 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
         <h2 id="mail-reviews" className="text-sm font-medium">
           Mails prüfen <span className="font-normal text-muted-foreground tabular">({reviews.length})</span>
         </h2>
-        <p className="min-w-0 flex-1 text-sm text-muted-foreground">Hier fehlt vielleicht ein Beleg, bitte sieh nach.</p>
+        <p className="order-last w-full text-sm text-muted-foreground sm:order-none sm:w-auto sm:flex-1">Hier fehlt vielleicht ein Beleg, bitte sieh nach.</p>
         {reviews.length > 1 && (
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            className="text-muted-foreground"
+            className="ml-auto text-muted-foreground"
             disabled={busy}
             onClick={() => {
               setAsked(reviews.map((r) => r.id));
