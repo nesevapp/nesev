@@ -7,7 +7,7 @@ they are called out here, and database migrations always run automatically on st
 
 ## [Unreleased]
 
-Database migrations 0017 to 0019 run automatically on start (a snapshot is written first).
+Database migrations 0017 to 0020 run automatically on start (a snapshot is written first).
 
 ### Added
 
@@ -25,7 +25,6 @@ Database migrations 0017 to 0019 run automatically on start (a snapshot is writt
   the supplier's website. You can upload the invoice right there; until then the expense is marked, and the UVA and the
   Jahresabschluss remind you. „Mail reicht als Beleg“ removes the mark.
 - Several receipts from one mail are shown together, as they may be about the same payment (invoice and payment receipt).
-
 - **Rechnungen in Fremdwährung:** an expense keeps the amount on the invoice (e.g. 0,57 USD) and shows „Euro-Betrag
   fehlt“ until the euros are known. Bank suggests the matching transaction by supplier, date and a plausible exchange
   rate; when you confirm, nesev enters the euro amount and the payment date and shows the rate. You can also type the
