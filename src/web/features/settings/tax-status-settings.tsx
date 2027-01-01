@@ -4,7 +4,7 @@ import { Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { taxStatusInputSchema } from "@shared/schemas/tax-status";
 import type { VatPeriod } from "@shared/tax-report";
-import { formatValidFrom, TAX_STATUS_BEGINNING, VAT_BASIS_SHORT } from "@shared/tax-status";
+import { formatValidFrom, smallBusinessChangeNote, TAX_STATUS_BEGINNING, VAT_BASIS_SHORT } from "@shared/tax-status";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -127,6 +127,7 @@ export function TaxStatusSettings({ vatPeriod }: { vatPeriod: VatPeriod }) {
         <TaxStatusDialog
           entry={editing.entry}
           initial={editing.values}
+          periods={periods}
           today={data.today}
           vatPeriod={vatPeriod}
           onClose={() => setEditing(null)}
@@ -165,12 +166,14 @@ export function TaxStatusSettings({ vatPeriod }: { vatPeriod: VatPeriod }) {
 function TaxStatusDialog({
   entry,
   initial,
+  periods,
   today,
   vatPeriod,
   onClose,
 }: {
   entry?: TaxStatusEntry;
   initial: TaxStatusInput;
+  periods: readonly TaxStatusEntry[];
   today: string;
   vatPeriod: VatPeriod;
   onClose: () => void;
@@ -182,6 +185,8 @@ function TaxStatusDialog({
   const isFirst = entry?.validFrom === TAX_STATUS_BEGINNING;
   // editing an entry that already applies changes figures of the past (possibly filed periods)
   const touchesPast = !!entry && entry.validFrom <= today;
+  const before = isFirst ? undefined : periods.filter((p) => p.id !== entry?.id && p.validFrom < v.validFrom).at(-1);
+  const switches = !!before && before.smallBusiness !== v.smallBusiness;
   const set = (patch: Partial<TaxStatusInput>) => setV({ ...v, ...patch });
 
   const submit = (e: React.FormEvent) => {
@@ -252,6 +257,12 @@ function TaxStatusDialog({
             <Label htmlFor="ts-note">Notiz</Label>
             <Input id="ts-note" value={v.note} onChange={(e) => set({ note: e.target.value })} placeholder="z. B. Umsatzgrenze 2025 überschritten" maxLength={500} />
           </div>
+          {switches && (
+            <p className="rounded-md border border-warning-border bg-warning-muted px-3 py-2 text-sm text-warning">
+              {smallBusinessChangeNote({ date: v.validFrom, to: v.smallBusiness ? "small" : "regular" })} nesev rechnet das nicht: in der UVA
+              und U 1 selbst in KZ 063 ergänzen.
+            </p>
+          )}
           {touchesPast && (
             <p className="rounded-md border border-warning-border bg-warning-muted px-3 py-2 text-sm text-warning">
               Dieser Eintrag gilt bereits{isFirst ? "" : ` seit ${formatValidFrom(entry.validFrom).replace("ab ", "")}`}: Eine Änderung

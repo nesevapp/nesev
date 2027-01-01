@@ -221,3 +221,55 @@ describe("confirmation summaries: bank and recurring", () => {
     expect(sp(await confirmSummary("generate_recurring_invoice", { id: 99 }, lookups))).toBe("Rechnung aus Serienrechnung id 99 jetzt erstellen");
   });
 });
+
+describe("asset register card (list_assets)", () => {
+  const asset = (o: Record<string, unknown> = {}) => ({
+    id: 1,
+    number: "AV-0001",
+    name: "Laptop",
+    cost: m(150000),
+    afa: m(50000),
+    disposalWriteOff: m(0),
+    bookValueEnd: m(100000),
+    businessPercent: 100,
+    businessAfa: m(50000),
+    privateAfa: m(0),
+    link: "/assets/1",
+    ...o,
+  });
+  // AV-0002 disposed this year: regular AfA 500 + write-off 500
+  const disposed = (o: Record<string, unknown> = {}) =>
+    asset({ id: 2, number: "AV-0002", name: "Drucker", afa: m(50000), disposalWriteOff: m(50000), bookValueEnd: m(0), businessAfa: m(100000), link: "/assets/2", ...o });
+  const sumRows = (card: { rows: { cells: Record<string, unknown> }[] }, key: string) => card.rows.reduce((s, r) => s + (r.cells[key] as number), 0);
+
+  test("without a Privatanteil: rows and total both include the disposal write-off, total under the AfA column", () => {
+    const card = buildCard("list_assets", {
+      year: 2027,
+      assets: [asset(), disposed()],
+      totals: { cost: m(300000), afa: m(100000), disposalWriteOff: m(50000), businessAfa: m(150000), privateAfa: m(0) },
+      link: "/assets?year=2027",
+    });
+    if (card?.kind !== "table") throw new Error("table");
+    expect(card.columns.map((c) => c.key)).toEqual(["number", "name", "cost", "afa", "end"]);
+    expect(card.rows.map((r) => r.cells.afa)).toEqual([50000, 100000]);
+    expect(card.total).toEqual({ label: "AfA 2027", cents: 150000, column: "afa" });
+    expect(sumRows(card, "afa")).toBe(card.total!.cents);
+  });
+
+  test("with a Privatanteil: business column (incl. write-off × share) adds up to the business total", () => {
+    const card = buildCard("list_assets", {
+      year: 2027,
+      assets: [asset({ businessPercent: 70, businessAfa: m(35000), privateAfa: m(15000) }), disposed({ businessPercent: 70, businessAfa: m(70000), privateAfa: m(30000) })],
+      totals: { cost: m(300000), afa: m(100000), disposalWriteOff: m(50000), businessAfa: m(105000), privateAfa: m(45000) },
+      link: "/assets?year=2027",
+    });
+    if (card?.kind !== "table") throw new Error("table");
+    expect(card.columns.map((c) => c.key)).toEqual(["number", "name", "cost", "afa", "business", "end"]);
+    expect(card.rows.map((r) => [r.cells.afa, r.cells.business])).toEqual([
+      [50000, 35000],
+      [100000, 70000],
+    ]);
+    expect(card.total).toEqual({ label: "AfA 2027 betrieblich", cents: 105000, column: "business" });
+    expect(sumRows(card, "business")).toBe(card.total!.cents);
+  });
+});

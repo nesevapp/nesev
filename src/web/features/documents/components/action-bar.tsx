@@ -20,7 +20,7 @@ export function ActionBar({ left, children }: { left?: ReactNode; children: Reac
 
 const DERIVE_TOASTS: Record<DeriveKind, string> = {
   "convert-to-invoice": "Rechnungsentwurf aus Angebot erstellt",
-  "credit-note": "Gutschriftentwurf erstellt",
+  "credit-note": "Stornoentwurf erstellt",
   duplicate: "Kopie als Entwurf erstellt",
 };
 

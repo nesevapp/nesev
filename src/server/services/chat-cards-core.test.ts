@@ -181,7 +181,7 @@ describe("cards", () => {
     ).toMatchObject({ rows: [{ cells: { name: "Miete", next: "01.11.2026", gross: 15000, monthly: 15000 }, path: "/fixed-costs" }], total: { label: "Aktiv pro Monat", cents: 15000, column: "monthly" } });
     expect(
       buildCard("list_assets", { year: 2026, totals: { afa: m(41667) }, assets: [{ number: "AV-0001", name: "MacBook", cost: m(250000), afa: m(41667), bookValueEnd: m(208333), link: "/assets/1" }], link: "/assets?year=2026" }),
-    ).toMatchObject({ title: "Anlagenverzeichnis 2026", total: { label: "AfA 2026", cents: 41667, column: "end" }, link: { path: "/assets?year=2026" } });
+    ).toMatchObject({ title: "Anlagenverzeichnis 2026", total: { label: "AfA 2026", cents: 41667, column: "afa" }, link: { path: "/assets?year=2026" } });
     expect(buildCard("search", { query: "alp", results: [{ typeLabel: "Kunden", label: "Alpen", sublabel: "K-0001", meta: "Wien", link: "/clients/1" }] })).toMatchObject({
       title: "Suche „alp“",
       rows: [{ cells: { type: "Kunden", label: "Alpen", details: "K-0001 · Wien" }, path: "/clients/1" }],
@@ -371,6 +371,17 @@ describe("record tools: confirmation summaries", () => {
         "Kategorie aller Positionen: Telefon und Internet → Telefon & Internet; Positionen ersetzen: 1 Position(en), brutto € 60,00 → 3 neue Position(en) " +
         "(Telefon & Internet € 25,00 brutto, Bewirtung (50 %) € 12,50 netto, ? ohne Betrag)",
     );
+  });
+
+  test("what to check is in the question: finalize hints, an expense that would be deducted twice", async () => {
+    const ask = async (name: string, args: Record<string, unknown>, data: Record<string, unknown>) => sp(await confirmSummary(name, args, { document: async () => "Rechnung (Entwurf, id 12)", read: async () => data }));
+    expect(await ask("finalize_document", { id: 12 }, { finalizeHints: ["Der Beleg ändert die ZM."] })).toMatch(/unveränderbar\. Vorher prüfen: Der Beleg ändert die ZM\.$/);
+    expect(await ask("finalize_document", { id: 12 }, { finalizeHints: [] })).toMatch(/unveränderbar$/);
+    const laptop = { id: 2, number: "ER-2026-0002", supplier: "Computer GmbH", lines: [{ categoryLabel: "Anlagegüter" }], assets: [{ id: 1, number: "AV-0001", name: "Laptop" }] };
+    expect(await ask("update_expense", { id: 2, category: "hardware_gwg" }, laptop)).toContain("Achtung: Die Kosten zählen doppelt: sofort als Ausgabe und noch einmal über die Abschreibung von AV-0001 Laptop.");
+    expect(await ask("update_expense", { id: 2, lines: [{ category: "buero", gross: 5 }] }, laptop)).toContain("Achtung:");
+    for (const args of [{ id: 2, category: "anlagen" }, { id: 2, description: "Laptop" }]) expect(await ask("update_expense", args, laptop)).not.toContain("Achtung");
+    expect(await ask("update_expense", { id: 2, category: "hardware_gwg" }, { ...laptop, assets: [] })).not.toContain("Achtung");
   });
 
   test("update_document_draft: changed fields and the replaced items", async () => {

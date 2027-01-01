@@ -38,7 +38,7 @@ import { AccountForm, AccountsDialog } from "./components/account-form";
 import { ImportDialog } from "./components/import-dialog";
 import { ImportsDialog } from "./components/imports-dialog";
 import { MatchDialog } from "./components/match-dialog";
-import { Amount, type Period, PERIOD_LABELS, PERIODS, periodRange } from "./format";
+import { Amount, lockedMatchesText, type Period, PERIOD_LABELS, PERIODS, periodRange } from "./format";
 
 export interface BankSearch {
   account?: number;
@@ -122,8 +122,11 @@ export function BankPage({ search, setSearch }: { search: BankSearch; setSearch:
               <DropdownMenuItem
                 onSelect={() =>
                   autoMatch.mutate(search.account, {
-                    onSuccess: (r) =>
-                      r.matched ? toast.success(`${r.matched} Buchung(en) automatisch zugeordnet`) : toast.info("Keine eindeutigen Treffer gefunden"),
+                    onSuccess: (r) => {
+                      const locked = r.locked ? lockedMatchesText(r.locked) : null;
+                      if (r.matched) toast.success([`${r.matched} Buchung(en) automatisch zugeordnet`, locked].filter(Boolean).join(" · "));
+                      else toast.info(locked ?? "Keine eindeutigen Treffer gefunden");
+                    },
                     onError: (err) => toast.error(apiErrorMessage(err)),
                   })
                 }

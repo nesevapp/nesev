@@ -116,7 +116,8 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ToolContext) 
       group: "documents",
       description:
         IRREVERSIBLE +
-        "finalizes a draft offer, invoice or credit note: assigns the next gapless number (AN-/RE-/GS-YYYY-NNNN), freezes " +
+        "finalizes a draft offer, invoice or credit note: assigns the next gapless number in the type's format (default AN-/RE-/GS-YYYY-NNNN, " +
+        "configurable under Einstellungen → Nummernkreise, e.g. RE-16/2026), freezes " +
         "client and seller data, locks the document for good and renders the PDF. Cannot be undone; an invoice can then " +
         "only be corrected with a credit note. Check the draft with get_document and get the user's confirmation first. " +
         "Returns the number and the absolute PDF path.",
@@ -125,9 +126,11 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ToolContext) 
       annotations: CHANGES_STATE,
     },
     async ({ id }) => {
+      const { warnings } = await call(ctx.api.documents[":id"]["finalize-warnings"].$get({ param: idParam(id) }));
       const doc = await call(ctx.api.documents[":id"].finalize.$post({ param: idParam(id) }));
       const pdfNote = doc.pdfPath ? "" : " Achtung: Das PDF konnte nicht erzeugt werden (in der Web-App erneut öffnen).";
-      return withDetail(ctx, id, `Finalisiert: ${doc.number}.${pdfNote}`);
+      const d = await withDetail(ctx, id, [`Finalisiert: ${doc.number}.${pdfNote}`, ...warnings.map((w) => `Hinweis: ${w}`)].join("\n"));
+      return { text: d.text, data: { ...d.data, finalizeHints: warnings } };
     },
   );
 
@@ -160,7 +163,8 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ToolContext) 
         "Mark a finalized invoice as paid by hand on a date (default today). Use it for payments that are not matched " +
         "from a bank import (bank matches settle invoices automatically). Pass expectedAmount (euros) to make sure the " +
         "open amount is what the user says was paid; a mismatch is refused, because partial payments must be recorded " +
-        "through the bank import. Reverting is only possible in the web app.",
+        "through the bank import. The whole open rest then counts as received income; if the client won't pay it (cash " +
+        "discount, deduction, bad debt), create a credit note for it instead. Reverting is only possible in the web app.",
       input: z.object({
         id: z.number().int().positive().describe("invoice id"),
         paidAt: isoDate.optional().describe("payment date, default today"),

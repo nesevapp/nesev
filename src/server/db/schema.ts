@@ -7,6 +7,9 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
+import type { Allowance } from "../../shared/allowances";
+import type { DisposalKind } from "../../shared/assets";
+import type { TaxFilingKind } from "../../shared/tax-filings";
 import type { DocumentStatus, DocumentType, NumberedType, TemplateDocType } from "../../shared/documents";
 import type { TaxMode } from "../../shared/tax";
 import type { EInvoiceFormat } from "../../shared/einvoice";
@@ -81,6 +84,8 @@ export const settings = sqliteTable("settings", {
   receiptInboxPath: str("receipt_inbox_path"),
   /** accountant export config (JSON: BMD account mapping per category, …; shape owned by the export feature); null → defaults */
   accountingExport: text("accounting_export", { mode: "json" }).$type<unknown>(),
+  /** number patterns per NumberedType (JSON, e.g. { invoice: "RE-{N}/{JJJJ}" }; shape owned by src/shared/numbering.ts); null/missing key → default */
+  numberFormats: text("number_formats", { mode: "json" }).$type<unknown>(),
   ...timestamps,
 });
 
@@ -265,6 +270,14 @@ export const documents = sqliteTable(
     pdfPath: text("pdf_path"),
     /** e-invoice buyer reference / order reference; "" → client's eInvoiceBuyerReference */
     buyerReference: str("buyer_reference"),
+    /** "nesev" = created and finalized here; "import" = imported from an earlier tool's PDF (number and PDF taken over, never re-rendered) */
+    source: text("source").$type<"nesev" | "import">().notNull().default("nesev"),
+    /**
+     * Credit notes without parentId whose cancelled invoice is outside nesev (e.g. an imported storno of last year's
+     * invoice): was that invoice paid? true = it was income, the storno reduces EAR/Ist figures at its date; false =
+     * never paid, no EAR/Ist effect (Soll-UVA is still corrected). null = not applicable (current behaviour).
+     */
+    externalInvoicePaid: integer("external_invoice_paid", { mode: "boolean" }),
     ...timestamps,
   },
   (t) => [
@@ -392,6 +405,8 @@ export const expenseLines = sqliteTable(
     taxCents: integer("tax_cents").notNull().default(0),
     /** share of input VAT that is deductible (e.g. 5000 = 50 %), 10000 = fully */
     deductibleBp: integer("deductible_bp").notNull().default(10000),
+    /** business share of the line (Privatanteil = 10000 − this), e.g. 5000 = 50 % betrieblich; scales EAR cost and Vorsteuer */
+    businessShareBp: integer("business_share_bp").notNull().default(10000),
   },
   (t) => [index("expense_lines_expense_idx").on(t.expenseId, t.position), index("expense_lines_category_idx").on(t.category)],
 );
@@ -585,9 +600,23 @@ export const fixedAssets = sqliteTable(
     /** Anschaffungskosten (net, plus non-deductible VAT) */
     costCents: integer("cost_cents").notNull(),
     usefulLifeYears: integer("useful_life_years").notNull(),
+    /** business share (10000 = 100 % betrieblich); only this share of the AfA / remaining book value is a Betriebsausgabe */
+    businessShareBp: integer("business_share_bp").notNull().default(10000),
     /** sold / scrapped; remaining book value is written off in that year */
     disposalDate: text("disposal_date"),
+    /** proceeds net of VAT (only for "sold") */
     disposalProceedsCents: integer("disposal_proceeds_cents"),
+    /** "sold": book value → E1a KZ 9210, proceeds → KZ 9060; "scrapped": book value → KZ 9130. Null = not disposed */
+    disposalKind: text("disposal_kind").$type<DisposalKind>(),
+    /** nesev invoice the asset was sold with: its revenue events carry the proceeds and the VAT (no double counting) */
+    disposalDocumentId: integer("disposal_document_id").references((): AnySQLiteColumn => documents.id, { onDelete: "set null" }),
+    /** sale without a nesev invoice: VAT rate charged on the proceeds and the day the money came in (null = open) */
+    disposalTaxRateBp: integer("disposal_tax_rate_bp"),
+    disposalPaidAt: text("disposal_paid_at"),
+    /** bought used: no Investitionsfreibetrag / investitionsbedingter Gewinnfreibetrag */
+    isUsed: integer("is_used", { mode: "boolean" }).notNull().default(false),
+    /** allowance claimed for this asset: Investitionsfreibetrag (normal / Öko) or investitionsbedingter Gewinnfreibetrag */
+    allowance: text("allowance").$type<Allowance>().notNull().default("none"),
     notes: str("notes"),
     ...timestamps,
   },
@@ -656,6 +685,37 @@ export const receiptInboxItems = sqliteTable(
   (t) => [uniqueIndex("receipt_inbox_sha_uq").on(t.sha256), index("receipt_inbox_status_idx").on(t.status)],
 );
 
+/**
+ * Import of earlier invoices from PDF (another tool's invoices, so the year is complete). The PDF is staged under
+ * data/imports/; analysis runs only on explicit user action; the user reviews the suggestions and the import creates
+ * a finalized document (source "import") whose frozen PDF is the original file.
+ */
+export const documentImports = sqliteTable(
+  "document_imports",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    fileName: text("file_name").notNull(),
+    /** staged file relative to data dir, e.g. "imports/3f2a…-rechnung.pdf"; cleared once imported or dismissed */
+    storedPath: text("stored_path"),
+    sha256: text("sha256").notNull(),
+    sizeBytes: integer("size_bytes").notNull().default(0),
+    /** "new" | "queued" | "running" | "analyzed" | "failed" | "imported" | "dismissed" */
+    status: text("status").notNull().default("new"),
+    textSource: text("text_source"),
+    text: str("text"),
+    /** extracted fields with confidences (JSON, shape owned by the document-import feature) */
+    result: text("result", { mode: "json" }).$type<unknown>(),
+    model: str("model"),
+    error: str("error"),
+    attempts: integer("attempts").notNull().default(0),
+    startedAt: text("started_at"),
+    finishedAt: text("finished_at"),
+    documentId: integer("document_id").references(() => documents.id, { onDelete: "set null" }),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("document_imports_sha_uq").on(t.sha256), index("document_imports_status_idx").on(t.status)],
+);
+
 /** Assistant answers the user flagged as wrong; exported as draft eval cases (bun run eval:feedback). */
 export const chatFeedback = sqliteTable(
   "chat_feedback",
@@ -691,6 +751,38 @@ export const taxStatusPeriods = sqliteTable(
   },
   (t) => [uniqueIndex("tax_status_periods_valid_from_uq").on(t.validFrom)],
 );
+
+/**
+ * Filed tax reports (UVA, ZM, year-end): one row per filing with the reported figures frozen. The active filing of a
+ * period is its newest row while reopenedAt is null; it locks the period (services/tax-filings.ts). "Korrigieren"
+ * sets reopenedAt + reason and the corrected filing becomes a new row; rows are never changed otherwise or deleted.
+ */
+export const taxFilings = sqliteTable(
+  "tax_filings",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    kind: text("kind").$type<TaxFilingKind>().notNull(),
+    /** "2026-01" | "2026-Q1" | "2026" (kind "year") */
+    periodKey: text("period_key").notNull(),
+    /** day it was filed in FinanzOnline ("YYYY-MM-DD") */
+    filedOn: text("filed_on").notNull(),
+    /** reported values, shape per kind owned by src/shared/tax-filings.ts */
+    figures: text("figures", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
+    note: str("note"),
+    reopenedAt: text("reopened_at"),
+    reopenReason: str("reopen_reason"),
+    ...timestamps,
+  },
+  (t) => [index("tax_filings_period_idx").on(t.kind, t.periodKey)],
+);
+
+/** Year-end answers per calendar year (Arbeitsplatzpauschale, profit method, E1a / E1 details); shape owned by
+ *  src/shared/schemas/tax-year.ts. No row = nothing answered yet. */
+export const taxYears = sqliteTable("tax_years", {
+  year: integer("year").primaryKey(),
+  data: text("data", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
+  ...timestamps,
+});
 
 export const numberSequences = sqliteTable(
   "number_sequences",
@@ -734,4 +826,6 @@ export type ChatConversation = typeof chatConversations.$inferSelect;
 export type ChatMessage = typeof chatMessages.$inferSelect;
 export type NewFixedAsset = typeof fixedAssets.$inferInsert;
 export type NewPdfTemplate = typeof pdfTemplates.$inferInsert;
+export type TaxFilingRow = typeof taxFilings.$inferSelect;
 export type TaxStatusPeriodRow = typeof taxStatusPeriods.$inferSelect;
+export type DocumentImport = typeof documentImports.$inferSelect;

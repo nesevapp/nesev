@@ -23,6 +23,12 @@ export function releaseTarget(platform = process.platform, arch = process.arch):
 
 export const assetName = (target: string) => `nesev-${target}.tar.gz`;
 
+/** The macOS app bundle a binary lives in ("/Applications/nesev.app" for ".../nesev.app/Contents/MacOS/nesev"), else null. */
+export function appBundleOf(execPath: string): string | null {
+  const m = execPath.match(/^(.*?\.app)[\\/]Contents[\\/]/i);
+  return m ? m[1]! : null;
+}
+
 /** SHA256SUMS lines ("<hex>  <file>" or "<hex> *<file>") → file → hash */
 export function parseSums(text: string): Map<string, string> {
   const sums = new Map<string, string>();

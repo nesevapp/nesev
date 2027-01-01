@@ -1,5 +1,6 @@
 import { extname, join } from "node:path";
 import { and, asc, eq } from "drizzle-orm";
+import { HTTPException } from "hono/http-exception";
 import { type DocumentType, TEMPLATE_DOC_TYPES, type TemplateDocType } from "../../shared/documents";
 import { defaultTemplate, defaultTemplateName } from "../../shared/pdf/default-template";
 import { renderPdf } from "../../shared/pdf/render";
@@ -82,10 +83,21 @@ export class DocumentNotFoundError extends Error {
   }
 }
 
+/**
+ * An imported invoice (documents.source "import") has the original PDF of the earlier tool as its frozen PDF and is
+ * never rendered by nesev (its layout, texts and seller data at the time aren't ours). Thrown when it is missing.
+ */
+export class ImportedPdfMissingError extends HTTPException {
+  constructor(number: string | null) {
+    super(409, { message: `Importierte Rechnung ${number ?? ""}: das Original-PDF fehlt im Datenordner (pdfs/) und wird nicht neu erzeugt – bitte aus einem Backup wiederherstellen` });
+  }
+}
+
 /** Collects everything needed to render a document: pdfme input, template row and PDF metadata. */
 export async function buildDocumentPdfData(db: DbOrTx, documentId: number) {
   const doc = db.select().from(documents).where(eq(documents.id, documentId)).get();
   if (!doc) throw new DocumentNotFoundError(documentId);
+  if (doc.source === "import") throw new ImportedPdfMissingError(doc.number);
   const items = db
     .select()
     .from(documentItems)

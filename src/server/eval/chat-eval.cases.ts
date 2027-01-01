@@ -144,7 +144,7 @@ export const CASES: EvalCase[] = [
     turns: [{ text: `Wie hoch ist mein Gewinn laut EAR ${YEAR}?` }],
     description: "get_tax_report ear; the Gewinn/Verlust from the result",
     tags: ["tax", "facts"],
-    expect: { callArgs: [{ tool: "get_tax_report", args: { kind: "ear" } }], facts: [fromTool("get_tax_report", new RegExp(`(?:Gewinn|Verlust) ${EURO}`))] },
+    expect: { callArgs: [{ tool: "get_tax_report", args: { kind: "ear" } }], facts: [fromTool("get_tax_report", new RegExp(`(?:Gewinn|Verlust)(?: laut EAR)? ${EURO}`))] },
   },
   {
     id: "recent-expenses",

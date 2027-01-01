@@ -1,0 +1,1 @@
+ALTER TABLE `fixed_assets` ADD `business_share_bp` integer DEFAULT 10000 NOT NULL;

@@ -24,6 +24,7 @@ import {
   restoreExpenseReceipt,
   setExpenseAttachment,
   setExpensePaid,
+  supplierBusinessShares,
   supplierSuggestions,
   updateExpense,
 } from "../services/expenses";
@@ -60,6 +61,10 @@ const app = new Hono()
     const { q, limit } = c.req.valid("query");
     return c.json(supplierSuggestions(db, q, limit));
   })
+  /** Business share per category from the supplier's latest lines (suggestion for a new expense). */
+  .get("/suppliers/shares", validate("query", z.object({ name: z.string().trim().max(200) })), (c) =>
+    c.json(supplierBusinessShares(db, c.req.valid("query").name)),
+  )
   .get("/:id", idParam, (c) => c.json(requireExpense(db, c.req.valid("param").id)))
   .post("/", validate("json", expenseCreateSchema), (c) => c.json(createExpense(db, c.req.valid("json")), 201))
   /** Quick capture: one draft per uploaded receipt (multipart, field "files"). */

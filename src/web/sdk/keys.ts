@@ -8,6 +8,8 @@ import type { DocumentType } from "@shared/documents";
 export const keys = {
   settings: {
     all: ["settings"] as const,
+    /** Nummernkreise of a year (patterns, next numbers) */
+    numbering: (year: number) => ["settings", "numbering", year] as const,
   },
   setup: {
     status: ["setup", "status"] as const,
@@ -90,6 +92,8 @@ export const keys = {
     detail: (id: number) => ["expenses", "detail", id] as const,
     suppliersAll: ["expenses", "suppliers"] as const,
     suppliers: (q: string, limit: number) => ["expenses", "suppliers", q, limit] as const,
+    /** business share per category from a supplier's latest lines */
+    supplierShares: (name: string) => ["expenses", "suppliers", "shares", name] as const,
     /** suggested crop outline, per original photo */
     receiptDetect: (id: number, originalPath: string) => ["expenses", "receipt-detect", id, originalPath] as const,
   },
@@ -101,6 +105,17 @@ export const keys = {
     statusAll: ["receipts", "status"] as const,
     status: (probe: object) => ["receipts", "status", probe] as const,
     llamaModels: ["receipts", "llamacpp", "models"] as const,
+  },
+  /** Import of earlier invoices from PDF */
+  documentImports: {
+    all: ["document-imports"] as const,
+    list: (status: string) => ["document-imports", "list", status] as const,
+    detail: (id: number) => ["document-imports", "detail", id] as const,
+    numbering: ["document-imports", "numbering"] as const,
+    /** finalized invoices a storno can be imported for */
+    creditTargets: ["document-imports", "credit-targets"] as const,
+    /** import info of an imported document (undo blockers) */
+    document: (documentId: number) => ["document-imports", "document", documentId] as const,
   },
   receiptInbox: {
     all: ["receipt-inbox"] as const,
@@ -131,6 +146,8 @@ export const keys = {
     all: ["assets"] as const,
     list: (filter: object) => ["assets", "list", filter] as const,
     detail: (id: number) => ["assets", "detail", id] as const,
+    /** allowance claimed for an asset (depends on the year-end answers) */
+    allowance: (id: number) => ["assets", "allowance", id] as const,
   },
   chat: {
     all: ["chat"] as const,
@@ -156,5 +173,19 @@ export const keys = {
     zm: (period: string | undefined) => ["tax", "zm", period ?? "default"] as const,
     ear: (year: number | undefined) => ["tax", "ear", year ?? "current"] as const,
     finanzOnline: (kind: "uva" | "zm", period: string, euIn021: boolean) => ["tax", "finanzonline", kind, period, euIn021] as const,
+    /** Jahresabschluss: answers and result */
+    yearEnd: (year: number) => ["tax", "year-end", year] as const,
+    /** Beilage E 1a and „Bereit für den Jahresabschluss?“ */
+    e1a: (year: number) => ["tax", "e1a", year] as const,
+    checklist: (year: number) => ["tax", "checklist", year] as const,
+    /** Umsatzsteuererklärung */
+    u1: (year: number) => ["tax", "u1", year] as const,
+    u1FinanzOnline: (year: number) => ["tax", "u1", year, "finanzonline"] as const,
+    /** Einkommensteuererklärung */
+    e1: (year: number) => ["tax", "e1", year] as const,
+    e1FinanzOnline: (year: number) => ["tax", "e1", year, "finanzonline"] as const,
+    filingStatus: (kind: string, period: string) => ["tax", "filing-status", kind, period] as const,
+    /** not under "tax": filing or reopening invalidates that, and the answer in the open dialog must stay the one before it */
+    filingEffects: (kind: string, period: string, euIn021: boolean) => ["filing-effects", kind, period, euIn021] as const,
   },
 };

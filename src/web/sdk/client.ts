@@ -10,11 +10,16 @@ import type exportApp from "@server/routes/export";
 import type forecastApp from "@server/routes/forecast";
 import type receiptsApp from "@server/routes/receipts";
 import type receiptInboxApp from "@server/routes/receipt-inbox";
+import type documentImportsApp from "@server/routes/document-imports";
 import type recurringApp from "@server/routes/recurring";
 import type remindersApp from "@server/routes/reminders";
 import type settingsApp from "@server/routes/settings";
 import type setupApp from "@server/routes/setup";
 import type taxApp from "@server/routes/tax";
+import type taxFilingsApp from "@server/routes/tax-filings";
+import type taxYearsApp from "@server/routes/tax-years";
+import type e1App from "@server/routes/e1";
+import type u1App from "@server/routes/u1";
 import type taxStatusApp from "@server/routes/tax-status";
 import type templatesApp from "@server/routes/templates";
 import type unitsApp from "@server/routes/units";
@@ -39,6 +44,7 @@ export const bank = hc<typeof bankApp>(`${base}/bank`);
 export const clients = hc<typeof clientsApp>(`${base}/clients`);
 export const dashboard = hc<typeof dashboardApp>(`${base}/dashboard`);
 export const documents = hc<typeof documentsApp>(`${base}/documents`);
+export const documentImports = hc<typeof documentImportsApp>(`${base}/document-imports`);
 export const einvoice = hc<typeof einvoiceApp>(`${base}/einvoice`);
 export const expenses = hc<typeof expensesApp>(`${base}/expenses`);
 export const exports = hc<typeof exportApp>(`${base}/export`);
@@ -50,6 +56,10 @@ export const reminders = hc<typeof remindersApp>(`${base}/reminders`);
 export const settings = hc<typeof settingsApp>(`${base}/settings`);
 export const setup = hc<typeof setupApp>(`${base}/setup`);
 export const tax = hc<typeof taxApp>(`${base}/tax`);
+export const taxFilings = hc<typeof taxFilingsApp>(`${base}/tax-filings`);
+export const taxYears = hc<typeof taxYearsApp>(`${base}/tax-years`);
+export const u1 = hc<typeof u1App>(`${base}/tax-years`);
+export const e1 = hc<typeof e1App>(`${base}/tax-years`);
 export const taxStatus = hc<typeof taxStatusApp>(`${base}/tax-status`);
 export const templates = hc<typeof templatesApp>(`${base}/templates`);
 export const recurringExpenses = hc<typeof recurringExpensesApp>(`${base}/recurring-expenses`);
@@ -65,6 +75,9 @@ export { parseResponse };
 
 /** Route param for `/:id` routes. */
 export const idParam = (id: number) => ({ id: String(id) });
+
+/** 409: refused because of the current state (locked period, figures changed since, …). */
+export const isConflict = (err: unknown): boolean => err instanceof DetailedError && err.statusCode === 409;
 
 /** Human-readable message from an API error (server sends { error: string }). */
 export function apiErrorMessage(err: unknown): string {

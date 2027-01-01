@@ -4,10 +4,11 @@ import { clientCreateSchema } from "../../shared/schemas/client";
 import { createTestDb, type Db } from "../db/client";
 import { clients, type NewClient } from "../db/schema";
 import { extractEmbeddedInvoiceXml, find, parseEInvoiceXml, parseXml } from "../lib/ocr/einvoice";
-import { createClient, updateClient } from "./clients";
+import { createClient } from "./clients";
+import { updateClient } from "./client-write";
 import { createCreditNote, createDocument, finalizeDocument, getDocument, updateDocument } from "./documents";
 import { buildEInvoiceFile, eInvoiceStatus } from "./einvoice";
-import { updateSettings } from "./settings";
+import { updateSettings } from "./settings-write";
 
 function setup(client: Partial<NewClient> = {}) {
   const db = createTestDb();

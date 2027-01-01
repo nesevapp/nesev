@@ -142,11 +142,16 @@ export function useFinalizeDocument() {
   });
 }
 
-export function useChangeDocumentStatus() {
+/** `on` also runs when the dialog is closed or the next change starts before the answer arrives; the per-call callbacks don't. */
+export function useChangeDocumentStatus(on: { onSuccess?: (doc: Document) => void; onError?: (err: Error) => void } = {}) {
   const onSaved = useOnSaved();
   return useMutation({
     mutationFn: ({ id, json }: { id: number; json: DocumentStatusInput }) => documentsApi.changeStatus(id, json),
-    onSuccess: onSaved,
+    onSuccess: async (doc) => {
+      await onSaved(doc);
+      on.onSuccess?.(doc);
+    },
+    onError: on.onError,
   });
 }
 

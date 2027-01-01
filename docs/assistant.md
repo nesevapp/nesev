@@ -157,8 +157,9 @@ A 4B model makes predictable mistakes; these guards catch them deterministically
   („Soll ich … erstellen?“) instead of calling the tool is retried once with „Der Nutzer hat diese Aktion bereits
   verlangt …“ – only when this turn's lookups left exactly one plausible record per slot (table `OFFER_RULES`), the
   tool hasn't run, the request isn't a question and no value is missing. Log `offer-nudge …`.
-- **Invented record numbers** (`chat-numbers.ts`): every record number in an answer (RE/AN/GS/MA/ER-YYYY-NNNN,
-  K-/AV-NNNN; case and zero padding ignored) must appear in the conversation (tool results, the user's text, the page
+- **Invented record numbers** (`chat-numbers.ts`): every record number in an answer (RE/AN/GS/MA/ER-YYYY-NNNN and the
+  configured Nummernkreise formats such as RE-16/2026, K-/AV-NNNN; case and zero padding ignored; formats without
+  leading letters aren't guarded, they would catch year ranges) must appear in the conversation (tool results, the user's text, the page
   title). Streamed text runs through a `NumberGate` that holds a number until it's complete and stops at the first
   unknown one, so a fake is never shown. A final answer with an unknown number is discarded and retried once; a second
   one gets neutral wording (the number dropped, a link label becomes „Entwurf“ or the type) via a `replace` event.

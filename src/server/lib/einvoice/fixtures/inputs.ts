@@ -127,7 +127,7 @@ export const AT_CREDIT_NOTE = make({
   number: "GS-2026-0001",
   issueDate: "2026-04-10",
   dueDate: null,
-  title: "Gutschrift zu Rechnung RE-2026-0001",
+  title: "Storno zu Rechnung RE-2026-0001",
   buyerReference: "4500012345",
   supplierId: "312345",
   items: [ITEMS[2]!],

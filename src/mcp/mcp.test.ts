@@ -267,8 +267,11 @@ describe("tools", () => {
     expect(uva.data.lines.find((l: Data) => l.code === "022")).toMatchObject({ amount: { cents: 107000 }, tax: { cents: 21400 } });
     expect(uva.text).toContain("keine Steuerberatung");
 
-    const ear = await callTool("get_tax_report", { kind: "ear" });
-    expect(ear.data.lines.filter((l: Data) => l.code === "9040")).toHaveLength(1);
+    // paid five days ago (test/seed.ts), which in the first days of January is the previous year
+    const paidYear = Number(addDays(todayIso(), -5).slice(0, 4));
+    const paid = await callTool("get_tax_report", { kind: "ear", year: paidYear });
+    expect(paid.data.lines.filter((l: Data) => l.code === "9040")).toHaveLength(1);
+    const ear = await callTool("get_tax_report", { kind: "ear" }); // this year: the incomplete expense is from today
     expect(ear.data.warnings.some((w: string) => w.includes("unvollständige"))).toBe(true);
   });
 });
@@ -373,9 +376,14 @@ describe("write tools", () => {
     expect(existsSync(fin.data.pdf.path)).toBe(true);
     expect(fin.text).toContain(`Finalisiert: ${fin.data.number}`);
 
-    const second = await callTool("create_invoice_draft", { clientId, items: [{ title: "Nachtrag", quantity: 1, unit: "Pauschal", unitPrice: 50 }] });
+    const second = await callTool("create_invoice_draft", { clientId, taxMode: "SMALL_BUSINESS", items: [{ title: "Nachtrag", quantity: 1, unit: "Pauschal", unitPrice: 50 }] });
     const fin2 = await callTool("finalize_document", { id: second.data.id });
     expect(seq(fin2.data.number)).toBe(maxSeq + 2);
+    // the hints of the finalize dialog: on the draft and in the result
+    expect(second.data.finalizeHints.join()).toContain("Laut Steuerstatus gilt");
+    expect(fin2.data.finalizeHints).toEqual(second.data.finalizeHints);
+    expect(fin2.text).toContain("Hinweis: Laut Steuerstatus gilt");
+    expect(fin.data.finalizeHints).toEqual([]);
 
     const locked = await callTool("update_document_draft", { id: invoiceId, title: "geändert" });
     expect(locked.isError).toBe(true);
@@ -716,6 +724,12 @@ describe("record tools (updates, fixed costs, assets)", () => {
     const created = await callTool("create_expense", { supplierName: "Office Shop", issueDate: `${year}-03-02`, lines: [{ category: "buero", net: 100 }] });
     const id = created.data.id;
 
+    // the deductible share follows the category: no input VAT on car leasing
+    const car = await callTool("create_expense", { supplierName: "Autobank", issueDate: `${year}-03-02`, lines: [{ category: "kfz_leasing", net: 100 }] });
+    expect(car.data.lines[0]).toMatchObject({ deductiblePercent: 0, deductibleVat: { cents: 0 }, businessExpense: { cents: 12000 } });
+    const electric = await callTool("update_expense", { id: car.data.id, category: "kfz_leasing", lines: [{ category: "kfz_leasing", net: 100, deductiblePercent: 100 }] });
+    expect(electric.data.lines[0]).toMatchObject({ deductiblePercent: 100, deductibleVat: { cents: 2000 } });
+
     const cat = await callTool("update_expense", { id, supplierInvoiceNumber: "R-1", category: "werbung" });
     expect(cat.isError).toBeFalsy();
     expect(cat.data).toMatchObject({ supplierInvoiceNumber: "R-1", supplier: "Office Shop", net: { cents: 10000 }, tax: { cents: 2000 } });
@@ -869,6 +883,13 @@ describe("record tools (updates, fixed costs, assets)", () => {
     expect(fromExpense.data.schedule.reduce((s: number, y: Data) => s + y.afa.cents, 0)).toBe(100000);
     expect((await callTool("create_asset", { expenseId: e.data.id, usefulLifeYears: 4 })).text).toContain("schon vollständig als Anlagen erfasst");
 
+    // the category moved away from anlagen: deducted at once and through the AfA
+    const moved = await callTool("update_expense", { id: e.data.id, category: "hardware_gwg" });
+    expect(moved.data.warning).toContain(`Abschreibung von ${fromExpense.data.number} `);
+    expect(moved.text).toContain("Achtung: Die Kosten zählen doppelt");
+    expect(moved.data.assets).toMatchObject([{ id: fromExpense.data.id }]);
+    expect((await callTool("update_expense", { id: e.data.id, category: "anlagen" })).data.warning).toBeNull();
+
     const chair = await callTool("create_asset", { name: "Bürostuhl", cost: "1.500,00", acquisitionDate: `${year}-03-01`, usefulLifeYears: 10 });
     expect(chair.data).toMatchObject({ inServiceDate: `${year}-03-01`, annualAfa: { cents: 15000 }, halfYearFirst: false, gwg: false, expense: null });
     expect(chair.data.schedule).toHaveLength(10);
@@ -942,5 +963,41 @@ describe("Belege-Eingang", () => {
     const bad = await callTool("create_expense_from_inbox", { ids: [999] });
     expect(bad.isError).toBe(true);
     expect(bad.text).toContain("nicht gefunden");
+  });
+});
+
+describe("Privatanteil", () => {
+  test("create_expense with businessPercent: Vorsteuer, Betriebsausgabe and Privatanteil; update keeps the share; assets carry it", async () => {
+    // Internet 60 € gross (50 net + 10 USt), 50 % betrieblich
+    const e = await callTool("create_expense", {
+      supplierName: "Magenta Telekom",
+      issueDate: "2026-02-03",
+      lines: [{ category: "telefon_internet", gross: "60,00", taxRate: 20, businessPercent: 50 }],
+    });
+    expect(e.isError).toBeFalsy();
+    expect(e.data.gross).toMatchObject({ cents: 6000 });
+    expect(e.data.lines[0]).toMatchObject({ businessPercent: 50, deductibleVat: { cents: 500 }, privateShare: { cents: 3000 }, businessExpense: { cents: 2500 } });
+    expect(e.text).toContain("50 % betrieblich");
+    expect(e.text).toContain("Privatanteil");
+
+    // new lines without businessPercent keep the line's share
+    const u = await callTool("update_expense", { id: e.data.id, lines: [{ category: "telefon_internet", gross: "72,00", taxRate: 20 }] });
+    expect(u.isError).toBeFalsy();
+    expect(u.data.lines[0]).toMatchObject({ businessPercent: 50, privateShare: { cents: 3600 } });
+
+    // Anlagegut with a Privatanteil: the share goes into the asset; AfA split into business and private
+    const laptop = await callTool("create_expense", {
+      supplierName: "Computer Huber",
+      issueDate: "2026-02-03",
+      lines: [{ category: "anlagen", net: 1500, taxRate: 20, businessPercent: 70 }],
+    });
+    expect(laptop.isError).toBeFalsy();
+    expect(laptop.data.lines[0]).toMatchObject({ businessPercent: 70, deductibleVat: { cents: 21000 }, privateShare: { cents: 9000 } });
+    const asset = await callTool("create_asset", { expenseId: laptop.data.id, usefulLifeYears: 3 });
+    expect(asset.isError).toBeFalsy();
+    expect(asset.data).toMatchObject({ cost: { cents: 150000 }, businessPercent: 70, annualAfa: { cents: 50000 }, annualBusinessAfa: { cents: 35000 } });
+    expect(asset.data.schedule[0]).toMatchObject({ year: 2026, afa: { cents: 50000 }, businessAfa: { cents: 35000 }, privateAfa: { cents: 15000 } });
+    const register = await callTool("list_assets", { year: 2026 });
+    expect(register.data.assets.find((a: Data) => a.id === asset.data.id)).toMatchObject({ businessPercent: 70, businessAfa: { cents: 35000 }, privateAfa: { cents: 15000 } });
   });
 });

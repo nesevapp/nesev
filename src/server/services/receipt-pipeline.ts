@@ -367,8 +367,10 @@ export function supplierHistory(
   if (fields.supplierCountry?.source !== "xml") fields.supplierCountry = fromHistory(suggestion.country, 0.85);
   if (fields.vatTreatment?.source !== "xml") fields.vatTreatment = fromHistory<VatTreatment>(suggestion.vatTreatment, 0.85);
   // the supplier's usual "hardware_gwg" still becomes "anlagen" above the GWG limit
-  if (suggestion.category && isCategoryKey(suggestion.category)) {
-    fields.category = gwgOrAsset(fromHistory(suggestion.category, 0.85), fields.taxLines?.value ?? [], fields.grossCents?.value, smallBusiness);
+  // "Bewirtung (100 %)" is never suggested: it depends on the occasion, not on the restaurant
+  const category = suggestion.category === "bewirtung_voll" ? "bewirtung" : suggestion.category;
+  if (category && isCategoryKey(category)) {
+    fields.category = gwgOrAsset(fromHistory(category, 0.85), fields.taxLines?.value ?? [], fields.grossCents?.value, smallBusiness);
   }
   return { fields, matched: { name: suggestion.name, by, count: suggestion.count } };
 }

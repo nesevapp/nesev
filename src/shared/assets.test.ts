@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   afaForYear,
+  afaShare,
   assetSchedule,
   bookValueAt,
   bookValueAtYearEnd,
@@ -63,15 +64,15 @@ describe("assetSchedule", () => {
     expect(rows.map((r) => r.afaCents)).toEqual([33334, 33334, 33333]);
   });
 
-  test("disposal mid-life: regular AfA of that year, then the rest written off; nothing afterwards", () => {
+  test("disposal mid-life in the first half-year: half the AfA of that year, then the rest written off; nothing afterwards", () => {
     const asset = { costCents: 240000, usefulLifeYears: 3, inServiceDate: "2026-09-15", disposalDate: "2027-04-30" };
     const rows = assetSchedule(asset);
     expect(rows.map((r) => [r.year, r.afaCents, r.disposalCents, r.endCents])).toEqual([
       [2026, 40000, 0, 200000],
-      [2027, 80000, 120000, 0],
+      [2027, 40000, 160000, 0],
     ]);
     expect(total(rows)).toBe(240000);
-    expect(afaForYear(asset, 2027)).toEqual({ afaCents: 80000, disposalCents: 120000 });
+    expect(afaForYear(asset, 2027)).toEqual({ afaCents: 40000, disposalCents: 160000 });
     expect(afaForYear(asset, 2028)).toEqual({ afaCents: 0, disposalCents: 0 });
   });
 
@@ -81,6 +82,49 @@ describe("assetSchedule", () => {
     const late = assetSchedule({ costCents: 150000, usefulLifeYears: 3, inServiceDate: "2026-01-01", disposalDate: "2035-01-01" });
     expect(late).toHaveLength(3);
     expect(late.every((r) => r.disposalCents === 0)).toBe(true);
+  });
+});
+
+describe("AfA in the disposal year (§ 7 Abs 2 EStG)", () => {
+  const asset = { costCents: 300000, usefulLifeYears: 5, inServiceDate: "2024-01-15" };
+  const of = (disposalDate: string, over: Partial<typeof asset> = {}) => {
+    const a = { ...asset, ...over, disposalDate };
+    const y = Number(disposalDate.slice(0, 4));
+    expect(total(assetSchedule(a))).toBe(a.costCents);
+    expect(sum(monthlyAfaOf(a, y))).toBe(sum(Object.values(afaForYear(a, y))));
+    expect(sum(halfYearAfa(a, y))).toBe(sum(Object.values(afaForYear(a, y))));
+    return afaForYear(a, y);
+  };
+  test("up to six months of use → half, more → the full annual AfA", () => {
+    expect(of("2025-05-20")).toEqual({ afaCents: 30000, disposalCents: 210000 });
+    expect(of("2025-06-30")).toEqual({ afaCents: 30000, disposalCents: 210000 });
+    expect(of("2025-07-01")).toEqual({ afaCents: 60000, disposalCents: 180000 });
+    expect(of("2025-11-30")).toEqual({ afaCents: 60000, disposalCents: 180000 });
+  });
+  test("bought and disposed in the same year: counted from the in-service date", () => {
+    expect(of("2024-03-01")).toEqual({ afaCents: 30000, disposalCents: 270000 });
+    expect(of("2024-08-31", { inServiceDate: "2024-03-01" })).toEqual({ afaCents: 30000, disposalCents: 270000 });
+    expect(of("2024-09-01", { inServiceDate: "2024-03-01" })).toEqual({ afaCents: 60000, disposalCents: 240000 });
+    expect(of("2024-12-31", { inServiceDate: "2024-07-01" })).toEqual({ afaCents: 30000, disposalCents: 270000 });
+  });
+  test("last year of the useful life", () => {
+    expect(of("2028-02-01")).toEqual({ afaCents: 30000, disposalCents: 30000 });
+    expect(of("2028-12-01")).toEqual({ afaCents: 60000, disposalCents: 0 });
+    expect(of("2029-02-01", { inServiceDate: "2024-09-01" })).toEqual({ afaCents: 30000, disposalCents: 0 }); // the open half
+  });
+  test("disposed in the first half-year: all of it falls into that half", () => {
+    expect(halfYearAfa({ ...asset, disposalDate: "2025-05-20" }, 2025)).toEqual([240000, 0]);
+    const m = monthlyAfaOf({ ...asset, disposalDate: "2025-05-20" }, 2025);
+    expect(m.map((c) => c > 0)).toEqual([true, true, true, true, true, true, false, false, false, false, false, false]);
+    expect(m[4]).toBe(5000 + 210000);
+  });
+  test("disposal amounts by predominant use (EStR 2000 Rz 479/480)", () => {
+    const row = { afaCents: 60000, disposalCents: 180000 };
+    expect(afaShare(row, 5001).businessCents).toBe(30006 + 180000);
+    expect(afaShare(row, 5000).businessCents).toBe(30000 + 180000);
+    expect(afaShare(row, 4999)).toEqual({ businessCents: 29994, privateCents: 30006 + 180000 });
+    expect(sum(monthlyAfaOf({ ...asset, disposalDate: "2025-11-30" }, 2025, 4000))).toBe(24000);
+    expect(sum(monthlyAfaOf({ ...asset, disposalDate: "2025-11-30" }, 2025, 6000))).toBe(36000 + 180000);
   });
 });
 

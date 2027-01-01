@@ -32,7 +32,7 @@ jobs:
       - name: Install
         run: bun install --frozen-lockfile
 
-      # xmllint for the FinanzOnline XSD checks in tax-xml.test.ts (macOS has it); the XSDs are downloaded once
+      # xmllint for the FinanzOnline XSD checks in tax-xml.test.ts and test-annual-xsd.ts (macOS has it); the XSDs are downloaded once
       - name: Install xmllint
         if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libxml2-utils
@@ -41,7 +41,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: node_modules/.cache/nesev/finanzonline
-          key: finanzonline-xsd-${{ hashFiles('src/server/services/tax-xml.test.ts') }}
+          key: finanzonline-xsd-${{ hashFiles('src/server/services/tax-xml.test.ts', 'src/server/services/test-annual-xsd.ts') }}
 
       - name: Typecheck
         run: bun run typecheck

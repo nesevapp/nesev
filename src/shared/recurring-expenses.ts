@@ -1,4 +1,4 @@
-import { EXPENSE_TAX_RATES_BP, netFromGross } from "./expenses";
+import { EXPENSE_TAX_RATES_BP, getExpenseCategory, netFromGross } from "./expenses";
 import type { ExpenseFormValues } from "./schemas/expense";
 import { type Interval, nextRunAfter, runDatesUntil } from "./recurring";
 
@@ -69,7 +69,7 @@ export function expenseFromFixedCost(
         netCents: r.grossCents - r.taxCents,
         taxRateBp: rateForContainedTax(r.grossCents, r.taxCents),
         taxCents: r.taxCents,
-        deductibleBp: 10000,
+        deductibleBp: getExpenseCategory(r.category)?.defaultDeductibleBp ?? 10000,
       },
     ],
   };

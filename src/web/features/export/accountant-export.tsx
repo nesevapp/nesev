@@ -219,6 +219,7 @@ function AccountMapping() {
         </div>
         <AccountInput id="creditor" label="Kreditoren (Sammelkonto)" value={form.creditorAccount} onChange={(v) => set({ creditorAccount: v })} />
         <AccountInput id="bank" label="Bank" value={form.bankAccount} onChange={(v) => set({ bankAccount: v })} />
+        <AccountInput id="private" label="Privatanteile (Privatentnahmen)" value={form.privateAccount} onChange={(v) => set({ privateAccount: v })} />
       </MappingGroup>
 
       <MappingGroup title="Buchungssymbole und Datei">

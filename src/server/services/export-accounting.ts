@@ -10,8 +10,8 @@ import {
 } from "../../shared/accounting-export";
 import { formatDate } from "../../shared/dates";
 import { DOCUMENT_TYPE_LABELS } from "../../shared/documents";
-import { categoryLabel, deductibleTaxCents, type ExpenseCategoryKey, getExpenseCategory, VAT_TREATMENT_SHORT_LABELS, type VatTreatment } from "../../shared/expenses";
-import { roundHalfAwayFromZero } from "../../shared/money";
+import { categoryLabel, deductibleTaxCents, type ExpenseCategoryKey, expensePrivateCents, getExpenseCategory, isCapitalized, VAT_TREATMENT_SHORT_LABELS, type VatTreatment } from "../../shared/expenses";
+import { BP_SCALE, formatCents, roundHalfAwayFromZero } from "../../shared/money";
 import { formatClientNumber } from "../../shared/schemas/client";
 import { isEuCountry, TAX_MODE_LABELS, type TaxMode } from "../../shared/tax";
 import { calcTotals } from "../../shared/totals";
@@ -19,7 +19,8 @@ import type { DbOrTx } from "../db/client";
 import { bankMatches, bankTransactions, clients, documentItems, documents, expenseLines, expenses, settings } from "../db/schema";
 import { DATA_DIR } from "../lib/paths";
 import { csvAmount, csvRate, type ExportRange, listExportDocuments, neutralizeFormula, rangeLabel, toCsv } from "./export";
-import { documentPdfFileName, renderDocumentPdfWith } from "./pdf";
+import { type AssetSale, loadAssetSales } from "./asset-sales";
+import { documentPdfFileName, ImportedPdfMissingError, renderDocumentPdfWith } from "./pdf";
 import { getSettings } from "./settings";
 import { loadTaxStatus } from "./tax-status";
 import type { TaxStatusTimeline } from "../../shared/tax-status";
@@ -86,7 +87,18 @@ interface ExpenseRow {
   supplierInvoiceNumber: string;
   description: string;
   treatment: VatTreatment;
-  lines: { category: string; description: string; rateBp: number; netCents: number; taxCents: number; deductibleCents: number }[];
+  lines: {
+    category: string;
+    description: string;
+    rateBp: number;
+    netCents: number;
+    taxCents: number;
+    /** Vorsteuer (× deductibleBp × businessShareBp; 0 for Kleinunternehmer / "none") */
+    deductibleCents: number;
+    businessShareBp: number;
+    /** Privatanteil (Privatentnahme): expensePrivateCents (for anlagen lines: the private part of the VAT) */
+    privateCents: number;
+  }[];
   /** file name inside belege/, null without receipt */
   fileName: string | null;
   attachmentPath: string | null;
@@ -171,7 +183,9 @@ function loadExpenses(db: DbOrTx, range: ExportRange, status: TaxStatusTimeline)
           netCents: l.netCents,
           taxCents,
           // Kleinunternehmer (at the Belegdatum): no Vorsteuer at all
-          deductibleCents: treatment === "none" || smallBusiness ? 0 : deductibleTaxCents({ taxCents, deductibleBp: l.deductibleBp }),
+          deductibleCents: treatment === "none" || smallBusiness ? 0 : deductibleTaxCents({ ...l, taxCents }),
+          businessShareBp: l.businessShareBp,
+          privateCents: expensePrivateCents({ ...l, taxCents }, treatment, smallBusiness),
         };
       }),
       fileName: e.attachmentPath ? `${safeFileName(number)}${extname(e.attachmentPath).toLowerCase() || ".pdf"}` : null,
@@ -359,42 +373,60 @@ export function expenseBookings(e: ExpenseRow, s: AccountingExportSettings): Bmd
     dokument: e.fileName ?? "",
   };
   const out: BmdBooking[] = [];
-  for (const l of e.lines) {
+  for (const raw of e.lines) {
+    // Anlagegüter: capitalized in full on the asset account (the AfA, split by the asset's share, is the
+    // accountant's); the private part of the VAT is moved from the asset account to the Privatkonto afterwards
+    const capitalized = isCapitalized(raw.category);
+    const l = capitalized ? { ...raw, privateCents: 0 } : raw;
     const konto = s.expenseAccounts[l.category as ExpenseCategoryKey] ?? s.expenseAccounts.sonstiges;
     const text = bmdText(e.supplierName, l.description || e.description || categoryLabel(l.category));
-    const line = (betragCents: number, steuerCents: number, steuercode: string, prozent: number | null) =>
-      out.push({ ...base, konto, text, betragCents, steuerCents, steuercode, prozent });
+    const line = (betragCents: number, steuerCents: number, steuercode: string, prozent: number | null, account = konto, lineText = text) =>
+      out.push({ ...base, konto: account, text: lineText, betragCents, steuerCents, steuercode, prozent });
+    // Privatanteil (Privatentnahme): booked to the Privatkonto, never with Vorsteuer
+    const privateText = bmdText("Privatanteil", e.supplierName, l.description || e.description || categoryLabel(l.category));
 
     switch (e.treatment) {
       case "domestic":
       case "import": {
         const code = e.treatment === "import" ? "34" : "2";
-        if (l.taxCents === 0) line(l.netCents, 0, code, pct(l.rateBp));
-        else if (l.deductibleCents === l.taxCents) line(l.netCents, l.taxCents, code, pct(l.rateBp));
+        if (l.taxCents === 0) {
+          if (l.netCents - l.privateCents || !l.privateCents) line(l.netCents - l.privateCents, 0, code, pct(l.rateBp));
+        } else if (l.deductibleCents === l.taxCents && !l.privateCents) line(l.netCents, l.taxCents, code, pct(l.rateBp));
         else {
-          // Partly deductible: the deductible share with Vorsteuer, the rest (net + non-deductible tax) as expense.
+          // Partly deductible / Privatanteil: the deductible share with Vorsteuer, the rest of the business share
+          // (net + non-deductible tax) as expense without tax, the Privatanteil gross on the Privatkonto.
           const net = share(l.netCents, l.deductibleCents, l.taxCents);
           if (l.deductibleCents) line(net, l.deductibleCents, code, pct(l.rateBp));
-          line(l.netCents - net + l.taxCents - l.deductibleCents, 0, "", null);
+          const rest = l.netCents - net + l.taxCents - l.deductibleCents - l.privateCents;
+          if (rest) line(rest, 0, "", null);
         }
+        if (l.privateCents) line(l.privateCents, 0, "", null, s.privateAccount, privateText);
         break;
       }
       case "reverse_charge":
       case "ig_acquisition": {
-        // Tax owed and (as far as deductible) Vorsteuer at once; steuer with the opposite sign of betrag.
+        // Tax owed and (as far as deductible) Vorsteuer at once; steuer with the opposite sign of betrag. The
+        // Privatanteil carries its share of the owed tax without Vorsteuer (code "ohne VSt") on the Privatkonto.
         const [withVst, withoutVst] = selfAssessedCodes(e);
-        if (l.deductibleCents === l.taxCents) line(l.netCents, -l.taxCents, withVst, pct(l.rateBp));
-        else if (l.deductibleCents === 0) line(l.netCents, -l.taxCents, withoutVst, pct(l.rateBp));
+        const taxB = l.privateCents ? roundHalfAwayFromZero((l.taxCents * l.businessShareBp) / BP_SCALE) : l.taxCents;
+        const netB = l.netCents - (l.privateCents - (l.taxCents - taxB));
+        if (l.deductibleCents === taxB) line(netB, -taxB, withVst, pct(l.rateBp));
+        else if (l.deductibleCents === 0) line(netB, -taxB, withoutVst, pct(l.rateBp));
         else {
-          const net = share(l.netCents, l.deductibleCents, l.taxCents);
+          const net = share(netB, l.deductibleCents, taxB);
           line(net, -l.deductibleCents, withVst, pct(l.rateBp));
-          line(l.netCents - net, -(l.taxCents - l.deductibleCents), withoutVst, pct(l.rateBp));
+          line(netB - net, -(taxB - l.deductibleCents), withoutVst, pct(l.rateBp));
         }
+        if (l.privateCents) line(l.netCents - netB, -(l.taxCents - taxB), withoutVst, pct(l.rateBp), s.privateAccount, privateText);
         break;
       }
       case "none":
-        line(l.netCents, 0, "", null);
+        if (l.netCents - l.privateCents || !l.privateCents) line(l.netCents - l.privateCents, 0, "", null);
+        if (l.privateCents) line(l.privateCents, 0, "", null, s.privateAccount, privateText);
         break;
+    }
+    if (capitalized && raw.privateCents) {
+      out.push({ ...base, konto: s.privateAccount, gkonto: konto, text: privateText, betragCents: raw.privateCents, steuerCents: 0, steuercode: "", prozent: null });
     }
   }
   return out;
@@ -478,6 +510,8 @@ interface Loaded {
   docs: DocRow[];
   expenses: ExpenseRow[];
   payments: PaymentRow[];
+  /** fixed assets sold in the range (disposal date) */
+  sales: AssetSale[];
 }
 
 function load(db: DbOrTx, range: ExportRange, options: AccountingExportOptions): Loaded {
@@ -487,6 +521,7 @@ function load(db: DbOrTx, range: ExportRange, options: AccountingExportOptions):
     docs: loadDocs(db, range),
     expenses: loadExpenses(db, range, loadTaxStatus(db)),
     payments: options.payments ? loadPayments(db, range) : [],
+    sales: loadAssetSales(db).filter((s) => s.disposalDate >= range.from && s.disposalDate <= range.to),
   };
 }
 
@@ -527,6 +562,7 @@ export const GENERIC_COLUMNS = [
   "Steuer",
   "Brutto",
   "Vorsteuer abziehbar",
+  "Privatanteil",
   "Bezugsbeleg",
   "Lieferanten-Rechnungsnr",
   "Datei",
@@ -557,6 +593,7 @@ function genericRows(l: Loaded): string[][] {
         csvAmount(sign * g.taxCents),
         csvAmount(sign * (g.netCents + g.taxCents)),
         "",
+        "",
         d.parentNumber,
         "",
         `belege/${d.fileName}`,
@@ -582,11 +619,36 @@ function genericRows(l: Loaded): string[][] {
         // payable to the supplier: self-assessed tax isn't part of it
         csvAmount(line.netCents + (selfAssessed ? 0 : line.taxCents)),
         csvAmount(line.deductibleCents),
+        line.privateCents ? csvAmount(line.privateCents) : "",
         "",
         e.supplierInvoiceNumber,
         e.fileName ? `belege/${e.fileName}` : "",
       ]);
     }
+  }
+  // assets sold without a nesev invoice (no document of their own; the BMD file only warns, see assetSaleWarnings)
+  for (const s of l.sales) {
+    if (s.documentId != null || s.incomplete) continue;
+    rows.push([
+      "Anlagenverkauf",
+      s.number,
+      formatDate(s.disposalDate),
+      s.name,
+      "",
+      "",
+      "",
+      "",
+      "Erlöse aus Anlagenverkäufen",
+      csvRate(s.taxRateBp),
+      csvAmount(s.proceedsCents),
+      csvAmount(s.taxCents),
+      csvAmount(s.proceedsCents + s.taxCents),
+      "",
+      "",
+      "",
+      "",
+      "",
+    ]);
   }
   for (const p of l.payments) {
     rows.push([
@@ -603,6 +665,7 @@ function genericRows(l: Loaded): string[][] {
       "",
       "",
       csvAmount(p.amountCents),
+      "",
       "",
       "",
       "",
@@ -630,6 +693,21 @@ export interface AccountingExportSummary {
   warnings: string[];
 }
 
+/**
+ * Asset sales need a hand in the BMD file: which accounts the office uses for them (proceeds, book value) isn't mapped
+ * in nesev, so a sale without invoice isn't booked, and an invoice linked to a sale sits on the normal revenue account.
+ */
+function assetSaleWarnings(db: DbOrTx, sales: AssetSale[]): string[] {
+  return sales.map((s) => {
+    const head = `${s.number} ${s.name}: am ${formatDate(s.disposalDate)} verkauft`;
+    if (s.incomplete) return `${head}, Zahlungsdatum/USt-Satz fehlt — nicht im Export enthalten.`;
+    if (s.documentId == null)
+      return `${head} (${formatCents(s.proceedsCents)} netto${s.taxCents ? ` + ${formatCents(s.taxCents)} USt` : ""}) ohne nesev-Rechnung — in belege.csv, aber nicht in der BMD-Datei: bitte der Kanzlei melden.`;
+    const number = db.select({ number: documents.number }).from(documents).where(eq(documents.id, s.documentId)).get()?.number ?? "";
+    return `${head} mit Rechnung ${number}: ${formatCents(s.proceedsCents)} davon sind Erlös aus Anlagenverkauf, stehen in der BMD-Datei aber auf dem normalen Erlöskonto — bitte der Kanzlei melden.`;
+  });
+}
+
 export function accountingExportSummary(db: DbOrTx, range: ExportRange, options: AccountingExportOptions): AccountingExportSummary {
   const l = load(db, range, options);
   const warnings: string[] = [];
@@ -644,6 +722,7 @@ export function accountingExportSummary(db: DbOrTx, range: ExportRange, options:
     if (d.taxMode === "EU_REVERSE_CHARGE" && !d.clientUid.trim()) warnings.push(`${d.number}: Reverse Charge ohne UID des Kunden.`);
   }
   if (l.settings.debtorPerClient && l.docs.some((d) => d.clientNumber == null)) warnings.push("Belege ohne Kundennummer werden auf das Debitoren-Sammelkonto gebucht.");
+  warnings.push(...assetSaleWarnings(db, l.sales));
   return {
     label: rangeLabel(range),
     invoices: l.docs.filter((d) => d.type === "invoice").length,
@@ -676,6 +755,13 @@ Hinweise:
   - Kontonummern und Buchungssymbole sind in nesev unter „Export → Steuerberatung“ einstellbar.
   - Gutschriften stehen als Erlösminderung im Soll (positiver Betrag), Erlöse im Haben (negativ).
   - Anlagegüter werden auf das Anlagenkonto gebucht; die AfA ist nicht enthalten.
+  - Verkaufte Anlagen: ohne nesev-Rechnung nur in belege.csv („Anlagenverkauf“), nicht in der BMD-Datei; mit
+    Rechnung stehen sie auf dem normalen Erlöskonto. Buchwertabgang und Erlöskonto bucht die Kanzlei.
+  - Privatanteile von Ausgaben (z.B. Internet 50 % privat) stehen brutto ohne Vorsteuer auf dem
+    Privatkonto (Privatentnahme), bei Reverse Charge / ig. Erwerb mit der geschuldeten Steuer ohne VSt-Abzug.
+  - Anlagegüter mit Privatanteil: voll auf dem Anlagenkonto (Anschaffungskosten), der private Teil der
+    Vorsteuer wird vom Anlagenkonto auf das Privatkonto umgebucht; die AfA (nur der betriebliche Teil ist
+    Betriebsausgabe) bucht die Kanzlei.
   - Keine Steuerberatung: alle Werte vor der Übernahme prüfen.
 `;
 
@@ -724,8 +810,14 @@ export function accountingZipStream(
         add("buchungen-bmd.csv", bmdBytes(bmdCsvText(bookingsOf(l)), l.settings.encoding), true);
         add("belege.csv", new TextEncoder().encode(toCsv(GENERIC_COLUMNS, genericRows(l))), true);
         for (const d of l.docs) {
-          const bytes = (await readFile(d.pdfPath)) ?? (await render(d.id));
-          add(`belege/${d.fileName}`, bytes, false);
+          // an imported invoice whose original PDF is missing is never rendered: left out
+          const bytes =
+            (await readFile(d.pdfPath)) ??
+            (await render(d.id).catch((err) => {
+              if (err instanceof ImportedPdfMissingError) return null;
+              throw err;
+            }));
+          if (bytes) add(`belege/${d.fileName}`, bytes, false);
         }
         for (const e of l.expenses) {
           if (!e.fileName) continue;

@@ -4,13 +4,13 @@ import { WEB_DIST_DIR } from "./lib/app-files";
 import { originGuard } from "./lib/origin-guard";
 import { securityHeaders } from "./lib/security-headers";
 import { serveFile } from "./lib/static";
-import setup, { setSetupCompleteHook } from "./routes/setup";
+import setup, { type SetupHooks, setSetupCompleteHook } from "./routes/setup";
 
 // Setup mode: no data dir yet (lib/data-location.ts). Serves the SPA (which shows the setup page) and /api/setup;
 // every other API call answers 503 { setupRequired: true }. Imports nothing that resolves the data dir.
 
-export function createSetupApp(opts: { isProd: boolean; onComplete: () => Promise<void> }) {
-  setSetupCompleteHook(opts.onComplete);
+export function createSetupApp(opts: { isProd: boolean; hooks: SetupHooks }) {
+  setSetupCompleteHook(opts.hooks);
   const app = new Hono();
   app.onError((err, c) => {
     if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);

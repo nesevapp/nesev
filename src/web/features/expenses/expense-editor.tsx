@@ -9,18 +9,21 @@ import { COUNTRY_OPTIONS } from "@shared/countries";
 import { todayIso } from "@shared/dates";
 import {
   calcExpenseTotals,
-  deductibleTaxCents,
   defaultVatTreatment,
   expenseTaxCents,
   getExpenseCategory,
+  isForeignVatSuspect,
   isSelfAssessed,
   netFromGross,
+  splitExpenseLines,
   VAT_TREATMENT_LABELS,
   VAT_TREATMENTS,
   type VatTreatment,
 } from "@shared/expenses";
+import { ACQUISITION_THRESHOLD_HINT } from "@shared/small-business";
 import { formatBp, formatCents } from "@shared/money";
 import { isCroppablePath } from "@shared/receipt-crop";
+import { TaxStatusTimeline } from "@shared/tax-status";
 import { type ExpenseFormData, type ExpenseFormValues, expenseFormSchema } from "@shared/schemas/expense";
 import { Page } from "@/components/page";
 import {
@@ -55,16 +58,18 @@ import {
   useLinkFixedCostPayment,
   useDeleteExpense,
   receiptAnalysisQuery,
+  supplierSharesQuery,
+  taxStatusQuery,
   useMarkAnalysisApplied,
   useRemoveReceipt,
   useRestoreReceipt,
   useUpdateExpense,
   useUploadReceipt,
 } from "@/sdk";
-import { AssetHint } from "./components/asset-hint";
+import { AssetHint, DeductedTwiceHint } from "./components/asset-hint";
 import { FixedCostHint } from "./components/fixed-cost-hint";
 import { ExpenseBadges } from "./components/expense-badges";
-import { ExpenseLinesEditor, newLine } from "./components/expense-lines-editor";
+import { ExpenseLinesEditor, lineShare, newLine } from "./components/expense-lines-editor";
 import { ReceiptCropDialog } from "./components/receipt-crop-dialog";
 import { type ReceiptCropActions, type ReceiptSource, ReceiptPane, receiptKind } from "./components/receipt-pane";
 import { splitReceiptFiles } from "./components/file-drop";
@@ -91,6 +96,7 @@ export function toFormValues(e: Expense): ExpenseFormValues {
       taxRateBp: l.taxRateBp,
       taxCents: l.taxCents,
       deductibleBp: l.deductibleBp,
+      businessShareBp: l.businessShareBp,
     })),
   };
 }
@@ -191,21 +197,42 @@ export function ExpenseEditor({
     defaultValues: expense ? toFormValues(expense) : (initialValues ?? emptyFormValues()),
   });
   const { control, formState } = form;
-  const [treatment, lines] = useWatch({ control, name: ["vatTreatment", "lines"] });
+  const [treatment, lines, issueDate, supplierName] = useWatch({ control, name: ["vatTreatment", "lines", "issueDate", "supplierName"] });
+  const [supplierCountry, supplierUid] = useWatch({ control, name: ["supplierCountry", "supplierUid"] });
+  const foreignVat = isForeignVatSuspect({ vatTreatment: treatment, supplierCountry: supplierCountry ?? "", supplierUid }, (lines ?? []).some((l) => !!l.taxCents));
+  // Kleinunternehmer at the Belegdatum (Steuerstatus history): no Vorsteuer, VAT of the business share is cost
+  const { data: taxStatus } = useQuery(taxStatusQuery);
+  const smallBusiness = useMemo(
+    () => (taxStatus ? new TaxStatusTimeline(taxStatus.periods).smallBusinessAt(issueDate || todayIso()) : false),
+    [taxStatus, issueDate],
+  );
+  const businessShares = useSupplierShares(supplierName ?? "");
+  // Lines without a business share yet (new lines, lines from the receipt analysis) get the supplier's usual share
+  // for their category (a suggestion).
+  useEffect(() => {
+    if (!businessShares) return;
+    form.getValues("lines").forEach((l, i) => {
+      const share = businessShares[l.category ?? ""];
+      if (l.businessShareBp === undefined && share !== undefined) {
+        form.setValue(`lines.${i}.businessShareBp`, share, { shouldDirty: true });
+      }
+    });
+  }, [businessShares, lines, form]);
 
   const leaving = useRef(false);
   const dirty = formState.isDirty || !!pendingFile;
 
   const busy = create.isPending || update.isPending || remove.isPending || upload.isPending;
 
-  /** Switch treatment and adapt line rates/taxes ("none" has no VAT). */
-  const applyTreatment = (next: VatTreatment) => {
+  /** Switch treatment and adapt line rates/taxes ("none" has no VAT; `keepTotal`: what was paid stays, the VAT becomes cost). */
+  const applyTreatment = (next: VatTreatment, keepTotal = grossMode) => {
     const prev = form.getValues("vatTreatment");
     if (prev === next) return;
     form.setValue("vatTreatment", next, { shouldDirty: true });
     const current = form.getValues("lines");
     if (next === "none") {
-      current.forEach((_, i) => {
+      current.forEach((l, i) => {
+        if (keepTotal && !isSelfAssessed(prev)) form.setValue(`lines.${i}.netCents`, (l.netCents || 0) + (l.taxCents || 0), { shouldDirty: true });
         form.setValue(`lines.${i}.taxRateBp`, 0, { shouldDirty: true });
         form.setValue(`lines.${i}.taxCents`, 0, { shouldDirty: true });
       });
@@ -558,9 +585,33 @@ export function ExpenseEditor({
                     </Select>
                     {isSelfAssessed(treatment) && (
                       <p className="text-xs text-muted-foreground">
-                        Rechnung ohne USt.: Steuer wird selbst berechnet und ist zugleich als Vorsteuer abziehbar.
+                        Rechnung ohne USt.: Steuer wird selbst berechnet und ist{" "}
+                        {smallBusiness ? "bei Kleinunternehmern nicht als Vorsteuer abziehbar, sondern Teil der Ausgabe" : "zugleich als Vorsteuer abziehbar"}.
                         „Betrag“ = Rechnungsbetrag.
                       </p>
+                    )}
+                    {smallBusiness && treatment === "ig_acquisition" && (
+                      <p className="rounded-md border border-info-border bg-info-muted px-3 py-2 text-xs">{ACQUISITION_THRESHOLD_HINT}</p>
+                    )}
+                    {foreignVat && (
+                      <div className="space-y-2 rounded-md border border-warning-border bg-warning-muted px-3 py-2 text-xs text-warning">
+                        <p>
+                          Der Lieferant sitzt nicht in Österreich: Ausländische Umsatzsteuer ist hier nicht als Vorsteuer abziehbar, der
+                          Bruttobetrag ist dann deine Ausgabe. Steht österreichische Umsatzsteuer auf der Rechnung (ATU-Nummer des
+                          Lieferanten), passt „{VAT_TREATMENT_LABELS.domestic}“.
+                        </p>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            treatmentTouched.current = true;
+                            applyTreatment("none", true);
+                          }}
+                        >
+                          Ohne USt., Bruttobetrag als Ausgabe
+                        </Button>
+                      </div>
                     )}
                   </FormItem>
                 )}
@@ -596,13 +647,20 @@ export function ExpenseEditor({
                 </div>
               </div>
               <div className={cn("rounded-md", hl("lines", "category"))}>
-                <ExpenseLinesEditor form={form} treatment={treatment} grossMode={grossMode} />
+                <ExpenseLinesEditor
+                  form={form}
+                  treatment={treatment}
+                  grossMode={grossMode}
+                  smallBusiness={smallBusiness}
+                  suggestShare={(category) => businessShares?.[category]}
+                />
               </div>
               {(lines ?? []).some((l) => l.category === "anlagen") && (
                 <AssetHint expenseId={expense?.id ?? null} number={expense?.number ?? null} dirty={dirty} />
               )}
+              {expense && <DeductedTwiceHint expenseId={expense.id} lines={lines ?? []} treatment={treatment} smallBusiness={smallBusiness} />}
               <div className="mt-6 flex justify-end">
-                <ExpenseTotals lines={lines ?? []} treatment={treatment} />
+                <ExpenseTotals lines={lines ?? []} treatment={treatment} smallBusiness={smallBusiness} />
               </div>
             </section>
 
@@ -774,17 +832,20 @@ function PaidField({ form }: { form: Form }) {
   );
 }
 
-function ExpenseTotals({ lines, treatment }: { lines: ExpenseFormValues["lines"]; treatment: VatTreatment }) {
+function ExpenseTotals({ lines, treatment, smallBusiness }: { lines: ExpenseFormValues["lines"]; treatment: VatTreatment; smallBusiness: boolean }) {
   const normalized = lines.map((l) => ({
     netCents: l.netCents,
     taxRateBp: treatment === "none" ? 0 : l.taxRateBp,
     taxCents: treatment === "none" ? 0 : l.taxCents,
     deductibleBp: l.deductibleBp ?? 10000,
+    businessShareBp: lineShare(l),
+    category: l.category,
   }));
   const totals = calcExpenseTotals(normalized, treatment);
   const byRate = new Map<number, number>();
   for (const l of normalized) if (l.taxRateBp > 0) byRate.set(l.taxRateBp, (byRate.get(l.taxRateBp) ?? 0) + l.taxCents);
-  const deductible = normalized.reduce((s, l) => s + deductibleTaxCents(l), 0);
+  // Vorsteuer × deductible × business share; Kleinunternehmer: none
+  const split = splitExpenseLines(normalized, treatment, smallBusiness);
   const selfAssessed = isSelfAssessed(treatment);
 
   return (
@@ -805,10 +866,28 @@ function ExpenseTotals({ lines, treatment }: { lines: ExpenseFormValues["lines"]
         <span className="tabular">{formatCents(totals.grossCents)}</span>
       </div>
       {treatment !== "none" && (
-        <Row label="davon abziehbare Vorsteuer" value={formatCents(deductible)} muted />
+        <Row label={smallBusiness ? "abziehbare Vorsteuer (Kleinunternehmer)" : "davon abziehbare Vorsteuer"} value={formatCents(split.deductibleCents)} muted />
+      )}
+      {split.privateCents !== 0 && (
+        <>
+          <Row label="davon privat (keine Betriebsausgabe)" value={formatCents(split.privateCents)} muted />
+          {split.costCents !== 0 && <Row label="Betriebsausgabe" value={formatCents(split.costCents)} muted />}
+          {split.capitalizedCents !== 0 && <Row label="Anschaffungskosten (Anlagen, AfA)" value={formatCents(split.capitalizedCents)} muted />}
+        </>
       )}
     </div>
   );
+}
+
+/** The supplier's usual business share per category (debounced by name), null while unknown. */
+function useSupplierShares(name: string): Record<string, number> | null {
+  const [debounced, setDebounced] = useState(name);
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(name), 400);
+    return () => clearTimeout(t);
+  }, [name]);
+  const { data } = useQuery(supplierSharesQuery(debounced));
+  return debounced.trim() ? (data ?? null) : null;
 }
 
 function Row({ label, value, muted }: { label: string; value: string; muted?: boolean }) {

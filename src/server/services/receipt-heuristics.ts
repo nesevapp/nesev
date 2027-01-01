@@ -281,6 +281,14 @@ const STRONG_CATEGORY_KEYWORDS: [ExpenseCategoryKey, RegExp][] = [
   ["svs", /\bsvs\b|sozialversicherung der selbständigen/i],
 ];
 
+// Leasing: a car has its own category (no input VAT), anything else is rent. An instalment is checked before the other
+// terms (the receipt may also say KFZ-Service or Notebook); a contract number alone isn't, workshops print it too.
+const LEASING_RATE = /leasing[\s-]?(raten?|entgelt|gebühr|zahlung|rechnung)|\b(monats)?rate\s[^\n]{0,30}leasing/i;
+const LEASING = /leasing[\s-]?vertrag|(kfz|auto|pkw|fahrzeug|firmenwagen)[\s-]?leasing/i;
+const CAR = /\b(kfz|pkw|lkw|autos?|autobank|autohaus|autoleasing|motorrad|kombi|firmenwagen|e-auto|kennzeichen|fahrgestell\p{L}*)(?!\p{L})|fahrzeug|volkswagen|[sš]koda|porsche|mercedes|toyota|\b(bmw|audi|tesla|vw|kia|hyundai|renault|dacia|opel|ford|peugeot|cupra|volvo|mazda|nissan|leaseplan|arval|ayvens)\b|kilometer(leistung|stand)/iu;
+// Without a word for a car it may still be one ("Leasingrate Mai"): too weak to override the model.
+const leasing = (text: string) => (CAR.test(text) ? rules<ExpenseCategoryKey>("kfz_leasing", 0.7) : rules<ExpenseCategoryKey>("miete", 0.45));
+
 const CATEGORY_KEYWORDS: [ExpenseCategoryKey, RegExp][] = [
   ["bewirtung", /gasthaus|gasthof|restaurant|wirtshaus|café|cafe|kaffeehaus|pizzeria|bistro|heuriger|trattoria|tisch\s*\d|bewirtung|speisen|getränke/i],
   ["software_abos", /software|saas|subscription|abonnement|\babo\b|hosting|cloud|domain|license|lizenz|pro plan|monthly plan|github|google workspace|microsoft 365|adobe|notion|slack|figma/i],
@@ -296,12 +304,16 @@ const CATEGORY_KEYWORDS: [ExpenseCategoryKey, RegExp][] = [
   ["versicherung", /versicherung|polizze|prämie|uniqa|generali|allianz|wiener städtische|zurich|grawe/i],
   ["svs", /\bsvs\b|sozialversicherung der selbständigen/i],
   ["bankgebuehren", /kontoführung|kontofuehrung|bankgebühr|spesen|paypal fee|stripe fee|transaktionsgebühr/i],
-  ["miete", /miete|betriebskosten|coworking|büroraum/i],
+  ["provisionen", /provisions?(abrechnung|rechnung|gutschrift)|vermittlungs(provision|gebühr|entgelt)|\bprovision\b/i],
+  ["miete", /miete|coworking|büroraum/i], // before the next one: rent usually includes Betriebskosten
+  ["betriebskosten", /betriebskosten|hausverwaltung|stromrechnung|energiekosten|fernwärme|erdgas/i],
   ["wareneinkauf", /wareneinkauf|großhandel|metro|material|lieferung von waren/i],
 ];
 
 export function findCategory(text: string): FieldSuggestion<ExpenseCategoryKey> | undefined {
+  if (LEASING_RATE.test(text)) return leasing(text);
   for (const [key, re] of STRONG_CATEGORY_KEYWORDS) if (re.test(text)) return rules(key, 0.7);
+  if (LEASING.test(text)) return leasing(text);
   for (const [key, re] of CATEGORY_KEYWORDS) if (re.test(text)) return rules(key, 0.45);
   return undefined;
 }

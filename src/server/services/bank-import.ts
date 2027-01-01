@@ -124,6 +124,8 @@ export interface ImportResult {
   importedCount: number;
   skippedCount: number;
   autoMatched: number;
+  /** clear matches left as suggestions because they would change a filed tax period */
+  lockedMatches: number;
 }
 
 export function commitImport(db: DbOrTx, accountId: number, bytes: Uint8Array, fileName: string, opts: ImportOptions = {}): ImportResult {
@@ -159,12 +161,13 @@ export function commitImport(db: DbOrTx, accountId: number, bytes: Uint8Array, f
     return { imp, ids, skipped };
   });
   const account = requireAccount(db, accountId);
-  const autoMatched = autoMatch(db, { mode: account.autoMatch, transactionIds: ids });
+  const auto = autoMatch(db, { mode: account.autoMatch, transactionIds: ids });
   return {
     import: imp,
     importedCount: ids.length,
     skippedCount: skipped,
-    autoMatched,
+    autoMatched: auto.matched,
+    lockedMatches: auto.locked,
   };
 }
 

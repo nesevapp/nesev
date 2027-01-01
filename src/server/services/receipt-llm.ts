@@ -1,4 +1,4 @@
-import { EXPENSE_CATEGORIES, EXPENSE_CATEGORY_KEYS, VAT_TREATMENTS, type VatTreatment } from "../../shared/expenses";
+import { SUGGESTED_EXPENSE_CATEGORIES, VAT_TREATMENTS, type VatTreatment } from "../../shared/expenses";
 import { type FieldSuggestion, isCategoryKey, type ReceiptFields, shortDescription, type TaxLineSuggestion } from "../../shared/receipts";
 import { eurToCents, parseDate } from "./receipt-parse";
 
@@ -25,7 +25,7 @@ export class LlmError extends Error {
 export const noVisionMessage = () =>
   "Das Modell kann keine Bilder lesen – mmproj-Datei eintragen bzw. neben das Modell legen oder Modus „Text“ wählen";
 
-async function request(fetchFn: FetchFn, url: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<Response> {
+export async function request(fetchFn: FetchFn, url: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<Response> {
   const { timeoutMs = 5_000, signal, ...rest } = init;
   const timeout = AbortSignal.timeout(timeoutMs);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -39,7 +39,7 @@ async function request(fetchFn: FetchFn, url: string, init: RequestInit & { time
 }
 
 /** Error text of a failed response: `{error:{message}}` (llama-server), `{error:"…"}` or plain text. */
-async function errorText(res: Response): Promise<string> {
+export async function errorText(res: Response): Promise<string> {
   const raw = await res.text().catch(() => "");
   try {
     const body = JSON.parse(raw) as { error?: string | { message?: string }; message?: string };
@@ -98,7 +98,7 @@ export const EXTRACTION_SCHEMA = {
     },
     iban: nullable("string"),
     description: nullable("string"),
-    category: { type: "string", enum: EXPENSE_CATEGORY_KEYS },
+    category: { type: "string", enum: SUGGESTED_EXPENSE_CATEGORIES.map((c) => c.key) },
     vatTreatment: { type: "string", enum: VAT_TREATMENTS },
     confidence: {
       type: "object",
@@ -132,7 +132,7 @@ export interface PromptContext {
 }
 
 export function buildPrompt(text: string, ctx: PromptContext, withImages: boolean): { system: string; user: string } {
-  const categories = EXPENSE_CATEGORIES.map((c) => `${c.key} = ${c.label}`).join("; ");
+  const categories = SUGGESTED_EXPENSE_CATEGORIES.map((c) => `${c.key} = ${c.label}`).join("; ");
   const own = [ctx.ownName, ctx.ownUid].filter(Boolean).join(", ");
   const system = [
     "Du liest österreichische und internationale Rechnungen und Kassenbelege aus und antwortest ausschließlich mit JSON nach dem vorgegebenen Schema.",

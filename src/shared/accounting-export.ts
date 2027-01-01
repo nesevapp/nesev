@@ -48,11 +48,15 @@ const DEFAULT_EXPENSE_ACCOUNTS: Record<ExpenseCategoryKey, string> = {
   anlagen: "0620", // Büromaschinen, EDV-Anlagen (aktiviert, AfA bucht die Kanzlei)
   buero: "7600", // Büromaterial und Drucksorten
   telefon_internet: "7380", // Telefon
+  provisionen: "7540", // Provisionen an Dritte
   miete: "7400", // Mietaufwand
+  betriebskosten: "5600", // Energie; Betriebskosten often have an account of their own
   instandhaltung: "7200", // Instandhaltung
   reise: "7340", // Reisespesen
   kfz: "7335", // Sonstiger Aufwand PKW
+  kfz_leasing: "7440", // Leasingaufwand (EKR 744–747)
   bewirtung: "7660", // Repräsentationsaufwand
+  bewirtung_voll: "7840", // Verschiedene betriebliche Aufwendungen (Verpflegung ohne Repräsentation)
   werbung: "7650", // Werbung
   fortbildung: "7770", // Aus- und Weiterbildung
   versicherung: "7700", // Versicherungen
@@ -79,6 +83,8 @@ export const accountingExportSettingsSchema = z.object({
   /** Kreditoren: one collective Personenkonto (suppliers have no numbers in nesev) */
   creditorAccount: account,
   bankAccount: account,
+  /** Privatanteile of expenses (Privatentnahme) */
+  privateAccount: account,
   symbols: z.object({ invoice: symbol, creditNote: symbol, expense: symbol, bank: symbol }),
   encoding: z.enum(BMD_ENCODINGS),
 });
@@ -91,6 +97,7 @@ export const DEFAULT_ACCOUNTING_EXPORT_SETTINGS: AccountingExportSettings = {
   debtorPerClient: false,
   creditorAccount: "33000",
   bankAccount: "2800",
+  privateAccount: "9600", // Privatentnahmen
   symbols: { invoice: "AR", creditNote: "GU", expense: "ER", bank: "BK" },
   encoding: "windows-1252",
 };
@@ -114,6 +121,7 @@ export function resolveAccountingExportSettings(stored: unknown): AccountingExpo
     debtorPerClient: pick(z.boolean(), s.debtorPerClient, d.debtorPerClient),
     creditorAccount: pick(account, s.creditorAccount, d.creditorAccount),
     bankAccount: pick(account, s.bankAccount, d.bankAccount),
+    privateAccount: pick(account, s.privateAccount, d.privateAccount),
     symbols: {
       invoice: pick(symbol, sym.invoice, d.symbols.invoice),
       creditNote: pick(symbol, sym.creditNote, d.symbols.creditNote),

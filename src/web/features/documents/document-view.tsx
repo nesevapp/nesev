@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BellRing, Copy, Download, Eye, FileOutput, MoreHorizontal, ReceiptText } from "lucide-react";
 import { toast } from "sonner";
-import { formatDate, todayIso } from "@shared/dates";
+import { formatDate } from "@shared/dates";
 import { ALLOWED_STATUS_ACTIONS, STATUS_ACTION_LABELS, type StatusAction } from "@shared/documents";
 import { formatBp, formatCents, formatQuantity } from "@shared/money";
 import { TAX_MODE_LABELS, taxNoteFor } from "@shared/tax";
@@ -24,8 +24,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { InvoicePayments } from "@/features/bank/components/invoice-payments";
 import { InvoiceReminders, useRemindAndOpen } from "@/features/reminders/components/invoice-reminders";
 import {
@@ -39,7 +37,9 @@ import {
 import { ActionBar, useDeriveAndOpen } from "./components/action-bar";
 import { DocumentRelations } from "./components/document-relations";
 import { EInvoiceDownloadButton } from "./components/einvoice-download";
-import { StatusBadge } from "./components/status-badge";
+import { MarkPaidDialog } from "./components/mark-paid-dialog";
+import { ImportedBadge, StatusBadge } from "./components/status-badge";
+import { ImportedDocumentNote } from "@/features/document-import/imported-document";
 import { TotalsPanel } from "./components/totals-panel";
 import { cityLine, DOC_CONFIG } from "./config";
 
@@ -47,11 +47,13 @@ import { cityLine, DOC_CONFIG } from "./config";
 export function DocumentView({ doc }: { doc: Document }) {
   const config = DOC_CONFIG[doc.type];
   const { data: settings } = useQuery(settingsQuery);
-  const changeStatus = useChangeDocumentStatus();
+  const changeStatus = useChangeDocumentStatus({
+    onSuccess: () => toast.success("Status aktualisiert"),
+    onError: (err) => toast.error(apiErrorMessage(err)),
+  });
   const derive = useDeriveAndOpen();
   const remind = useRemindAndOpen();
   const [paidOpen, setPaidOpen] = useState(false);
-  const [paidAt, setPaidAt] = useState(todayIso());
   const [resetOpen, setResetOpen] = useState(false);
   const { data: payments } = useQuery({ ...documentPaymentsQuery(doc.id), enabled: doc.type === "invoice" });
 
@@ -62,24 +64,15 @@ export function DocumentView({ doc }: { doc: Document }) {
   const hasDiscount = doc.items.some((i) => i.discountBp);
   const busy = changeStatus.isPending || derive.isPending || remind.isPending;
 
-  const runAction = (action: StatusAction, opts: { paidAt?: string; removeAllocations?: boolean } = {}) =>
+  const runAction = (action: StatusAction, opts: { removeAllocations?: boolean } = {}) =>
     changeStatus.mutate(
       { id: doc.id, json: { action, ...opts } },
-      {
-        onSuccess: () => {
-          setPaidOpen(false);
-          setResetOpen(false);
-          toast.success("Status aktualisiert");
-        },
-        onError: (err) => toast.error(apiErrorMessage(err)),
-      },
+      { onSuccess: () => setResetOpen(false) },
     );
 
   const onAction = (action: StatusAction) => {
-    if (action === "paid") {
-      setPaidAt(todayIso());
-      setPaidOpen(true);
-    } else if (action === "unpaid" && payments && payments.payments.length > 0) {
+    if (action === "paid") setPaidOpen(true);
+    else if (action === "unpaid" && payments && payments.payments.length > 0) {
       // bank allocations cover it: resetting only makes sense together with them
       setResetOpen(true);
     } else runAction(action);
@@ -91,12 +84,16 @@ export function DocumentView({ doc }: { doc: Document }) {
     <Page
       title={
         <span className="flex items-center gap-3">
-          {config.singular} <span className="tabular">{doc.number}</span>
+          {config.title} <span className="tabular">{doc.number}</span>
           <StatusBadge status={doc.status} overdue={doc.overdue} />
+          {doc.source === "import" && <ImportedBadge />}
         </span>
       }
       description={<DocumentRelations doc={doc} />}
     >
+      {doc.source === "import" && (
+        <ImportedDocumentNote documentId={doc.id} number={doc.number} externalInvoicePaid={doc.externalInvoicePaid} title={doc.title} />
+      )}
       <section className="grid gap-x-10 gap-y-6 border-b pb-8 md:grid-cols-2">
         <div className="text-sm">
           <div className="mb-1 text-xs text-muted-foreground">Kunde</div>
@@ -122,7 +119,7 @@ export function DocumentView({ doc }: { doc: Document }) {
           )}
         </div>
         <dl className="grid grid-cols-[max-content_1fr] content-start gap-x-6 gap-y-1.5 text-sm">
-          <Meta label={`${config.singular}sdatum`} value={formatDate(doc.issueDate)} />
+          <Meta label={config.dateLabel} value={formatDate(doc.issueDate)} />
           {doc.type === "invoice" && (
             <Meta label="Fällig am" value={formatDate(doc.dueDate)} className={doc.overdue ? "text-danger" : undefined} />
           )}
@@ -209,7 +206,8 @@ export function DocumentView({ doc }: { doc: Document }) {
             PDF herunterladen
           </a>
         </Button>
-        {doc.type !== "offer" && doc.number && <EInvoiceDownloadButton documentId={doc.id} number={doc.number} />}
+        {/* imported invoices: issued by the earlier tool, no e-invoice from nesev's data */}
+        {doc.type !== "offer" && doc.number && doc.source !== "import" && <EInvoiceDownloadButton documentId={doc.id} number={doc.number} />}
         {/* follow-ups and secondary status actions, so the bar stays one row */}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -233,7 +231,7 @@ export function DocumentView({ doc }: { doc: Document }) {
             {doc.type === "invoice" && (
               <DropdownMenuItem onSelect={() => derive.run(doc, "credit-note")}>
                 <ReceiptText />
-                Gutschrift erstellen
+                Storno / Gutschrift erstellen
               </DropdownMenuItem>
             )}
             <DropdownMenuItem onSelect={() => derive.run(doc, "duplicate")}>
@@ -255,42 +253,7 @@ export function DocumentView({ doc }: { doc: Document }) {
         )}
       </ActionBar>
 
-      <Dialog open={paidOpen} onOpenChange={setPaidOpen}>
-        <DialogContent className="sm:max-w-sm">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (paidAt) runAction("paid", { paidAt });
-            }}
-          >
-            <DialogHeader>
-              <DialogTitle>Als bezahlt markieren</DialogTitle>
-              <DialogDescription>
-                {doc.number} · {formatCents(doc.grossCents)}
-              </DialogDescription>
-            </DialogHeader>
-            <div className="grid gap-2 py-4">
-              <Label htmlFor="paid-at">Zahlungsdatum</Label>
-              <Input
-                id="paid-at"
-                type="date"
-                value={paidAt}
-                onChange={(e) => setPaidAt(e.target.value)}
-                className="tabular"
-                autoFocus
-              />
-            </div>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setPaidOpen(false)}>
-                Abbrechen
-              </Button>
-              <Button type="submit" disabled={!paidAt || changeStatus.isPending}>
-                Bezahlt
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+      {paidOpen && <MarkPaidDialog invoice={doc} onClose={() => setPaidOpen(false)} />}
 
       <Dialog open={resetOpen} onOpenChange={setResetOpen}>
         <DialogContent className="sm:max-w-md">

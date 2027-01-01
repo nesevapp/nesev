@@ -9,7 +9,7 @@ import { calcTotals } from "../../shared/totals";
 import type { DbOrTx } from "../db/client";
 import { clients, documentItems, documents, type Document } from "../db/schema";
 import { DATA_DIR } from "../lib/paths";
-import { documentPdfFileName, renderDocumentPdfWith } from "./pdf";
+import { documentPdfFileName, ImportedPdfMissingError, renderDocumentPdfWith } from "./pdf";
 
 // CSV for the accountant, tuned for Excel with Austrian locale:
 // UTF-8 with BOM, ";" separator, CRLF line endings, decimal comma without thousands separator,
@@ -258,6 +258,11 @@ async function frozenPdfFile(pdfPath: string | null) {
   return (await file.exists()) ? file : null;
 }
 
+const skipImported = (err: unknown): null => {
+  if (err instanceof ImportedPdfMissingError) return null;
+  throw err;
+};
+
 /**
  * ZIP with the documents CSV plus one PDF per document (frozen PDF, or a fresh render when missing):
  *   belege-2026-Q3.csv
@@ -275,7 +280,9 @@ export async function documentsZip(
   };
   for (const doc of docs) {
     const frozen = await frozenPdfFile(doc.pdfPath);
-    const bytes = frozen ? new Uint8Array(await frozen.arrayBuffer()) : await render(doc.id);
+    const bytes = frozen ? new Uint8Array(await frozen.arrayBuffer()) : await render(doc.id).catch(skipImported);
+    // an imported invoice whose original PDF is missing: never rendered, left out (the summary counts it as missing)
+    if (!bytes) continue;
     // PDFs are already compressed; store them as-is.
     files[`pdfs/${documentPdfFileName(doc)}`] = [bytes, { level: 0 }];
   }

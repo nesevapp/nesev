@@ -6,6 +6,7 @@ import { bankRoutes } from "@/features/bank/routes";
 import { clientsRoutes } from "@/features/clients/routes";
 import { dashboardRoutes } from "@/features/dashboard/routes";
 import { documentsRoutes } from "@/features/documents/routes";
+import { documentImportRoutes } from "@/features/document-import/routes";
 import { assetsRoutes } from "@/features/assets/routes";
 import { expensesRoutes } from "@/features/expenses/routes";
 import { fixedCostsRoutes } from "@/features/fixed-costs/routes";
@@ -23,6 +24,7 @@ import { templatesRoutes } from "@/features/templates/routes";
 // import above and one entry here.
 const routeTree = rootRoute.addChildren([
   ...dashboardRoutes,
+  ...documentImportRoutes,
   ...documentsRoutes,
   ...remindersRoutes,
   ...recurringRoutes,

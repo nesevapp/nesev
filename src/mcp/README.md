@@ -18,7 +18,7 @@ NESEV_DATA_DIR=/tmp/nesev-mcp bun run mcp     # against another data dir
 |---|---|---|
 | `NESEV_DATA_DIR` | the app's data dir | same resolution as the server (`src/server/lib/data-location.ts`): this variable, else the folder chosen in nesev's first-start setup, else `<checkout>/data` if it holds a database. Without any of them the MCP server refuses to start: start nesev once and choose a folder. |
 | `NESEV_CONFIG_DIR` | OS config dir | where the setup's `config.json` is read from (see [.env.example](../../.env.example)) |
-| `PORT` | `3998` | port of your nesev server; the two URLs below default to it |
+| `PORT` | the running server, else `3998` | port of your nesev server; the two URLs below default to it. Unset, they follow the server currently running on the same data dir (its `server.json`, e.g. the desktop app on 3997), else 3998 |
 | `NESEV_WEB_URL` | `http://localhost:$PORT` | base for the web links in tool results. In development set it to the Vite URL (e.g. `http://localhost:5173`) |
 | `NESEV_API_URL` | `http://127.0.0.1:$PORT` | the running nesev server, used only by `queue_receipt_analysis` |
 

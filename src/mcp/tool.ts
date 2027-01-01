@@ -2,6 +2,7 @@ import type { McpServer, StandardSchemaWithJSON, ToolAnnotations } from "@modelc
 import { join } from "node:path";
 import type { z } from "zod";
 import { DEFAULT_PORT } from "../server/lib/app-files";
+import { pidAlive, readInstance } from "../server/lib/instance";
 import { DATA_DIR } from "../server/lib/paths";
 import { TOOL_GROUP_META, type ToolGroup } from "../shared/chat";
 import { type Api, ApiError, api, createApi } from "./api";
@@ -29,14 +30,32 @@ export interface ToolContext {
 export const DEFAULT_WEB_URL = `http://localhost:${DEFAULT_PORT}`;
 export const DEFAULT_API_URL = `http://127.0.0.1:${DEFAULT_PORT}`;
 
-export function createContext(env: Record<string, string | undefined> = process.env): ToolContext {
+/** The nesev server running on this data dir right now (its server.json, lib/instance.ts), if any. */
+function runningServer(): { url: string; ui: boolean } | null {
+  const info = readInstance(DATA_DIR);
+  return info?.url && pidAlive(info.pid) ? { url: info.url, ui: info.ui } : null;
+}
+
+/**
+ * NESEV_WEB_URL / NESEV_API_URL, else PORT, else the server currently running on the same data dir (the desktop app
+ * listens on a random port), else the default port. Looked up per use, so a server started later is found too.
+ */
+export function createContext(env: Record<string, string | undefined> = process.env, running = runningServer): ToolContext {
   const port = env.PORT?.trim();
-  const base = (env.NESEV_WEB_URL?.trim() || (port ? `http://localhost:${port}` : DEFAULT_WEB_URL)).replace(/\/+$/, "");
+  const trim = (url: string) => url.replace(/\/+$/, "");
+  // web links only to a server that serves the web app (`bun run dev` serves just the API; its UI is Vite's)
+  const runningUi = () => {
+    const r = running();
+    return r?.ui ? r.url.replace("//127.0.0.1:", "//localhost:") : null;
+  };
+  const webBase = () => trim(env.NESEV_WEB_URL?.trim() || (port ? `http://localhost:${port}` : (runningUi() ?? DEFAULT_WEB_URL)));
   return {
     api,
-    webUrl: (path) => `${base}${path.startsWith("/") ? path : `/${path}`}`,
+    webUrl: (path) => `${webBase()}${path.startsWith("/") ? path : `/${path}`}`,
     dataPath: (relative) => join(DATA_DIR, relative),
-    apiUrl: (env.NESEV_API_URL?.trim() || (port ? `http://127.0.0.1:${port}` : DEFAULT_API_URL)).replace(/\/+$/, ""),
+    get apiUrl() {
+      return trim(env.NESEV_API_URL?.trim() || (port ? `http://127.0.0.1:${port}` : (running()?.url ?? DEFAULT_API_URL)));
+    },
     inServer: false,
   };
 }

@@ -13,9 +13,11 @@ Contents: [Server, data dir and first start](#server-data-dir-and-first-start) �
 [Core rules](#core-rules) · [Clients & articles](#clients--articles) · [PDFs & designer](#pdfs--designer) ·
 [E-invoices](#e-invoices) · [Dashboard](#dashboard) · [Reminders](#reminders-mahnwesen) ·
 [Recurring invoices, Fixkosten & forecast](#recurring-invoices-fixkosten--forecast) · [Expenses](#expenses-ausgaben) ·
-[Receipt OCR](#receipt-ocr) · [Taxes](#taxes) · [Fixed assets / AfA](#fixed-assets--afa) · [Bank](#bank) ·
+[Receipt OCR](#receipt-ocr) · [Taxes](#taxes) · [Filed periods](#filed-periods-lock) ·
+[Jahresabschluss](#jahresabschluss-year-end) · [Fixed assets / AfA](#fixed-assets--afa) · [Bank](#bank) ·
 [Frontend SDK](#frontend-sdk) · [Search & shortcuts](#search--shortcuts) · [Guided tour](#guided-tour) ·
-[Data, export & backups](#data-export--backups) · [Security](#security) · [Background service](#background-service-macos)
+[Data, export & backups](#data-export--backups) · [Security](#security) · [Background service](#background-service-macos) ·
+[Desktop app](#desktop-app-macos)
 
 ---
 
@@ -24,8 +26,11 @@ Contents: [Server, data dir and first start](#server-data-dir-and-first-start) �
 - **One port.** `PORT` (default **3998**, `DEFAULT_PORT` in `src/server/lib/app-files.ts`) is used everywhere: the
   production server serves the API and the built SPA on it, the Vite dev server (5173 or the next free port) proxies
   `/api` to it, the service installer and the MCP server's `NESEV_API_URL` / `NESEV_WEB_URL` defaults follow it.
-  The server listens on `127.0.0.1` unless `NESEV_HOST` says otherwise.
-- **Entry split.** `src/server/index.ts` only resolves the data dir and starts listening. With a data dir it
+  The server listens on `127.0.0.1` unless `NESEV_HOST` says otherwise. The desktop app's server uses **3997**
+  (see [Desktop app](#desktop-app-macos)).
+- **Entry split.** `src/server/index.ts` only resolves the data dir and starts listening: it exports
+  `startServer(port | ports[])` (first free port of the list; 0 = any) and calls it itself when it is the main module
+  (`bun run dev`, `bun start`); the CLI (`nesev start` / `desktop`) calls the same function. With a data dir it
   dynamically imports `src/server/main.ts`, which opens the DB (migrations run here), adds the SPA fallback in
   production and starts the background work: daily backups, the recurring-invoice scheduler, PDF re-freeze, the
   Belege-Eingang scanner, receipt-queue recovery and llama-server orphan reaping. `src/server/app.ts` (the Hono app,
@@ -49,13 +54,29 @@ Contents: [Server, data dir and first start](#server-data-dir-and-first-start) �
   writes the config file and loads `main.ts` in-process, no restart. `POST /api/setup/restore` does the same from a
   backup (`restoreIntoEmptyDir`). A configured folder without `nesev.db` (moved, drive not connected) counts as not
   set up: the setup names it (`missingDataDir`) instead of the app silently creating empty books.
+- **One server per data dir** (`lib/instance.ts`), for every mode (dev, `bun start`, `nesev start`, service,
+  desktop): right after the data dir is resolved, before a staged restore is applied or the DB opened, the server
+  claims `<data dir>/server.json` (`{pid,url,port,version,shell,ui,startedAt}`, created with O_EXCL; the URL is
+  filled in once it listens; `ui` is false for `bun run dev`, which serves only the API) and removes it on exit, SIGINT/SIGTERM/SIGHUP or the export route's restart. An entry is live
+  if its pid is alive **and** its URL answers `/api/setup/status` as nesev for the same folder. Stale (overwritten)
+  means only: dead pid, connection refused, another program on the port, or a nesev for another folder; a live pid
+  whose probe times out (busy event loop) is retried and then counts as live, never as stale; the own pid is never a conflict (`bun --hot` re-runs the module). A
+  second server stops with „nesev läuft bereits mit diesem Datenordner auf <url>“; `nesev open` opens that URL
+  instead, `nesev desktop` attaches to it (not to a dev server without UI: error instead), and the setup refuses such a
+  folder (409; the setup claims the folder before it writes the config, the DB marker or a restored backup, rolls
+  back if loading fails, and answers concurrent requests with 409). The background service (`NESEV_SERVICE=1`)
+  doesn't exit on a conflict (launchd/systemd would restart it every 10 s) but waits, checking every 10 s, and starts
+  once the owner is gone. A starting server (no URL yet) is waited for up to 30 s. Servers of nesev ≤ 0.1.3 write no `server.json` and aren't detected. The stdio MCP
+  server isn't part of the lock (it shares the DB through WAL as before), but it uses the running server's URL from
+  `server.json` for links and `NESEV_API_URL` when neither those variables nor `PORT` are set.
 - **Shipped files vs. data.** `lib/app-files.ts` locates what ships with nesev (migrations, fonts, `dist/web`);
   `lib/paths.ts` the user's data (`DATA_DIR`, `ASSETS_DIR`, `PDFS_DIR`, `RECEIPTS_DIR`, `DB_PATH`; `NESEV_DB`
   overrides the database file). Without a resolved dir, `DATA_DIR` is only a placeholder: `db/index.ts` refuses to
   open a database (nothing is ever written there), and the MCP server refuses to start before the setup.
 - **Release binary.** `scripts/build-binary.ts` compiles `src/cli/main.ts` with the shipped files embedded; at start
-  they are extracted once per build to the cache dir and `NESEV_APP_ROOT` points `APP_ROOT` there. Details:
-  [releasing.md](releasing.md).
+  they are extracted once per build to the cache dir and `NESEV_APP_ROOT` points `APP_ROOT` there. It is built with
+  `--no-compile-autoload-dotenv --no-compile-autoload-bunfig`, so a `.env` or `bunfig.toml` (whose `preload` would
+  run code) in the folder it's started from is ignored. Details: [releasing.md](releasing.md).
 
 ## Core rules
 - **Units:** money in integer cents, quantity in milli-units (1000 = 1), rates in basis points (2000 = 20 %). Dates
@@ -83,9 +104,25 @@ Contents: [Server, data dir and first start](#server-data-dir-and-first-start) �
   - Offer: draft → final → sent → accepted / declined.
   - Invoice: draft → final → sent → paid. Overdue is derived from the due date.
   - Credit note: draft → final.
-- **Finalize** = one transaction that assigns a gapless number (`AN-`, `RE-`, `GS-`, `MA-`, `ER-YYYY-NNNN` via
-  `nextNumber()`), freezes client and seller snapshots and locks the document. Afterwards the PDF is frozen to
-  `<data dir>/pdfs`. Corrections only via credit notes, which store positive amounts.
+- **Finalize** = one transaction that assigns a gapless number via `nextNumber()` in the type's format (see
+  Nummernkreise below; default `AN-`, `RE-`, `GS-`, `MA-`, `ER-YYYY-NNNN`), freezes client and seller snapshots and
+  locks the document. Afterwards the PDF is frozen to `<data dir>/pdfs`. Corrections only via credit notes, which
+  store positive amounts.
+- **Nummernkreise** (`src/shared/numbering.ts`, `lib/numbering.ts`, Einstellungen → Belege → Nummernkreise,
+  `GET/PUT /api/settings/numbering?year=`):
+  - A pattern per numbered type (offer, invoice, credit note, reminder, expense) with `{JJJJ}`, `{JJ}`, `{N}` and
+    `{NN}`…`{NNNNNN}` (zero-padded, wider numbers grow), e.g. `RE-{N}/{JJJJ}` → RE-16/2026. Exactly one number and at
+    least one year placeholder (sequences restart every year), literals A–Z a–z 0–9 `- / . _ #`, max 40 characters,
+    different patterns per type. `settings.numberFormats` stores only non-default patterns.
+  - Next number per (type, year) = `number_sequences.lastNumber + 1`. Raising it is always allowed (to continue
+    another tool's series); lowering only down to one above the highest existing number of that type and year (read
+    with the new, the previous and the default pattern; offers, invoices and credit notes share the number column,
+    so an imported storno RE-8/2026 counts for the invoice series).
+  - `nextNumber()`/`peekNextNumber()` read the pattern inside the transaction and skip numbers already in use
+    (imported invoices, another document type of the same shape: `documents.number` has one unique index across
+    offers, invoices and credit notes), so finalizing never fails on the index; nesev's own sequence stays gapless.
+    Finalized numbers never change; a new pattern applies from the next number.
+  - File names replace `/` (frozen PDF and download `RE-16_2026.pdf`); the payment QR code carries the number as is.
 - **Conversions:** offer → invoice (any status; marks the offer accepted), invoice → credit note, duplicate.
 
 ## Clients & articles
@@ -113,6 +150,12 @@ Contents: [Server, data dir and first start](#server-data-dir-and-first-start) �
     „Zahlen mit Code“ (`settings.paymentQr`) is off; designer previews always show it. Caption „Zahlen mit Code“
     under the code; `epcQr` / `epcQrLabel` are placeable designer variables (group Zahlung).
 - Frozen PDFs are never re-rendered. Documents have no currency field: everything is EUR.
+- Credit notes appear to the customer as **Stornorechnung** (heading, „Storno-Nr.“, „Storno zu Rechnung“,
+  „Stornobetrag“, default title „Storno zu Rechnung RE-…“): under § 11 Abs. 8 UStG a „Gutschrift“ is self-billing by
+  the customer. In the app the section stays „Gutschriften“ (action „Storno / Gutschrift erstellen“); e-invoice type
+  codes are unchanged, and PDFs frozen earlier keep their wording. Imported invoices (below)
+  are never rendered at all: the refreeze skips them, rendering returns 409, exports leave out one whose PDF is
+  missing, and they get no e-invoice.
 
 ## E-invoices
 `lib/einvoice/`, `services/einvoice.ts`, `/api/einvoice`.
@@ -160,22 +203,70 @@ Contents: [Server, data dir and first start](#server-data-dir-and-first-start) �
   write-off counts in its month. The current year's expense column is stacked (receipts + AfA in its own shade
   `--chart-afa`, legend „davon AfA“); the API returns `monthly[].afaCents` / `previousAfaCents`.
 - **Kleinunternehmergrenze** (shown only when the Steuerstatus is Kleinunternehmer on some day of the selected year;
-  `shared/small-business.ts`, `services/small-business.ts`): a card with the gross turnover of the year (non-draft
+  `shared/small-business.ts`, `services/small-business.ts`): a card with the net turnover of the year (non-draft
   invoices − credit notes) against € 55.000, markers at € 55.000 and € 60.500.
-  - Rules since 2025 (§ 6 Abs. 1 Z 27 UStG, usp.gv.at): limit € 55.000 gross in the previous and the current year; up
+  - Rules since 2025 (§ 6 Abs. 1 Z 27 UStG, usp.gv.at): limit € 55.000 in the previous and the current year; up
     to 10 % over (≤ € 60.500) the current year stays exempt but the next one isn't; above € 60.500 the exemption ends
     with the invoice that crosses it (the card names its service date).
   - Colours: amber from 80 %, orange in the tolerance band, red when exceeded or when the previous year was over
     € 55.000. The current year shows a projection with draft invoices and the remaining runs of active recurring
     invoices until 31.12.
+  - One figure for dashboard, U 1 and year end (`smallBusinessNetTurnover`): without VAT (§ 4 Abs 10 UStG); exempt invoices
+    count in full.
   - **Counted by the time of supply (Leistungszeitpunkt):** end of the service period → its start → invoice date, for
     every Kleinunternehmer regardless of Soll/Ist; even with Istbesteuerung the payment date doesn't matter for the
     limit (Forvis Mazars newsletter 09/2025 citing the VwGH; BFG RV/5100868/2012; kapas.at and prh-stb.at articles
     on the Umsatzgrenze). Credit notes subtract by their own issue date. Recurring runs in the projection count by
     the end of the period they cover.
-  - A line „davon bereits eingegangen“ shows the paid part (invoices marked paid: gross − credit notes; otherwise bank
+  - A line „davon bereits eingegangen“ shows the paid part (invoices marked paid: all but the credit notes; otherwise bank
     allocations via `invoicePaymentStates`, capped at what is due). The hint text says that not every turnover
     counts (Hilfsgeschäfte …) and that this is a planning aid, not tax advice.
+
+## Invoice import (earlier invoices from PDF)
+`services/document-import*.ts`, `/api/document-imports`, `/invoices/import` („Importieren“ on the invoice list). For
+users switching from another tool mid-year, so the year's figures (UVA, ZM, EAR, dashboard, Kleinunternehmergrenze)
+are complete.
+- **Upload** stages PDFs (≤ 20 MB) to `<data dir>/imports/<sha12>-<name>.pdf` (`document_imports`, deduped by
+  sha256; a dismissed file comes back on re-upload) and never analyses.
+- **Analysis** only on explicit action („Analysieren“, „Hochladen + analysieren“): one worker at a time, interrupted
+  runs recovered at start (`main.ts`), 2 attempts. Pipeline: PDF text layer → Apple Vision OCR (scans) → rules +
+  the local model through the llama lease (owner „ocr“, text mode, ≥ 16k context) with its own prompt and schema for
+  an **outgoing** invoice (the user is the seller). Own name, UID and IBAN are dropped from the client, as are UIDs or
+  e-mails not in the text and an invented subject or service period; the tax mode comes from the notes, the printed
+  VAT and the client. The lines must reproduce the printed totals through `calcTotals`; otherwise the fallback is one
+  line per tax rate („Leistungen lt. Rechnung <Nr>“).
+- **Review** (`/invoices/import/$id`): the PDF next to a prefilled form with confidence dots; existing client (UID,
+  then name) or „Neuen Kunden anlegen“; tax mode, line items, „berechnet / laut PDF / Differenz“ (a gross difference
+  blocks the import unless confirmed, checked on the server too), „Bereits bezahlt am“; then the next PDF.
+- **Import** = one transaction: a finalized invoice with `source = "import"`, the number verbatim (unique across all
+  documents, else 409), the client snapshot as printed, the seller snapshot from the settings, cached totals, paid
+  through the same path as „Als bezahlt markieren“, and the original PDF as frozen PDF (`pdfs/import-<number>.pdf`,
+  `/` replaced). It never calls `nextNumber()`; `nextNumber()` skips numbers already in use, so imported RE-1/2026 …
+  RE-15/2026 with the pattern `RE-{N}/{JJJJ}` make the next invoice RE-16/2026. Numbers in another shape (e.g.
+  „2026-015“) don't block the own series: the import page shows the highest imported number and links to
+  Nummernkreise.
+- **Adjustment lines** after the item subtotal (Refundierung, Rabatt, Nachlass, abzüglich Anzahlung …) are items
+  with a negative amount. When the lines don't reproduce the totals, rule repairs run without the model (a quantity
+  read as 1 taken from the line total; a negative line between the subtotal and the net total added as an item,
+  also when label and amount are split over two text lines) and are kept only if the totals then match exactly;
+  they are marked amber in the review.
+- **Stornos** (Stornorechnung, Rechnungskorrektur, Gutschrift headings or negative totals, plus the referenced
+  invoice number) become credit notes with positive amounts and their verbatim number, which may be in the invoice
+  series (e.g. RE-8/2026; `nextNumber()` skips it, and Nummernkreise count it):
+  - referenced invoice in nesev → linked (`parentId`), client snapshot and tax mode from the invoice, the same checks
+    as `checkCreditNote` (tax mode, not more than the invoice's gross, not before the invoice), the invoice is settled
+    like by a finalized credit note; undoing the storno re-settles it;
+  - referenced invoice outside nesev (e.g. last year's from the old tool) → standalone credit note (no `parentId`),
+    client and tax mode from the form, title „Storno zu Rechnung <Nr>“, revenue reduced in its own period. The user
+    must state whether that invoice was paid (`documents.externalInvoicePaid`): paid → the storno reduces EAR and
+    Ist-UVA at its date; not paid → no EAR/Ist effect, only the Soll-UVA is corrected. Change it by undoing and
+    re-importing. If the number is a finalized invoice in nesev, the storno must be linked.
+- Imported invoices carry an „Importiert“ badge and otherwise behave like finalized ones (reports, reminders, credit
+  notes, bank matching). „Import rückgängig machen“ names asset sales that lose the invoice (`undoWarnings`) and deletes the invoice while no credit note, reminder or bank
+  allocation references it; the PDF goes back to staging („analyzed“). A client created by the import stays.
+- Limits: cent differences when the old tool rounded VAT per line (import only with the confirmation), embedded
+  ZUGFeRD XML is not read, text is cut at 14k characters, no multi-page or non-EUR tests; one storno refers to one
+  invoice, and a reference written differently from the stored number („7/2026“ vs. „RE-7/2026“) is picked by hand.
 
 ## Reminders (Mahnwesen)
 - Levels are configurable (default: Zahlungserinnerung €0, 1. Mahnung €10, 2./letzte Mahnung €20, each +7 days). The
@@ -228,7 +319,20 @@ start, optional end, active, notes). They only feed the forecast; nothing is boo
 ## Expenses (Ausgaben)
 - Fields: supplier, UID, country, supplier invoice number, dates, VAT treatment (`domestic`, `reverse_charge`,
   `ig_acquisition`, `import`, `none`). Lines carry an EAR category, rate, stored tax (can be overridden to match the
-  receipt) and deductible share.
+  receipt), deductible share of the VAT (`deductibleBp`) and business share (`businessShareBp`, „Betr. %“).
+- **Privatanteil** (`splitExpenseLine` in `src/shared/expenses.ts`): with s = business share, d = deductible share and
+  full = net + tax (net for „ohne USt“, the self-assessed tax for RC / ig. Erwerb):
+  - Vorsteuer = round(tax × d × s), one rounding; 0 for Kleinunternehmer and „ohne USt“. Self-assessed tax stays owed
+    in full (KZ 057/072), only the deductible part (KZ 066/065) is scaled.
+  - Expensed lines: Privatanteil = round(full × (1 − s)), Betriebsausgabe = full − Vorsteuer − Privatanteil (the
+    parts add up exactly). Internet 60 € gross at 50 %: Vorsteuer 5, Betriebsausgabe 25, privat 30.
+  - `anlagen` lines are capitalized in full (net + tax × (1 − d), share ignored); their private part is only the
+    private VAT, round(tax × d) − Vorsteuer. The share goes to the asset (see Fixed assets).
+  - `grossCents`, bank matching and open amounts are unaffected. The private part is not an expense: EAR lists it
+    under „Privatanteile (keine Betriebsausgabe)“, BMD books it to the Privatkonto. Under 10 % business use with
+    Vorsteuer the editor hints at § 12 Abs 2 (no enforcement).
+  - The editor suggests the supplier's latest share per category for new lines and category changes
+    (`GET /api/expenses/suppliers/shares?name=`); the GWG limit is checked on the full cost.
 - `grossCents` = amount payable to the supplier. For reverse charge / ig. Erwerb that equals net, and the
   self-assessed tax is owed and deductible (see the header of `src/shared/expenses.ts`).
 - Receipts (PDF/JPG/PNG/WebP, ≤ 20 MB) go to `<data dir>/receipts/<year>/`. Dropping several files creates
@@ -328,15 +432,46 @@ start, optional end, active, notes). They only feed the forecast; nothing is boo
 - **UVA:** month or quarter per settings; Ist- or Sollbesteuerung per the dated Steuerstatus (below). Mapped to the
   U30 Kennzahlen (000, 022/029/006/037, 016, 057/066, 070/072/065, 060, 061, 090 → 095). Each KZ opens the documents
   behind it and has a copy button. The due date is shown.
-- **ZM:** per EU client UID, the sum of reverse-charge services.
-- **EAR:** by payment date. Expenses grouped by category with an E1a suggestion, a warning for Bewirtung. Expense
-  lines with category `anlagen` are capitalized; instead the AfA of the year and the remaining book value of assets
-  disposed in the year come from the asset register under KZ 9130 (group "Anlagen", expandable; also in the CSV). A
+  KZ 095 = tax − (060 + 061 + 065 + 066) + 067 + 090: negative Vorsteuer is a plus in 067 (`zeroNegative` in `services/tax.ts`).
+  Under Ist a payment before the invoice's date counts at that date. Warnings, without changing figures: VAT of a supplier
+  abroad (`isForeignVatSuspect`), a change of the Kleinunternehmer status (KZ 063), credit notes without a matched refund.
+- **ZM:** per EU client UID, the sum of reverse-charge services, in the period of the service (`serviceDateOf`: end of the
+  service period → its start → invoice date; credit notes by their own date).
+- **EAR:** by payment date. Expenses grouped by category with an E1a suggestion. Costs are
+  net of the Privatanteil (pro rata through partial payments); the Privatanteile (per category, plus the
+  „AfA-Privatanteil (Anlagen)“ per asset) are listed separately, outside the Kennzahlen, and in the CSV. Expense
+  lines with category `anlagen` are capitalized; instead the AfA of the year (KZ 9130) and the remaining book value of
+  assets disposed in the year (scrapped → 9130, sold → 9210) come from the asset register (group "Anlagen",
+  expandable; also in the CSV). Proceeds of asset sales are income under KZ 9060, see
+  [Fixed assets](#fixed-assets--afa). A
   warning when an expense of the year has `anlagen` lines but no linked asset. Input VAT on assets stays deductible
   at once in the UVA.
+- **Payments and credit notes on the cash basis** (EAR, Ist-UVA; `invoiceCashEvents` in `services/tax.ts`): an
+  invoice, its credit notes, payments and refunds are walked through in date order. A payment takes its pro-rata slice,
+  per VAT rate, of what is open on that day; a credit note reduces what is open from its date on. So a later credit note
+  or payment never changes an earlier one (a filed quarter stays as filed), and the rest falls on later payments. What
+  a credit note credits beyond the open amount counts at its refund, else at its date. If it settles the invoice but
+  for another rate than the earlier part payment covered, the difference between the rates counts at the credit note's
+  date with an amount of 0 (1.000 € at 20 % + 1.000 € at 10 %, 1.200 € received in December, the 10 % item credited in
+  March: March gets +478,26 at 20 % and −521,74 at 10 %). Totals per rate are exactly invoice − credit notes.
+  Marked paid by hand, the open rest counts as received (the dialog says how much if the bank covers only a part), and a
+  refund matched afterwards changes nothing.
+- **Supplier credits** (expenses with a negative total) work like expenses with the sign turned: received when marked paid,
+  an inflow in the forecast until then, a negative open item in the EAR. The bank import can't match them (money coming in is
+  only matched to invoices).
+- **Gewinn laut EAR vs. steuerlicher Gewinn:** `EarReport.profitCents` = income − expenses. `corrections` = the
+  profit-increasing (positive) or -decreasing (negative) corrections of E1a section 5, one row per KZ;
+  `taxProfitCents` = after them. Shown on the page, in the CSV and in the assistant/MCP report.
+  - Bewirtung: a category with `incomeTaxDeductibleBp` below 100 % (`bewirtung`, 50 %) stays in full in expenses and
+    KZ 9200; the non-deductible half is the correction KZ 9280 (E1a 2025; Ausfüllhilfe Anm. 39/68; § 20 Abs 1 Z 3
+    EStG). Base: the Betriebsausgabe, i.e. with non-deductible VAT, without the Privatanteil. Vorsteuer stays full.
+  - `bewirtung_voll` „Bewirtung (100 %)“ is for meals without representation (own employees, part of the service
+    sold; EStR Rz 4817/4819): KZ 9230, no correction. Receipt analysis never suggests it (not even from the supplier's
+    history), the assistant only sets it when the user says so.
 - CSV export for each report.
 
 **Steuerstatus with valid-from dates** (`tax_status_periods`; `shared/tax-status.ts`, `services/tax-status.ts`,
+changes in `services/tax-status-write.ts`,
 `/api/tax-status`, Einstellungen → Belege → Umsatzsteuer → „Steuerstatus“):
 - Kleinunternehmer yes/no and Soll/Ist, one row per change („ab 01.01.2026: Regelbesteuert, Soll“), each valid until
   the next one. The first row is „von Beginn an“ (`0001-01-01`); it can be edited but not deleted. One table instead
@@ -344,10 +479,15 @@ start, optional end, active, notes). They only feed the forecast; nothing is boo
 - Rules: unique dates; Soll/Ist may only change on the first day of a UVA period (else 422); Kleinunternehmer may
   change on any day (mid-year loss of the exemption).
 - Reports load the history once (`loadTaxStatus` → `TaxStatusTimeline`) and ask it per date:
-  - Revenue: by the invoice's issue date; a credit note follows its invoice. After Ist → Soll a December Ist invoice
-    paid in January counts in January (at its payment), new invoices at their issue date; after Soll → Ist nothing is
-    counted twice (§ 17 Abs. 4 UStG). The UVA's „Besteuerung“ line = status at the period's first day;
-    `UvaReport.smallBusiness` = Kleinunternehmer on every day of the period (then the „keine UVA nötig“ box).
+  - Revenue: by the invoice's issue date; a credit note follows its invoice, so a change neither drops nor doubles
+    anything. **Known gap, Ist → Soll:** § 17 Abs 4 UStG taxes turnover from before the change that isn't paid yet in the
+    first Voranmeldungszeitraum after it; nesev still counts such an invoice at its payment. `basisChangeWarnings`
+    (`services/tax.ts`) names the invoices in the UVA of that period and the U 1 of that year (what is unpaid at its
+    end), and in a later period that contains their payment. A change that isn't on 1 January is accepted at the start
+    of any UVA period but gets a warning too. Soll → Ist needs nothing more (taxed at issue, not again at payment).
+    The UVA's „Besteuerung“ line = status at the period's first day; `UvaReport.smallBusiness` = Kleinunternehmer on
+    every day of the period; `required` = false only if nothing but exempt turnover is in it (then the „keine UVA
+    nötig“ box).
   - Expenses by their Belegdatum: no Vorsteuer in the UVA while Kleinunternehmer, gross cost in the
     EAR/dashboard/BMD export, gross asset cost in the asset prefill. EAR: `gross` = Kleinunternehmer all year,
     `mixed` = part of the year; income counts gross when the invoice was issued as Kleinunternehmer.
@@ -368,13 +508,75 @@ documentation for software vendors.
 - The BMF XSDs are not in the repo: bmf.gv.at content may be reprinted only non-commercially with attribution, which
   doesn't fit AGPL redistribution. `tax-xml.test.ts` downloads them on first run into
   `node_modules/.cache/nesev/finanzonline/` (or reads `NESEV_FINANZONLINE_XSD_DIR`) and validates with `xmllint`;
-  offline or without xmllint the schema checks are skipped with a warning.
+  offline or without xmllint the schema checks are skipped with a warning, except on CI (`CI` set): there they fail.
 - FASTNR = 9 digits (FA-Nr + StNr) parsed from the Steuernummer („12 345/6789“, check digit not verified). Zero KZ
   are omitted (except KZ 000), only 063/067/090 may be negative; 095 and the tax columns are computed by FinanzOnline.
 - Blocking checks (German, shown in the popover): missing/invalid Steuernummer, own UID for the ZM, unfinished
   period, > 5 years back, negative KZ, BMF plausibility sums (022+029+006+037 = 000−021−steuerfrei, 070/071/072…,
-  066 ≤ 057), ZM without lines, missing/AT/invalid client UIDs.
+  066 ≤ 057), asset sales without VAT rate or payment date, ZM without lines, missing/AT/invalid client UIDs.
+- Shared with the annual returns: `services/bmf-xml.ts` (elements, INFO_DATEN) and `services/vat-form.ts` (the Kennzahlen blocks and
+  the sum checks that U30 and U1 have in common).
 - The user uploads the file and checks the values; nesev transmits nothing.
+
+## Filed periods (lock)
+„Als abgegeben markieren“ (Steuern → UVA / ZM / Jahresabschluss) freezes the reported figures of a finished period in `tax_filings` and locks them. `services/tax-filings.ts`, `shared/tax-filings.ts`, `/api/tax-filings`, UI `features/tax/filing-panel.tsx`. nesev submits nothing itself.
+- **The lock goes by effect, not by date.** `guardFilings(db, write)` runs the write in a transaction, computes the figures of every active filing before and after (`computeUva` / `computeZm` / `computeEar` + `computeYearEnd` + `computeU1`) and rolls back with a 409 (`FilingLockError`, German text naming the period and a changed figure) if one moved. Notes, receipt files, a payment that doesn't count under Soll etc. stay possible. Compared with the live figures before the write, so an existing deviation doesn't block other work; a write that restores the reported figures is allowed. Without active filings it costs one SELECT. Nested guards leave the check to the outermost.
+- **One load per pass:** the reports take the database or a `TaxData` (`services/tax.ts`), which loads documents, payments, expenses, asset sales and the status on first use and keeps them. The lock creates one before the write and a new one after it, so its cost hardly grows with the number of filings (about 30 ms instead of 1.3 s for 122 filings over 1000 invoices and 1000 expenses). A `TaxData` never notices a write: create it for one pass of reading, never keep it across a write (another process may write too). What is derived from it is shared, so reports must not change it.
+- **Where:** in the service functions (expenses create/update/paid/delete, `finalizeDocument`, `changeStatus`, PDF import and its undo, bank match/unmatch, and `tax-status-write.ts`, `settings-write.ts`, `client-write.ts`) and in the routes for assets, year-end answers and for the document status with `removeAllocations`. The `*-write.ts` modules are apart from the reads because the lock computes figures that need those reads (tax status, settings, clients); a guard in the reading module would be an import cycle. For the same reason `tax-answers.ts` (year-end answers) doesn't import the lock. An expense created without lines skips the guard: it is in no report. MCP, assistant and schedulers use the same functions. **A new write that can change UVA/ZM/EAR figures must go through `guardFilings`**; `tax-filings-coverage.test.ts` lists every mutating route as guarded or why it can't matter, fails for a new one, and checks that each guarded route calls a guard or a service function that does. Callers with files touch them after the guard, or clean up when it throws. A restore replaces the whole database including its filings.
+- **Bank auto-match** never fails an import (`guardEach`: one transaction, a refused batch is rolled back to its savepoint and halved until only the refused matches are left out): matches that would change a filed period stay suggestions and are counted (`lockedMatches`; `locked` for POST /auto-match). A recurring invoice whose automatic finalize is refused stays a draft with the reason.
+- **Filing:** the period must be over, not actively filed and not overlapping another active filing of its kind (month in a filed quarter). `filedOn` lies after the period, not in the future, not before the previous filing. A UVA remembers the option "EU services in KZ 000/021" and is always recomputed with it.
+- **Only what was shown is frozen:** the page sends the figures it displays (`expected`, built by `uvaFigures` / `zmFigures` in `shared/tax-filings.ts` from the report; for the year the server sends them as `figures` of `GET /api/tax-years/:year`); if the server computes others, it answers 409 „Werte haben sich geändert, bitte neu prüfen.“ and the page refetches.
+- **ZM next to the UVA:** EU services aren't in the UVA, so a filed UVA alone doesn't stop a backdated EU invoice. `finalizeWarnings` says so when the UVA of its period is filed and no ZM is (`openZmWarning`, by the date that counts for the ZM), and an empty ZM can be confirmed as „Keine ZM nötig“, which locks the period. The same hint reaches documents finalized without that dialog: `warnings` of a PDF import, `warning` of a generated recurring invoice (and `zmWarning` in its list, for those the scheduler made after the UVA was filed), `finalizeHints` of the MCP document tools, and the assistant's confirmation question.
+- **„Korrigieren“** needs a reason and sets `reopenedAt`: the period is editable, the page shows reported vs. current per Kennzahl, filing again adds a row. Rows are never deleted. Filing or reopening can move **another** filing (the Gewinnfreibetrag to add back in KZ 9234 is the one the earlier year was filed with). That is never refused; `filingEffects` (`GET /api/tax-filings/effects`) does it in a transaction that is always rolled back, so both dialogs name the other filings before, and the result carries them as `affected`. If the figures of a filed period deviate without that (an update changed a calculation), the page shows a notice with the difference.
+- **Figures** are flattened to sections of entries (key, label, cents) and only compared in sections the frozen row has. So a later version can add a section to kind `year` (as the Jahresabschluss did with `yearResult`, `yearE1a`, `yearCorrections`, `yearAllowances`, `yearAssets`, the U 1 with `u1` and the E 1 with `e1`: extend `yearFigures()`) without old filings looking changed; such old filings don't lock the new values either.
+- **Answers** of kind `year` (`figures.answers`: income type, Branchenkennzahl, Mischbetrieb, business dates, method, waiver, Arbeitszimmer, § 109a income, number of employers) are frozen next to the amounts, with a value to compare and a German text to show; optional like the sections, and compared per key the filing has. Comparison rows for them carry `text` instead of cents. The yes/no questions about the E 1 file are left out: they are on no form nesev fills and can still be answered after filing.
+- MCP `get_tax_report` returns the filing state (`filing`); no tool files or reopens.
+
+## Jahresabschluss (year end)
+`/tax?tab=year` – from the EAR to the taxable profit of the E1a. Rules, sources and open points: [tax-notes.md](tax-notes.md#year-end-jahresabschluss).
+
+- **Parts:** `shared/tax-params.ts` (amounts, rates and limits per year, each with its source; `taxParams(year)` is `null` for a year without verified values, and nothing is taken from another year), `shared/schemas/tax-year.ts` (answers in `tax_years.data`; every field optional, missing = not answered; a PUT is a patch, `null` clears), `shared/year-end.ts` (`computeYearEnd(input)`, pure), `services/tax-answers.ts` (reads and writes the answers), `services/tax-years.ts` (loads EAR, answers, assets and earlier years), `/api/tax-years/:year`, UI `features/tax/year/` (one component per card, all fed by the same response).
+- **Result** (`YearEndReport`): `result` is a `MethodOutcome` with income, expenses, corrections and allowances as rows (`kz`, `label`, `amountCents`), `profitCents` → `correctedProfitCents` → `taxProfitCents`; `comparison` holds the same for every method; `questions` (scope `e1a` = needed for the result, `compare`, `e1`), `blockers` (to be done by hand, e.g. Arbeitszimmer KZ 9275), `warnings`, `complete` (no `e1a` question and no blocker). `taxAdvice` is the Steuerberatung that becomes a Sonderausgabe next to a flat rate (for the E1). Corrections are signed, allowances unsigned (9221/9227 reduce, 9234 increases). An unsupported year gives `{supported: false, reason}`. Forms and exports read this result and don't compute anything themselves.
+- **Order:** E1a section 4 (EAR + Arbeitsplatzpauschale, ergonomic furniture, half of the public transport pass) → section 5 (Investitionsfreibetrag 9276/9277/9344/9345, IFB taxed again 9337, Bewirtung 9280 …) → Gewinnfreibetrag on the corrected profit (9221, 9227; rounded down to the cent, `profitAllowance`), GFB taxed again 9234.
+- **Unanswered questions** never raise a deduction: without answers there is no Arbeitsplatzpauschale, without the job's income only the small one, without the rate of the Basispauschalierung the lower one.
+- **Allowances per asset** (`fixed_assets.allowance`: `ifb`, `ifb_eco`, `gfb`; rules in `shared/allowances.ts`): one per asset, claimed in the year of acquisition. Saving an asset that can't have it is a 422; what nesev can't check (car, software) is listed in the form. If the profit covers only part of the GFB, the earliest assets get it first; the part actually used per asset is in the register CSV and on the asset page (§ 10 Abs 7, § 11 Abs 6 EStG ask for it). A disposal within four years to the day taxes that part again; force majeure is an answer, forgotten when the disposal is undone or its kind or date changes. One function decides what the amount is (`allowanceOf` in `services/tax-years.ts` → `{cents, preliminary}` or unknown): the active filing of the year of acquisition (`yearAssets`), else computed, a GFB only if that year has revenue in nesev. Register and asset page show a preliminary amount (year not `complete`, or still running) as „vorläufig“; when a GFB is taxed again, a preliminary one is asked for instead. An entered amount (`recaptureIfbCents`/`recaptureGfbCents`) is the total for all assets of its kind, replaces the computed sum and only counts while something of its kind is taxed again.
+- **Methods:** actual costs unless the user picks the Basispauschalierung; the Kleinunternehmerpauschalierung is only compared (needs form E1a-K). Eligibility comes with reasons; `null` = depends on something nesev doesn't know. The Vorsteuerpauschale is an information line; the UVA always uses the actual Vorsteuer.
+- **Branchenkennzahl:** `shared/branches.ts` holds the official ÖNACE 2025 list (`BranchPicker`). New codes must be in it; an invalid stored one (ÖNACE 2008) becomes an open question.
+- **Lock:** answers and allowances run through `guardFilings`. The year is marked as filed here, not on the EAR tab.
+
+### Checklist
+Card „Bereit für den Jahresabschluss?“ at the top of the page: `yearChecklist(db, year)` (`services/year-checklist.ts`), `GET /api/tax-years/:year/checklist`. An expense deducted twice (see Beilage E 1a) is a todo with links to both records; Kleinunternehmer get a hint from 80 % of the Erwerbsschwelle on. Items are `todo`, `info` or `ok`, each with links to the records; only `todo` counts as open. `info` is for what nesev can't decide (payments around New Year, months without records, possible GWG): nothing is moved or changed. An empty account gets no todos. Drafts dated in the year are an `info`, and so is furniture next to the Arbeitsplatzpauschale (`home-furniture`). A year without amounts (`taxParams` null) always has a `todo` with the reason. A new check is one more item there plus a link target in `checklist-card.tsx`. The state of the UVA periods comes from `uvaPeriods()` in `services/u1.ts`, shared with the U 1: a period is not needed when a Kleinunternehmer had only exempt turnover in it, or when it lies outside the business dates and has no records; an unfiled period without figures inside them is an `info` (`uva-empty`).
+
+### Beilage E 1a
+Card „Beilage E 1a“: everything to type into FinanzOnline in form order. Rules and open points: [tax-notes.md](tax-notes.md#beilage-e-1a).
+
+- **Report:** `buildE1a()` (`shared/e1a-report.ts`, pure) turns the year-end result into an `E1aReport`: `header` (address, method, USt system, Branchenkennzahl, business year), `lines` (one per Kennzahl, 9040 and 9050 always) and `totals`, which FinanzOnline computes itself. `services/e1a.ts` loads the data and adds the records behind each Kennzahl, only where they add up to its amount (`computeEar(db, year, {sources: true})` lists the expenses per category).
+- **Signs:** `amountCents` is what goes into the field: income, expenses, 9221, 9227 and 9234 without sign, corrections (section 5) with minus when they reduce the profit. `effect` says how it counts.
+- **Checks:** `checkE1a()` follows the BMF „Prüfungen Jahreserklärung“ (page cited per check). `errors` are open questions or things the form refuses; whoever builds a file from this report must refuse while there are any. `warnings` don't block.
+- **Deducted twice:** an expense whose lines left the category „Anlagegüter“ after its asset was made counts at once and through the AfA. `deductedTwice` (`shared/expenses.ts`) finds it, also for some of its lines when the assets cost exactly that much more than what is still capitalized; that is a guess, so it only warns. Without an asset with business share there is no AfA, and other differences (incidental costs, credits) are normal and not reported. The save isn't refused: the editor warns before, `EarReport.deductedTwice` in every year in which the expense or the AfA counts, and when no line is capitalized any more, it is an open error of the E 1a, so there is no E 1 file (not under the Basispauschalierung, where the AfA doesn't count).
+- **§ 109a:** the answer `noticeIncomeCents` moves revenue from KZ 9040 to 9050; the profit stays the same.
+- **API:** `GET /api/tax-years/:year/e1a`, `/e1a.csv`. There is no XML of its own: the E 1a is only accepted inside an E 1 (below). The E1a-K (Kleinunternehmerpauschalierung) isn't supported (`supported: false`).
+
+### Umsatzsteuererklärung (U 1)
+Card „Umsatzsteuererklärung (U 1)“ on the same page; it also works for years without year-end values. Rules and open points: [tax-notes.md](tax-notes.md#annual-vat-return-u-1).
+
+- **Figures:** `computeU1(db, year)` (`services/u1.ts`) runs `computeUva` over the calendar year with `annual: true`. Different from adding up the UVAs: tax on the annual base (rounding), Kennzahlen may be negative (only KZ 000 and what the BMF rules refuse still go through KZ 090/067), credit notes for an earlier year's turnover count only with their tax in KZ 090, EU services never in 000/021. The file header lists each rule with its source. `required`/`reason`: a Kleinunternehmer needs no U 1 unless tax is owed, a credit results or the turnover is above the limit (§ 21 Abs 6 UStG); before 2025 it says that the limit was another one instead of deciding.
+- **Comparison with the UVAs** (`reconciliation()`, pure part `reconcileU1` in `shared/u1.ts`): the frozen KZ 095 of the filed UVAs against the annual one, difference = Restschuld/Gutschrift. It is what was **reported, not paid**. Periods without filing are listed as gaps with their live value next to it, and the balance is then „vorläufig“. A filing in correction still counts (the tax office has those figures) but also makes it preliminary. Differences per Kennzahl are split exactly into reasons (not filed, changed since, EU option, offset credit notes, earlier year, rounding); one whose reasons cancel out isn't listed.
+- **API:** `GET /api/tax-years/:year/u1`, `/u1.csv`, `/u1.xml`, pre-check `/u1/finanzonline` (`routes/u1.ts`).
+- **XML:** `services/annual-xml.ts` builds the envelope of the BMF schema for annual returns (`JAHRESERKLAERUNG art="JAHR_ERKL"`, one `ERKLAERUNG` per form, 2025 and 2026) and its common checks; the E 1 uses it too. `u1XmlErrors` turns the BMF rules („Prüfungen Jahreserklärung“) into blocking German errors; an asset sale without a VAT rate blocks too, because its turnover is missing. The Kammerumlage is left out; the page says so for income from a trade.
+- **Schema tests:** `services/test-annual-xsd.ts` works like the one for the UVA (download into `node_modules/.cache/nesev/finanzonline/`, skipped with a warning offline, failing on CI).
+- **Filing:** the U 1 has no filing of its own; its Kennzahlen are section `u1` of kind `year` (empty when no U 1 is needed).
+
+### Einkommensteuererklärung (E 1)
+
+`src/shared/e1.ts` (`buildE1`, pure), `services/e1.ts` (view, checks and file), `routes/e1.ts`, card `year/e1-card.tsx`.
+
+- **Scope:** one business (§ 22 or § 23), optionally employed in Austria. It fills two values of the E 1 itself: KZ 320 or KZ 330 (= the result of the E 1a, also when 0 or negative) and the number of employers (point 13.1, 0 = none; the Lohnzettel comes from the employer). Nothing else, and no tax is calculated.
+- **Questions:** `E1_GATES` (further businesses, rent, foreign, capital and other income, loss carryforward, Absetzbeträge/Sonderausgaben/außergewöhnliche Belastungen/Werbungskosten) plus `employers`, stored in `tax_years` through `PUT /api/tax-years/:year`. Unanswered (`undefined`) is open and blocks, „Ja“ is unsupported and blocks with a reason; the values stay visible for typing. The checklist lists open ones as a hint.
+- **File:** one `ERKLAERUNG art="E1"` with the E 1a inside (`EINZELUNTERNEHMER`), order from `E1A_XML_BLOCKS`. `e1XmlErrors` blocks on open questions, any error of the E 1a, and what the schema refuses in the address (street over 37 characters or with other characters, place over 40, characters outside Latin-1, address outside Austria). An incomplete asset sale is an open point of the E 1a, because its proceeds are missing. A business that ended before 31 December gets no file (KZ 9010/9020/9021 are missing, `businessClosedText`); the values stay visible with a hint on both cards. The pre-check repeats the warnings of the EAR and the year-end result (`e1FileWarnings`). The route sends ISO-8859-1 bytes, because the address has umlauts.
+- **Check:** `bmfE1aResult` is the BMF formula for KZ 320/330, written independently of the year-end result. A difference, or a Kennzahl without a place in the file, blocks. A new Kennzahl in `E1A_LABELS` therefore needs an entry in `E1A_XML_BLOCKS` and in the formula (a test fails otherwise).
+- **API:** `GET /api/tax-years/:year/e1`, `/e1/finanzonline` (errors, warnings), `/e1.xml` (422 while something is open). With the Kleinunternehmerpauschalierung (E1a-K) there is no E 1 (`supported: false`).
+- **Filing:** part of kind `year` like the U 1: section `e1` (KZ 320 or 330) and the answer `employers`. The yes/no questions are not frozen; the filing dialog names an open `employers`.
 
 ## Fixed assets / AfA
 `/assets` – a helper, not tax advice.
@@ -384,8 +586,40 @@ documentation for software vendors.
 - Straight-line AfA: annual = cost / useful life (rounded). Halbjahresregel: in service ≤ 30.6. → full AfA in the
   first year, otherwise half plus one extra year with the rest. The last year takes the remainder, so the AfA sums
   to the cost exactly. Cost = net + non-deductible VAT (Kleinunternehmer: gross).
-- Disposal (sold / scrapped): regular AfA in the disposal year (full-year rule, kept simple) plus the remaining book
-  value written off in that year; proceeds are only shown ("als Einnahme erfassen"), not booked.
+- **Disposal** („Ausscheiden“, `disposalKind`): AfA of the disposal year (in full after more than six months of use
+  in that year, counted from 1 January or the later in-service date, otherwise half: § 7 Abs 2 EStG) plus the remaining
+  book value: *verkauft* → KZ 9210, *verschrottet/zerstört* → KZ 9130 (Ausfüllhilfe Anm. 40).
+  Editable afterwards; undo clears every disposal field. A private withdrawal (Entnahme) isn't supported (hint in the
+  dialog).
+- **Gebraucht / Freibetrag:** `isUsed` and `allowance` (Investitionsfreibetrag or investitionsbedingter Gewinnfreibetrag), see
+  [Jahresabschluss](#jahresabschluss-year-end). The AfA doesn't depend on them.
+- **Proceeds of a sale** (`services/asset-sales.ts`; `assetDisposalSchema` checks the combinations): either – or
+  - *linked nesev invoice* (`disposalDocumentId`, finalized; EU reverse-charge and third-country invoices are
+    refused, a sale of goods abroad isn't modelled): `disposalProceedsCents` = the asset's net part; the sum
+    over all assets linked to an invoice can't exceed its net. UVA, dashboard and payments are the invoice's; the EAR
+    moves the asset's part from KZ 9040 to 9060, pro rata of the net on every payment and on its credit notes
+    (cumulative rounding, so full payment gives exactly the proceeds). A credit note that only corrects other items
+    also takes its share: it shifts amounts between the two KZ, never the profit.
+  - *without invoice*: net proceeds, VAT rate (20/13/10/0 %; Kleinunternehmer at the disposal date: only 0 %) and
+    payment date (empty = open). EAR: KZ 9060 at the payment date (monthly figures, CSV too), open ones under
+    „Offene Posten“. UVA: KZ 000 + rate KZ (Kleinunternehmer 000/016; 0 % otherwise „nicht zugeordnet“), at the
+    disposal (Soll; at the payment if that came first, § 19 Abs 2 Z 1 lit a UStG) or the payment (Ist), Steuerstatus
+    at the disposal date. `UvaSource.kind` = "asset" links to the asset.
+  - Dashboard: revenue includes sales without invoice at the disposal date (the write-off is in the expenses).
+    Forecast: their VAT via `computeUva`; the open payment itself isn't projected (no due date), and it can't be
+    matched with a bank transaction. Kleinunternehmer limit: asset sales are Hilfsgeschäfte and don't count (§ 6 Abs 1
+    Z 27 UStG), also not the asset's part of a linked invoice. Accountant export: a row in the generic CSV; the BMD
+    file has no mapping for them, so the summary warns (also for linked invoices, which sit on the normal account).
+  - A sale without VAT rate and invoice (recorded before nesev asked for them, or the linked imported invoice was
+    removed) counts nowhere; asset, register, EAR and UVA say „Zahlungsdatum/USt-Satz fehlt“ with a link.
+- **Betrieblicher Anteil** (`fixed_assets.businessShareBp`, „Betrieblich (%)“, default 100 %, prefilled from the
+  expense's `anlagen` lines, cost-weighted if they differ): the schedule and book values run on the full cost; the
+  Betriebsausgabe is round(AfA × s) (monthly figures with cumulative rounding). The disposal isn't scaled
+  (`businessDisposalOf`, EStR 2000 Rz 479/480): from 50 % on, proceeds and remaining book value count in full (exactly
+  50 % with a warning, it's the taxpayer's choice); below, neither counts in the EAR and a warning says so. The UVA
+  takes the VAT on the full proceeds either way. Detail, AfA plan, register, CSV and the EAR (with a note per asset) show the full,
+  business and private AfA. Laptop 1.500 € + 300 € USt at 70 %, 3 years: Vorsteuer 210, AfA 500/year → 350
+  Betriebsausgabe, 150 privat.
 - Useful-life suggestions (Computer 3, Smartphone 3, Software 4, Büromöbel 10, Maschinen 8, PKW 8 = § 8 Abs 6
   minimum); free input 1–50.
 - Register per year (book value 1.1., AfA, write-off, book value 31.12., totals, CSV), detail with schedule and link
@@ -403,8 +637,14 @@ documentation for software vendors.
   - Duplicates are skipped via a hash, there's a preview before committing, and an import can be undone.
   - Parser fixtures (`src/server/lib/bank-parsers/fixtures/**`) are byte-exact (CRLF, Windows-1252) via
     `.gitattributes`.
-- **Matching:** the invoice number in the payment text (in any spelling), exact amount, IBAN learned per client or
-  supplier, name similarity.
+- **Matching:** the invoice number in the payment text, exact amount, IBAN learned per client or supplier, name
+  similarity.
+  - Numbers are compared with each open invoice's real number in any format and spelling (configured patterns and
+    imported numbers: RE-16/2026 ↔ „RE 16 2026“, „Rechnung 16/2026“, „RE162026“). An invoice word (Rechnung,
+    Rechnungs-Nr., RE, RG, INV) in place of the prefix counts as a full hit; a generic „Nr.“ only after such a word,
+    so „Kunden-Nr. 123“ never names an imported invoice „123“. Without a prefix it's a weak signal: year first
+    („2026-1“, „2026/12“) always, otherwise only ≥ 6 digits that don't read as month/year („12/2026“). A number
+    behind another prefix (MA, AN, …) doesn't count; reminder numbers only with their own prefix.
   - Auto-apply per account: off, safe (default) or aggressive, and only when exactly one candidate qualifies.
     Everything else is a one-click suggestion.
   - Split and partial payments are supported. A covered invoice becomes paid with the booking date; unmatching
@@ -439,8 +679,11 @@ documentation for software vendors.
   - Text: escaped LIKE over a folded form (lower-case, umlauts/ß/some accents, plus an "ae/oe/ue" variant, so
     Müller = Mueller = muller). The fold is nested `replace()` calls; SQLite's parser overflows at ~28 levels, so keep
     the pair list short.
-  - Numbers in any spelling: `RE-2026-0012`, `RE-2026-12`, `2026-0012`, `re12`, `12` (any year); a prefix
-    (RE/AN/GS/MA/ER/K/A/AV) limits the number match to that type. Documents also match the live and the snapshot
+  - Numbers in any spelling: `RE-2026-0012`, `RE-2026-12`, `2026-0012`, `re12`, `12` (any year), plus the configured
+    formats (`RE-16/2026`, `16/2026`, `RE 16 2026`, `RE-16`, two-digit years); any number typed exactly (also imported
+    shapes like `2026-015`) is an exact hit. A prefix (RE/AN/GS/MA/ER/K/A/AV) limits the number match to that type;
+    letters count as a prefix only when they are such a prefix or the lead of a configured format, so „Mai 2026“ or
+    „kfz 2026“ are words. A number/amount query without a hit as a whole is also tried word by word (all words). Documents also match the live and the snapshot
     client name; reminders their invoice number.
   - Amounts (`1.234,56`, `1234.56`, `500 €`) match gross/net (documents, expenses), the payment (Fixkosten) or the
     cost (assets).
@@ -458,7 +701,7 @@ the link on the empty dashboard.
 
 ## Data, export & backups
 - The data dir (see [above](#server-data-dir-and-first-start)) holds `nesev.db` (SQLite, WAL), `pdfs/` (frozen PDFs),
-  `receipts/` (by year, plus `inbox/`), `assets/` (logo, letterhead), `backups/` and `bin/` (helpers compiled on first
+  `receipts/` (by year, plus `inbox/`), `imports/` (staged PDFs of the invoice import; in backups and restore), `assets/` (logo, letterhead), `backups/` and `bin/` (helpers compiled on first
   use, e.g. the Apple Vision OCR helper).
 - Every DB transaction is `BEGIN IMMEDIATE` (default in `db/client.ts`) with WAL + `busy_timeout`, so the MCP process
   can write concurrently. Migrations run when the server (or MCP server) opens the DB.
@@ -489,7 +732,7 @@ the link on the empty dashboard.
     split into a line with code 2 and a gross line without tax.
   - Steuercodes: 1 USt, 2 VSt, 77 EU-Leistung, 16 Kleinunternehmer, 79/78 RC EU, 19/18 RC Drittland, 9/8 ig. Erwerb,
     34 EUSt, 81 Drittland-Erlös (nicht steuerbar), empty = ohne USt.
-  - belegnr = digits of the number (RE-2026-0042 → 20260042; credit notes use symbol GU by default, or a leading 9
+  - belegnr = digits of the number (RE-2026-0042 → 20260042, RE-16/2026 → 162026; credit notes use symbol GU by default, or a leading 9
     when they share the invoice symbol); the full number is `extbelegnr` (OP-Nummer) and names the file in
     `dokument`. Optional bank payments (BK, matched bank transactions). Windows-1252 (default) or UTF-8, CRLF,
     TT.MM.JJJJ, decimal comma; text sanitized (no `;`/quotes), ≤ 60 chars.
@@ -497,6 +740,10 @@ the link on the empty dashboard.
   - ZIP streamed one file at a time: LIESMICH.txt, both CSVs, `belege/<Belegnr>.<ext>` (frozen PDFs, missing ones
     rendered; expense receipts by attachment).
   - Expenses by Belegdatum; `anlagen` lines go to the asset account (AfA is the accountant's).
+  - Privatanteil: the private part of an expense line goes gross, without tax, to the Privatkonto
+    (`privateAccount`, default 9600, Export → Kontenzuordnung); for RC / ig. Erwerb with its share of the owed tax
+    under the ohne-VSt code. The private VAT of an `anlagen` line is moved from the asset account to the Privatkonto.
+    The generic CSV has a „Privatanteil“ column.
 
 ## Update hint
 `services/update-check.ts`, `GET/PUT /api/update`: the only request nesev makes on its own. When the web app asks (not
@@ -504,7 +751,9 @@ at startup, so tests and scripts never hit the network), the server reads `relea
 once a day (an hour after an error), compares its tag with `VERSION` (`src/cli/version.ts`) and flags it as a security
 release when the notes mention "security"/`GHSA-`. On by default; `updateCheck` in the per-user config file (setup
 checkbox, switch under Export & Backup), `NESEV_UPDATE_CHECK=0` turns it off and locks the switch. The sidebar shows a
-dismissible card (per version; security updates come back) with `nesev update` or the git commands for a checkout.
+dismissible card (per version; security updates come back) with `nesev update` or the git commands for a checkout;
+in the desktop app (`install: "desktop"`, from `NESEV_SHELL=desktop`) a link to download the new app from the
+release page. `nesev update`, `uninstall` and `service install` refuse to run from inside an `.app` bundle.
 
 ## Security
 Details and the threat model are in [SECURITY.md](../SECURITY.md). In code:
@@ -525,3 +774,48 @@ KeepAlive) and loads it with `launchctl bootstrap`. Logs: `~/Library/Logs/nesev/
 `service:status` shows state/PID and pings the port, `service:uninstall` boots it out and removes the plist.
 `--dry-run` writes the plist to a temp dir and runs `plutil -lint` only. Stop a dev server on the same port first;
 after code updates rerun `service:install` (rebuilds and restarts).
+
+## Desktop app (macOS)
+A thin [Tauri v2](https://v2.tauri.app) shell in `desktop/` (details, build and test hooks:
+[desktop/README.md](../desktop/README.md)). It bundles the release binary as a sidecar, runs `nesev desktop` and
+shows the web UI in WKWebView. macOS only (Apple Silicon and Intel), ad-hoc signed (no Apple Developer ID, not
+notarized). The release workflow attaches a DMG per architecture plus the updater files (see
+[releasing.md](releasing.md)); locally, `bun run desktop:build` writes the `.app` and `.dmg` to
+`desktop/src-tauri/target/release/bundle/`.
+- **`nesev desktop [--port N]`** (`src/cli/main.ts`, not in the help) sets `NESEV_SHELL=desktop` and starts like
+  `nesev start` on 127.0.0.1:**3997**, so the webview's localStorage (theme, filters; kept per origin incl. port)
+  survives restarts. If 3997 is taken it takes a free port and remembers it as `desktopPort` in the per-user config
+  file (written only then), tried first next time, then 3997 again (back on 3997 the remembered port is dropped);
+  `--port 0` = any free port, nothing remembered. `NESEV_DESKTOP_PORT` makes the shell pass `--port`.
+- **Protocol on stdout:** exactly one line, `NESEV_READY {"url","pid","attached","setup"}` once it serves (setup =
+  first-start setup), `NESEV_READY {…,"attached":true}` + exit 0 when another live nesev owns the data dir (the app
+  loads that URL and never stops that server; it watches it and starts its own sidecar once it is gone), or `NESEV_ERROR {"message"}` + exit 1 (German message). Other output
+  is free-form; the shell logs it to `~/Library/Logs/app.nesev.desktop/nesev.log`.
+- **Lifetime:** the shell keeps the sidecar's stdin open; EOF (app quit or killed) shuts the server down like
+  SIGTERM (llama-server child stopped, `server.json` removed). Bun's `process.stdin` never reports EOF for a FIFO on
+  macOS, so the watcher reads fd 0 directly. On quit the shell closes stdin, then sends SIGTERM after 2 s and SIGKILL
+  after 5 s, only to its own child.
+- **Shell:** cwd = `~/Library/Application Support/app.nesev.desktop` (window state and zoom only), PATH extended by
+  `/opt/homebrew/bin:/usr/local/bin` for llama-server. Other origins and `target=_blank` to them open in the default
+  browser, same-origin popups (PDF previews) in an app window, downloads go to ~/Downloads with an in-page notice.
+  The web UI has no IPC access. WKWebView shows no `window.confirm`/`alert`/`prompt` (confirm returns false), so the
+  web app uses its own dialogs (`UnsavedChangesGuard`, AlertDialog) only. WKWebView has no `beforeunload` prompt
+  either, so the shell asks itself before reload (⌘R), closing the main window and quit (⌘Q): it dispatches a
+  synthetic cancelable `beforeunload` in the page (twice, for TanStack's ignore-next flag) and shows a native
+  „Ungespeicherte Änderungen verwerfen?“ sheet if it was prevented; no answer within 1 s → proceed.
+- **Updates** (`desktop/src-tauri/src/updater.rs`, tauri-plugin-updater): the shell doesn't ask GitHub itself. A
+  minute after start and every 4 h it asks its server's `/api/update` (the daily check, so the user's setting and
+  `NESEV_UPDATE_CHECK=0` apply); only when that reports a newer version does it read
+  `releases/latest/download/latest.json` and offer it („nesev X ist verfügbar.“, Jetzt aktualisieren / Später). The
+  app menu's „Nach Updates suchen …“ checks directly. In the web UI, the update hint shows „Jetzt aktualisieren“
+  (`nesev-desktop://update`, intercepted by the shell) only inside the app (`window.__NESEV_DESKTOP__`, set by an
+  initialization script; no IPC). Install: unsaved-changes question, download with progress notice, minisign
+  signature check against the pubkey in `tauri.conf.json`, server stopped via stdin EOF, bundle replaced in place,
+  restart. An update downloaded this way isn't quarantined, so Gatekeeper doesn't ask again; the folder holding the
+  app must be writable. The test build has no updater.
+- **Data:** resolved like every server (`NESEV_DATA_DIR` > config file > setup); app and CLI/service share one
+  folder and the lock. Started from Finder the app has no env vars, so it uses the per-user config file.
+- **Test version:** `bun run desktop:build -- --test [--install]` builds „nesev Test.app“ (identifier
+  `app.nesev.desktop.test`, TEST icon, port 3996) with its own data and config folder under
+  `~/Library/Application Support/nesev Test` fixed in its Info.plist (`LSEnvironment`), seeded with demo data; a test
+  build refuses to start without them. `--install` replaces only `/Applications/nesev Test.app`.

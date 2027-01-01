@@ -15,8 +15,8 @@ export interface UpdateStatus {
   enabled: boolean;
   /** NESEV_UPDATE_CHECK=0: the setting can't be changed in the app */
   lockedByEnv: boolean;
-  /** how to update: the release binary (`nesev update`) or a source checkout (git pull) */
-  install: "binary" | "source";
+  /** how to update: the release binary (`nesev update`), a source checkout (git pull) or the desktop app (new download) */
+  install: "binary" | "source" | "desktop";
   latest: string | null;
   newer: boolean;
   /** the release notes mention a security fix */
@@ -59,6 +59,12 @@ export async function fetchLatestRelease(fetcher: Fetcher = fetch): Promise<Late
   return release;
 }
 
+/** The desktop app runs the binary as its sidecar (NESEV_SHELL=desktop, set by `nesev desktop`): it updates as a whole. */
+export function installKind(env = process.env, compiled = isCompiled()): UpdateStatus["install"] {
+  if (env.NESEV_SHELL === "desktop") return "desktop";
+  return compiled ? "binary" : "source";
+}
+
 const lockedByEnv = (env = process.env) => env.NESEV_UPDATE_CHECK === "0";
 export const updateCheckEnabled = (env = process.env) => !lockedByEnv(env) && readConfig().updateCheck !== false;
 
@@ -93,7 +99,7 @@ export async function getUpdateStatus(
     current: VERSION,
     enabled,
     lockedByEnv: lockedByEnv(),
-    install: isCompiled() ? "binary" : "source",
+    install: installKind(),
     latest: release?.version ?? null,
     newer: release ? compareVersions(release.version, VERSION) > 0 : false,
     security: release ? release.security && compareVersions(release.version, VERSION) > 0 : false,

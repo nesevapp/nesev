@@ -1,5 +1,10 @@
+import { centsToDecimal } from "../../shared/money";
 import type { TaxPeriod } from "../../shared/tax-report";
+import { escapeXml, infoDaten, renderAll, type XmlMeta } from "./bmf-xml";
 import type { UvaReport, ZmReport } from "./tax";
+import { incompleteSaleErrors, vatBlocks, vatSumErrors } from "./vat-form";
+
+export type { XmlMeta } from "./bmf-xml";
 
 // FinanzOnline upload files ("Eingaben → Übermittlung → Datei-Upload") for the UVA (U30) and the ZM (U13).
 // Structure per the BMF XML documentation for software vendors (bmf.gv.at → FinanzOnline → Informationen für
@@ -10,6 +15,7 @@ import type { UvaReport, ZmReport } from "./tax";
 //   only 063/067/090 may be negative. FinanzOnline computes the tax columns and the Zahllast (095) itself.
 // - ZM: BMF_XSD_Schema_Zusammenfassende_Meldung.xsd (Stand 14.01.2025, valid from 6.3.2025): one <ZM> line per
 //   UID with SUM_BGL in whole euros (may be negative), flags DREIECK / SOLEI = "J".
+// The annual returns (U1, E1) use their own schema: annual-xml.ts.
 // The files are a helper: the user uploads them and checks the values in FinanzOnline.
 
 // ── Steuernummer ─────────────────────────────────────────────────────────────────
@@ -41,25 +47,10 @@ export function parseSteuernummer(input: string): SteuernummerResult {
 
 // ── Helpers ──────────────────────────────────────────────────────────────────────
 
-/** 123456 → "1234.56", -5 → "-0.05" */
-export function xmlAmount(cents: number): string {
-  const sign = cents < 0 ? "-" : "";
-  const abs = Math.abs(cents);
-  return `${sign}${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, "0")}`;
-}
-
 /** Cents → whole euros, half away from zero (ZM SUM_BGL). */
 export function wholeEuros(cents: number): number {
   const r = Math.round(Math.abs(cents) / 100);
   return cents < 0 ? -r : r;
-}
-
-function esc(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
-function pad(n: number): string {
-  return String(n).padStart(2, "0");
 }
 
 /** First and last month ("YYYY-MM") of a monthly or quarterly period. */
@@ -76,28 +67,6 @@ function periodErrors(p: TaxPeriod, today: string, what: string): string[] {
   return errors;
 }
 
-export interface XmlMeta {
-  fastnr: string;
-  /** creation time (local) */
-  now: Date;
-}
-
-function infoDaten(meta: XmlMeta): string {
-  const d = meta.now;
-  const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-  return [
-    "\t<INFO_DATEN>",
-    "\t\t<ART_IDENTIFIKATIONSBEGRIFF>FASTNR</ART_IDENTIFIKATIONSBEGRIFF>",
-    `\t\t<IDENTIFIKATIONSBEGRIFF>${meta.fastnr}</IDENTIFIKATIONSBEGRIFF>`,
-    "\t\t<PAKET_NR>1</PAKET_NR>",
-    `\t\t<DATUM_ERSTELLUNG type="datum">${date}</DATUM_ERSTELLUNG>`,
-    `\t\t<UHRZEIT_ERSTELLUNG type="uhrzeit">${time}</UHRZEIT_ERSTELLUNG>`,
-    "\t\t<ANZAHL_ERKLAERUNGEN>1</ANZAHL_ERKLAERUNGEN>",
-    "\t</INFO_DATEN>",
-  ].join("\n");
-}
-
 function allgemeineDaten(art: "U30" | "U13", p: TaxPeriod, meta: XmlMeta): string {
   const m = periodMonths(p);
   return [
@@ -106,82 +75,32 @@ function allgemeineDaten(art: "U30" | "U13", p: TaxPeriod, meta: XmlMeta): strin
     `\t\t\t<ZRVON type="jahrmonat">${m.from}</ZRVON>`,
     `\t\t\t<ZRBIS type="jahrmonat">${m.to}</ZRBIS>`,
     `\t\t\t<FASTNR>${meta.fastnr}</FASTNR>`,
-    `\t\t\t<KUNDENINFO>${esc(`nesev ${art === "U30" ? "UVA" : "ZM"} ${p.key}`)}</KUNDENINFO>`,
+    `\t\t\t<KUNDENINFO>${escapeXml(`nesev ${art === "U30" ? "UVA" : "ZM"} ${p.key}`)}</KUNDENINFO>`,
     "\t\t</ALLGEMEINE_DATEN>",
   ].join("\n");
 }
 
 // ── UVA (U30) ────────────────────────────────────────────────────────────────────
 
-/** The U30 element tree: container → KZ in schema order (only the KZ this app can fill). */
-const U30_LAYOUT = {
-  LIEFERUNGEN_LEISTUNGEN_EIGENVERBRAUCH: {
-    head: ["000", "021"],
-    STEUERFREI: ["011", "017", "016"],
-    VERSTEUERT: ["022", "029", "006", "037", "056", "057"],
-  },
-  INNERGEMEINSCHAFTLICHE_ERWERBE: { head: ["070", "071"], VERSTEUERT_IGE: ["072", "073", "008", "088"] },
-  VORSTEUER: ["060", "061", "065", "066", "067", "090"],
-} as const;
-
 /** KZ that may be negative (type "kzvorz"); all others need ≥ 0,01 (KZ 000 also 0). */
 const SIGNED_KZ = new Set(["063", "067", "090"]);
 
-/** Plausibility checks FinanzOnline runs on upload (BMF "Prüfungen Umsatzsteuervoranmeldung ab 7/2026"). */
+/** Blocking errors: the BMF rules (see vat-form.ts), the period, and asset sales whose turnover is known to be missing. */
 export function uvaXmlErrors(r: UvaReport, fastnr: SteuernummerResult, today: string): string[] {
   const errors: string[] = [];
   if (!fastnr.ok) errors.push(fastnr.error);
   errors.push(...periodErrors(r.period, today, "UVA"));
-  const v = (kz: string) => r.lines.find((l) => l.kz === kz)?.amountCents ?? 0;
+  errors.push(...incompleteSaleErrors(r.incompleteSales, "UVA"));
   for (const l of r.lines) {
     if (l.kz === "095") continue;
-    if (l.amountCents < 0 && !SIGNED_KZ.has(l.kz)) errors.push(`KZ ${l.kz} ist negativ (${xmlAmount(l.amountCents)}) — FinanzOnline erlaubt hier nur positive Beträge.`);
+    if (l.amountCents < 0 && !SIGNED_KZ.has(l.kz)) errors.push(`KZ ${l.kz} ist negativ (${centsToDecimal(l.amountCents)}) — FinanzOnline erlaubt hier nur positive Beträge.`);
   }
-  const taxable = v("000") - v("021");
-  const exempt = ["011", "016", "017"].reduce((s, k) => s + v(k), 0);
-  const rated = ["022", "029", "006", "037"].reduce((s, k) => s + v(k), 0);
-  if (exempt > taxable) errors.push("Die steuerfreien Umsätze (KZ 011/016/017) sind größer als KZ 000 abzüglich KZ 021.");
-  else if (rated !== taxable - exempt) {
-    errors.push(`KZ 022 + 029 + 006 + 037 (${xmlAmount(rated)}) ≠ KZ 000 − 021 − steuerfreie Umsätze (${xmlAmount(taxable - exempt)}) — FinanzOnline würde die Datei ablehnen.`);
-  }
-  if ((v("065") || v("071")) && !v("070")) errors.push("KZ 065 bzw. 071 ohne innergemeinschaftliche Erwerbe in KZ 070.");
-  if (v("071") > v("070")) errors.push("KZ 071 ist größer als KZ 070.");
-  const ige = ["072", "073", "008", "088"].reduce((s, k) => s + v(k), 0);
-  if (ige !== v("070") - v("071")) errors.push(`KZ 072 + 073 + 008 + 088 (${xmlAmount(ige)}) ≠ KZ 070 − 071 (${xmlAmount(v("070") - v("071"))}).`);
-  if (v("066") > v("057")) errors.push("KZ 066 (Vorsteuer Reverse Charge) ist größer als die Steuerschuld in KZ 057.");
+  errors.push(...vatSumErrors(r.lines));
   return errors;
 }
 
 /** U30 upload file. Call uvaXmlErrors first; this function doesn't validate. */
 export function uvaXml(r: UvaReport, meta: XmlMeta): string {
-  const values = new Map(r.lines.map((l) => [l.kz, l.amountCents]));
-  const kz = (k: string, indent: string): string[] => {
-    const cents = values.get(k) ?? 0;
-    // KZ 000 is mandatory (0 allowed); every other KZ is left out when empty
-    if (cents === 0 && k !== "000") return [];
-    return [`${indent}<KZ${k} type="kz">${xmlAmount(cents)}</KZ${k}>`];
-  };
-  const block = (name: string, inner: string[], indent: string): string[] =>
-    inner.length ? [`${indent}<${name}>`, ...inner, `${indent}</${name}>`] : [];
-
-  const L = U30_LAYOUT;
-  const lle = [
-    "\t\t<LIEFERUNGEN_LEISTUNGEN_EIGENVERBRAUCH>",
-    ...L.LIEFERUNGEN_LEISTUNGEN_EIGENVERBRAUCH.head.flatMap((k) => kz(k, "\t\t\t")),
-    ...block("STEUERFREI", L.LIEFERUNGEN_LEISTUNGEN_EIGENVERBRAUCH.STEUERFREI.flatMap((k) => kz(k, "\t\t\t\t")), "\t\t\t"),
-    ...block("VERSTEUERT", L.LIEFERUNGEN_LEISTUNGEN_EIGENVERBRAUCH.VERSTEUERT.flatMap((k) => kz(k, "\t\t\t\t")), "\t\t\t"),
-    "\t\t</LIEFERUNGEN_LEISTUNGEN_EIGENVERBRAUCH>",
-  ];
-  const ige = block(
-    "INNERGEMEINSCHAFTLICHE_ERWERBE",
-    [
-      ...L.INNERGEMEINSCHAFTLICHE_ERWERBE.head.flatMap((k) => kz(k, "\t\t\t")),
-      ...block("VERSTEUERT_IGE", L.INNERGEMEINSCHAFTLICHE_ERWERBE.VERSTEUERT_IGE.flatMap((k) => kz(k, "\t\t\t\t")), "\t\t\t"),
-    ],
-    "\t\t",
-  );
-  const vst = block("VORSTEUER", L.VORSTEUER.flatMap((k) => kz(k, "\t\t\t")), "\t\t");
-
   return [
     '<?xml version="1.0" encoding="iso-8859-1"?>',
     "<ERKLAERUNGS_UEBERMITTLUNG>",
@@ -189,9 +108,7 @@ export function uvaXml(r: UvaReport, meta: XmlMeta): string {
     '\t<ERKLAERUNG art="U30">',
     "\t\t<SATZNR>1</SATZNR>",
     allgemeineDaten("U30", r.period, meta),
-    ...lle,
-    ...ige,
-    ...vst,
+    ...renderAll(vatBlocks(r.lines), 2),
     "\t</ERKLAERUNG>",
     "</ERKLAERUNGS_UEBERMITTLUNG>",
     "",
@@ -224,7 +141,7 @@ export function zmXmlErrors(r: ZmReport, fastnr: SteuernummerResult, uid: string
 export function zmXml(r: ZmReport, meta: XmlMeta): string {
   const lines = r.rows.flatMap((row) => [
     "\t\t<ZM>",
-    `\t\t\t<UID_MS>${esc(row.uid)}</UID_MS>`,
+    `\t\t\t<UID_MS>${escapeXml(row.uid)}</UID_MS>`,
     `\t\t\t<SUM_BGL type="kz">${wholeEuros(row.amountCents)}</SUM_BGL>`,
     ...(row.triangular ? ["\t\t\t<DREIECK>J</DREIECK>"] : []),
     ...(row.services ? ["\t\t\t<SOLEI>J</SOLEI>"] : []),

@@ -31,7 +31,8 @@ export function registerOverviewTools(server: McpServer, ctx: ToolContext) {
       description:
         "Global search across nesev: clients, invoices, offers, credit notes, reminders (Mahnungen), recurring invoices, " +
         "expenses, fixed costs (Fixkosten), assets (Anlagen) and articles. Use it first to find ids for the get_* tools. " +
-        "Matches names/text (umlaut-insensitive), numbers in any spelling (RE-2026-0012, re12, 12, K-0003) and amounts " +
+        "Matches names/text (umlaut-insensitive), numbers in any spelling (RE-2026-0012, re12, 12, K-0003; also the format " +
+        "configured under Einstellungen → Nummernkreise, e.g. RE-16/2026, 16/2026, and imported numbers as written) and amounts " +
         '("1.234,56", "500 €"). A name may be combined with type/state words: "Alpen Entwurf", "offene Rechnungen ' +
         'Alpen", "Adobe Ausgabe". Returns results grouped by type with id, label, details and a web link.',
       input: z.object({

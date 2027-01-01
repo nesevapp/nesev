@@ -7,6 +7,137 @@ they are called out here, and database migrations always run automatically on st
 
 ## [Unreleased]
 
+## [0.2.0] – 2026-12-24
+
+Year-end tax returns and a lock for filed periods. **Some figures of past periods change** (see Changed and Fixed): make
+a backup before updating, then compare the years and UVAs you already filed.
+
+### Added
+
+- **Abgegebene Zeiträume sperren:** mark a UVA, ZM or year as filed; the reported figures are frozen. Any change that
+  would alter them (expenses, invoices, bank, assets, Steuerstatus, assistant) is refused until you reopen the period
+  with „Korrigieren“ and a reason. nesev then shows reported vs. current values for the corrected filing.
+- **Anlagen verkaufen:** a disposal is „verkauft“ or „verschrottet/zerstört“. For sales, link the nesev invoice or
+  enter proceeds, VAT rate and payment date; the proceeds count in the EAR (KZ 9060) and the UVA.
+- **Jahresabschluss** (Steuern → Jahresabschluss): questions about the year, then Arbeitsplatzpauschale,
+  Investitionsfreibetrag, Gewinnfreibetrag (incl. recapture when an asset is sold within four years) and the taxable
+  profit with its E1a Kennzahlen, for 2025 and 2026. Compares actual costs with the Basispauschalierung and the
+  Kleinunternehmerpauschalierung. Assets can be marked as used and carry an allowance.
+- **U1 (annual VAT return):** all Kennzahlen for the year, compared with the filed UVAs (Restschuld or Gutschrift, and
+  why a figure differs), plus the XML file for FinanzOnline. VAT of credit notes for earlier years goes to KZ 090.
+- **E1a:** the form in its official order with a copy button per Kennzahl, as CSV and with the records behind each
+  figure. FinanzOnline takes it only as part of the E1, so there is no E1a file.
+- **E1 (income tax return) for the simple case:** one business, optionally plus an Austrian job. Questions decide whether
+  the case is covered; if so, nesev writes the XML file for FinanzOnline with the E1a inside. Family, other income and
+  deductions are not covered, and nesev doesn't calculate the tax. Run a Testübermittlung first.
+- **Year-end checklist:** missing UVAs and ZMs, receipts, unmatched bank transactions, drafts, payments around New Year.
+- **Warning when an asset is deducted twice:** if you change an expense from „Anlagegüter“ to another category while its
+  asset still exists, the cost counted at once and through the AfA. The editor, EAR, checklist and assistant now say so, and
+  the E1 file is blocked until it is fixed. If only part of a receipt seems affected, it is just a warning.
+- Filing or reopening a year shows which other filed returns change with it, before you confirm.
+- Kleinunternehmer: hint on the Erwerbsschwelle (11.000 €) for goods from other EU countries.
+- Switching from Ist to Soll with open invoices now warns: nesev doesn't move their VAT to the first period after the
+  change (§ 17 Abs. 4 UStG).
+- Category „Bewirtung (100 %)“ for meals that are fully deductible (e.g. working meals with own employees).
+
+### Changed
+
+- **Bewirtung (50 %):** the non-deductible half is now a correction (KZ 9280); the EAR shows the profit before and
+  after corrections. **Past years change too.**
+- The remaining book value of sold assets is in KZ 9210 (scrapped: 9130). In the year of disposal only half the AfA
+  is taken for up to six months of use (§ 7 Abs. 2 EStG). With mixed use the 50 % line decides whether the sale counts.
+- With mixed use, sold and scrapped assets are treated differently than before. **Compare the EAR of years you already
+  filed**, especially with sold or scrapped assets, Bewirtung or supplier credits.
+- „Instandhaltung & Reparaturen“ goes to KZ 9230 (9150 is for buildings only). New category „Betriebskosten & Energie“;
+  „Miete & Pacht“ no longer includes them. New category „Provisionen & Lizenzgebühren“ (KZ 9190). The profit stays the same.
+- New category „Kfz-Leasing“ (KZ 9180, no Vorsteuer by default). Move car leasing you booked under KFZ or Miete there.
+- Marking a partly paid invoice as paid shows the rest that then counts as received.
+- New warnings: foreign VAT booked as Vorsteuer, Vorsteuer correction when the Kleinunternehmer status changes, credit
+  notes without a refund, home furniture next to the Arbeitsplatzpauschale.
+- **After updating, restart Claude Desktop and other MCP clients.** An MCP server still running the old version doesn't
+  know the filing lock.
+- Sales entered before this version count only once VAT rate and payment date (or an invoice) are added; the reports
+  say so.
+
+### Fixed
+
+- Istbesteuerung: a later credit note no longer changes how earlier part payments were split between VAT rates.
+- **KZ 067 in the UVA had the wrong sign**, on screen and in the XML file. Affects periods in which supplier credits
+  were higher than the Vorsteuer, or a reverse-charge refund without other reverse charge. Check UVAs you filed.
+- **Supplier credits and refunds** (expenses with a negative amount) were ignored in the EAR, and in the UVA under
+  Istbesteuerung.
+- **ZM:** the period follows the date of the service, not the invoice date. Check ZMs around the turn of a quarter.
+  A cancelled and reissued invoice across two periods gets a warning. The hint „ZM noch nicht abgegeben“ also appears for
+  imported and recurring invoices and in the assistant.
+- Undoing an invoice import says when an asset sale loses its proceeds with it.
+- Car costs entered through the assistant, MCP or „Ausgabe erfassen“ in Fixkosten no longer deduct Vorsteuer by default.
+- Under Istbesteuerung, Vorsteuer paid before the invoice date counts from the invoice date.
+- The Kleinunternehmer limit on the dashboard is measured net.
+- Kleinunternehmer who owe VAT anyway (e.g. reverse charge) no longer read „keine UVA erforderlich“.
+
+## [0.1.5] – 2026-11-29
+
+### Added
+
+- **Desktop app as a download:** each release has a DMG for Apple Silicon and Intel Macs. Not notarized: allow it
+  once under Systemeinstellungen → Datenschutz & Sicherheit → „Dennoch öffnen“.
+- **Updates inside the desktop app:** when a new version is out, the app offers it („Jetzt aktualisieren“ in the
+  dialog, the update hint or Einstellungen → Updates, or nesev → Nach Updates suchen …), checks its signature,
+  installs it and restarts. Apps from 0.1.4 have to be replaced by hand once.
+
+## [0.1.4] – 2026-11-29
+
+### Added
+
+- **Desktop app for macOS (experimental):** `bun run desktop:build` builds `nesev.app` and a `.dmg` from a checkout:
+  a native window around nesev with its own server (port 3997), menus, PDF windows and downloads to the Downloads
+  folder. Not notarized: on another Mac it has to be allowed once under Datenschutz & Sicherheit. If the app opens
+  while nesev already runs on the same folder, it connects to that one and takes over when it stops. A separate
+  „nesev Test“ app with demo data can be built for trying things out. See [desktop/README.md](desktop/README.md).
+
+### Changed
+
+- **Only one nesev per data folder:** a second server on the same folder no longer starts but says where nesev is
+  already running (`nesev open` opens it, the app connects to it, the setup refuses that folder). An installed
+  background service waits until the folder is free instead of failing.
+- The MCP server finds the nesev server running on its data folder when `PORT` and the URLs aren't set.
+- The client form asks about unsaved changes with nesev's own dialog instead of the browser's.
+- The first-start setup can no longer be completed twice by quick double clicks.
+
+### Security
+
+- The release binaries no longer load a `.env` or `bunfig.toml` from the folder they're started in (a `bunfig.toml`
+  could run code before nesev).
+
+## [0.1.3] – 2026-11-29
+
+Database migrations 0013–0015 run automatically on start (a snapshot is written first).
+
+### Added
+
+- **Nummernkreise:** the number format and the next number can be set per document type (Einstellungen → Belege →
+  Nummernkreise), e.g. `RE-{N}/{JJJJ}` starting at 16 to continue the numbers from another program. Numbers already
+  in use (also imported ones) are skipped. Search, bank matching and the assistant recognise numbers in every format.
+- **Import earlier invoices from PDF** (Rechnungen → Importieren): upload the PDFs of another tool, let nesev
+  analyse them locally (on request), check the suggestions and import them as finalized invoices with their
+  original number and PDF. They count in UVA, ZM, EAR and the dashboard; an import can be undone while nothing
+  references the invoice. Numbers in another format than your Nummernkreis don't block your own series: check the
+  next number under Nummernkreise after importing.
+  - Adjustment lines after the item subtotal (Refundierung, Rabatt, …) are taken over as negative lines.
+  - Stornorechnungen are recognised and imported as credit notes with their number (also from the invoice series,
+    e.g. RE-8/2026): linked to their invoice, or standalone when the invoice isn't in nesev (e.g. last year's); then
+    you state whether that invoice was paid, which decides whether the storno reduces the EAR and the Ist-UVA.
+- **Privatanteil** for expenses and fixed assets: e.g. internet 50 % private, laptop 70 % business. Only the business
+  share is a Betriebsausgabe (for assets: of the AfA) and only it gets Vorsteuer; the private part is listed
+  separately in the EAR and booked to a Privatkonto in the BMD export (configurable, default 9600). New expense lines
+  get the share of the supplier's last expense in the same category.
+
+### Changed
+
+- **Stornorechnung:** credit notes are titled „Stornorechnung“ on the PDF (Storno-Nr., „Storno zu Rechnung“,
+  Stornobetrag), since a „Gutschrift“ in the UStG means self-billing by the customer. PDFs created earlier keep their
+  wording; in the app the section is still called „Gutschriften“.
+
 ## [0.1.2] – 2026-10-24
 
 Security release: please update.
@@ -92,7 +223,11 @@ user interface is German.
   security headers and a Content Security Policy for the web app; uploaded files typed by content. See
   [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/nesevapp/nesev/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/nesevapp/nesev/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/nesevapp/nesev/compare/v0.1.5...v0.2.0
+[0.1.5]: https://github.com/nesevapp/nesev/compare/v0.1.4...v0.1.5
+[0.1.4]: https://github.com/nesevapp/nesev/compare/v0.1.3...v0.1.4
+[0.1.3]: https://github.com/nesevapp/nesev/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/nesevapp/nesev/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/nesevapp/nesev/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/nesevapp/nesev/releases/tag/v0.1.0

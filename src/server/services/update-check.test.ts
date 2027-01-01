@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VERSION } from "../../cli/version";
-import { getUpdateStatus, parseRelease, resetUpdateCache, setUpdateCheck } from "./update-check";
+import { getUpdateStatus, installKind, parseRelease, resetUpdateCache, setUpdateCheck } from "./update-check";
 
 // readConfig/writeConfig use NESEV_CONFIG_DIR; the fetcher is fake, nothing goes to the network.
 let root: string;
@@ -82,4 +82,10 @@ describe("getUpdateStatus", () => {
     expect(await getUpdateStatus({ fetcher, force: true })).toMatchObject({ enabled: false, lockedByEnv: true });
     expect(calls.length).toBe(0);
   });
+});
+
+test("installKind: the desktop app's sidecar updates with the app", () => {
+  expect(installKind({ NESEV_SHELL: "desktop" }, true)).toBe("desktop");
+  expect(installKind({}, true)).toBe("binary");
+  expect(installKind({}, false)).toBe("source");
 });

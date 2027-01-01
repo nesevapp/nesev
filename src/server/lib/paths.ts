@@ -17,6 +17,8 @@ export const ASSETS_DIR = join(DATA_DIR, "assets");
 export const PDFS_DIR = join(DATA_DIR, "pdfs");
 /** expense receipts, stored as "receipts/<year>/<file>" */
 export const RECEIPTS_DIR = join(DATA_DIR, "receipts");
+/** invoice PDFs staged for import ("imports/<sha12>-<name>.pdf"); moved to pdfs/ once imported */
+export const IMPORTS_DIR = join(DATA_DIR, "imports");
 export const DB_PATH = process.env.NESEV_DB ?? join(DATA_DIR, "nesev.db");
 
 export function ensureDataDirs() {

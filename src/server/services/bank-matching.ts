@@ -5,6 +5,7 @@ import type { DbOrTx } from "../db/client";
 import { bankMatches, bankTransactions, type BankTransaction, clients, documents, expenses, reminders } from "../db/schema";
 import { getTransaction, invoicePaymentStates, lastPaymentDate, paidCentsByExpense, type TransactionRow } from "./bank";
 import { settleInvoice } from "./documents";
+import { guardEach, guardFilings } from "./tax-filings";
 
 // Payment matching: suggestions for open bank transactions, auto-apply, applying/reverting allocations.
 //
@@ -12,8 +13,12 @@ import { settleInvoice } from "./documents";
 // Outgoing → open expenses (paidAt null, open = gross − allocated).
 // Signals (points):
 //   invoice number in purpose/reference ("RE-2026-0001", "RE 2026 0001", "RE20260001")  60
+//     (also "Rechnung 2026/1", "Nr. 16/2026": an invoice word in place of the prefix; numbers without a prefix
+//     of their own, e.g. imported "123", only after a specific one: "Rechnung 123", "Rechnungs-Nr. 123")
 //   same number without prefix ("2026/0001")                                               40
 //   reminder number (MA-…) of the invoice                                                  55
+// Numbers are compared with each candidate's real number, whatever its format (Nummernkreise, imported invoices):
+// see numberMention().
 //   amount = open amount                                                                   35
 //   amount = open + reminder fees/interest                                                 30
 //   counterparty IBAN paid this client/supplier before (learned from earlier matches)      30
@@ -28,29 +33,123 @@ const unprocessable = (message: string) => new HTTPException(422, { message });
 
 // ── Normalization ───────────────────────────────────────────────────────────────
 
-const INVOICE_PREFIXES = new Set(["RE", "R", "RG", "RECHNUNG", "RECHNUNGSNR", "RECHNUNGSNUMMER", "INV", "INVOICE", "NR"]);
+/** words that stand for "invoice number" in front of a number without its own prefix ("Rechnung 16/2026") */
+const INVOICE_WORDS = new Set(["RE", "RG", "RECHNUNG", "RECHNUNGSNR", "RECHNUNGSNUMMER", "INV", "INVOICE"]);
+/** generic "number" words: invoice words only after an invoice word ("Rechnungs-Nr.", "Re.-Nr.") or on their own */
+const GENERIC_WORDS = new Set(["NR", "R", "NO"]);
+const INVOICE_BEFORE_GENERIC = new Set(["RE", "RG", "RECHNUNG", "RECHNUNGS", "INVOICE", "INV"]);
+/** default prefixes of other records: a number behind them is not the invoice's */
+const OTHER_PREFIXES = new Set(["MA", "AN", "GS", "ER", "K", "AV"]);
+/** at most this many separator characters between the parts of a number ("RE - 16 / 2026") */
+const MAX_GAP = 3;
+
+/** A run of letters or digits in a text (upper case) and the separator text in front of it. */
+export interface TextRun {
+  s: string;
+  digit: boolean;
+  /** characters between the previous run and this one (from the text start for the first run) */
+  before: string;
+}
+
+/** "Rechnung RE-16/2026" → RECHNUNG, RE, 16, 2026 (letters and digits split, everything else separates). */
+export function textRuns(text: string): TextRun[] {
+  const upper = text.toUpperCase();
+  let last = 0;
+  return [...upper.matchAll(/[A-Z]+|\d+/g)].map((m) => {
+    const run = { s: m[0], digit: /\d/.test(m[0][0]!), before: upper.slice(last, m.index) };
+    last = m.index + m[0].length;
+    return run;
+  });
+}
+
+const sameNumber = (a: string, b: string) => a.replace(/^0+(?=\d)/, "") === b.replace(/^0+(?=\d)/, "");
 
 /**
- * Document numbers mentioned in a text, canonicalized: "RE 2026 0001" / "RE20260001" / "re-2026-1" →
- * "RE-2026-0001"; reminder numbers → "MA-2026-0003"; without prefix ("2026/0001") → "*-2026-0001".
+ * Index after the text runs from `i` on that spell `num` (the runs of a number), or -1. Letters must be equal,
+ * digit groups equal as numbers ("1" = "0001"), or one text group may be several glued number groups ("20260001" =
+ * "2026" + "0001", "162026" = "16" + "2026"). Separators between the parts: at most MAX_GAP characters.
  */
-export function findDocumentNumbers(text: string): string[] {
-  const out = new Set<string>();
-  const re = /(?<![A-Z0-9])(?:(RECHNUNGSNUMMER|RECHNUNGSNR|RECHNUNG|INVOICE|INV|RE|RG|MA|NR|R)[\s.:#\-_/]*)?(20\d{2})[\s.\-_/]*(\d{1,6})(?!\d)/g;
-  for (const m of text.toUpperCase().matchAll(re)) {
-    const seq = Number(m[3]);
-    if (seq === 0) continue;
-    // "20260001" without separator: the sequence must be the 4-digit padded form
-    const prefix = m[1] === "MA" ? "MA" : m[1] && INVOICE_PREFIXES.has(m[1]) ? "RE" : "*";
-    out.add(`${prefix}-${m[2]}-${String(seq).padStart(4, "0")}`);
+function spellsAt(text: TextRun[], i: number, num: TextRun[]): number {
+  let k = i;
+  let j = 0;
+  while (j < num.length) {
+    const t = text[k];
+    if (!t || (k > i && t.before.length > MAX_GAP)) return -1;
+    const n = num[j]!;
+    if (t.digit !== n.digit) return -1;
+    if (!n.digit || sameNumber(t.s, n.s)) {
+      if (!n.digit && t.s !== n.s) return -1;
+      j++;
+      k++;
+      continue;
+    }
+    // glued digit groups
+    let glued = "";
+    let m = j;
+    while (m < num.length && num[m]!.digit && glued.length < t.s.length) glued += num[m++]!.s;
+    if (m - j < 2 || glued !== t.s) return -1;
+    j = m;
+    k++;
   }
-  return [...out];
+  return k;
 }
 
-/** "RE-2026-0001" → "RE-2026-0001" canonical form (same as findDocumentNumbers output). */
-export function canonicalNumber(number: string): string {
-  return findDocumentNumbers(number)[0] ?? number.toUpperCase();
+/** "12/2026", "3.2026": a month and a year, not a number without its prefix */
+const MONTH_YEAR = /^(0?[1-9]|1[0-2])\D+(?:19|20)\d\d$/;
+/** "2026-1", "2026/0012": year first, the spelling of nesev's default numbers without their prefix */
+const YEAR_FIRST = /^(?:19|20)\d\d\D+\d{1,6}$/;
+
+/**
+ * Whether the letter run before runs[i] stands for "invoice number". `strict` (numbers without their own prefix,
+ * e.g. imported "123"): a generic "Nr." counts only after an invoice word ("Rechnungs-Nr. 123", "Re.-Nr. 123"), so
+ * "Kunden-Nr. 123" or "Auftrags-Nr 123" don't. Otherwise a generic "Nr." also counts on its own ("Nr. 16/2026"),
+ * but not behind another word.
+ */
+function invoiceWordBefore(runs: TextRun[], i: number, words: ReadonlySet<string>, strict: boolean): boolean {
+  const prev = runs[i - 1]!;
+  if (words.has(prev.s)) return true;
+  if (words !== INVOICE_WORDS || !GENERIC_WORDS.has(prev.s)) return false;
+  const before = i > 1 && prev.before.length <= MAX_GAP && !runs[i - 2]!.digit ? runs[i - 2]! : null;
+  if (before && INVOICE_BEFORE_GENERIC.has(before.s)) return true;
+  return !strict && !before;
 }
+
+/**
+ * How a text mentions `number` (any format: "RE-2026-0001", "RE-16/2026", imported "2026-015"):
+ * "full" = with its prefix ("RE 16 2026", "re162026") or an invoice word in its place ("Rechnung 16/2026");
+ * "weak" = without a prefix: year first like nesev's default numbers ("2026-1", "2026/12" for RE-2026-0012), or at
+ * least 6 digits that don't read as month/year ("16/2026" yes, "12/2026" no);
+ * null = not at all, or behind another prefix ("MA-2026-0001" doesn't mention "RE-2026-0001").
+ */
+export function numberMention(text: string | TextRun[], number: string, words: ReadonlySet<string> = INVOICE_WORDS): "full" | "weak" | null {
+  const runs = typeof text === "string" ? textRuns(text) : text;
+  const num = textRuns(number);
+  const firstDigit = num.findIndex((r) => r.digit);
+  if (firstDigit < 0) return null;
+  const core = num.slice(firstDigit);
+  let weak = false;
+  for (let i = 0; i < runs.length; i++) {
+    if (firstDigit > 0 && spellsAt(runs, i, num) >= 0) return "full";
+    const end = spellsAt(runs, i, core);
+    if (end < 0) continue;
+    const prev = i > 0 && runs[i]!.before.length <= MAX_GAP ? runs[i - 1]! : null;
+    if (prev && !prev.digit) {
+      if (invoiceWordBefore(runs, i, words, firstDigit === 0)) return "full";
+      // another record's prefix: nesev's own (MA, AN, …) or a short one attached without a space ("XY-2026-1")
+      if (OTHER_PREFIXES.has(prev.s) || (prev.s.length <= 3 && !/\s/.test(runs[i]!.before))) continue;
+    }
+    const digits = runs.slice(i, end).reduce((n, r) => n + r.s.length, 0);
+    const written = runs
+      .slice(i, end)
+      .map((r, n) => (n ? r.before : "") + r.s)
+      .join("");
+    if (YEAR_FIRST.test(written) || (digits >= 6 && !MONTH_YEAR.test(written))) weak = true;
+  }
+  return weak ? "weak" : null;
+}
+
+/** reminder numbers count only with their own prefix */
+const NO_WORDS: ReadonlySet<string> = new Set();
 
 const LEGAL_FORMS = new Set([
   "gmbh", "mbh", "ag", "kg", "og", "eu", "ev", "gesbr", "co", "und", "ltd", "inc", "llc", "se", "sa", "bv", "gmbhcokg",
@@ -97,7 +196,6 @@ export interface InvoiceCandidate {
   kind: "document";
   id: number;
   number: string;
-  canonical: string;
   clientId: number;
   name: string;
   issueDate: string;
@@ -177,7 +275,6 @@ export function openInvoices(db: DbOrTx, ids?: number[]): InvoiceCandidate[] {
         kind: "document",
         id: r.id,
         number: r.number ?? "",
-        canonical: canonicalNumber(r.number ?? ""),
         clientId: r.clientId,
         name: r.name,
         issueDate: r.issueDate,
@@ -187,7 +284,7 @@ export function openInvoices(db: DbOrTx, ids?: number[]): InvoiceCandidate[] {
         paidCents,
         openCents,
         reminderTotalCents: extra > 0 ? openCents + extra : null,
-        reminderNumbers: own.map((m) => canonicalNumber(m.number ?? "")).filter((n) => n.startsWith("MA-")),
+        reminderNumbers: own.map((m) => m.number ?? "").filter(Boolean),
       },
     ];
   });
@@ -324,20 +421,20 @@ interface Scored {
 
 type TxLike = Pick<BankTransaction, "id" | "amountCents" | "bookingDate" | "counterpartyName" | "counterpartyIban" | "purpose" | "reference">;
 
-function scorePair(tx: TxLike, remaining: number, c: Candidate, refs: string[], learned: LearnedIbans): Scored {
+function scorePair(tx: TxLike, remaining: number, c: Candidate, refs: TextRun[], learned: LearnedIbans): Scored {
   const codes: ReasonCode[] = [];
   let score = 0;
   const text = `${tx.purpose} ${tx.reference}`;
 
   if (c.kind === "document") {
-    const [, year, seq] = c.canonical.split("-");
-    if (refs.includes(c.canonical)) {
+    const mention = c.number ? numberMention(refs, c.number) : null;
+    if (mention === "full") {
       codes.push("number");
       score += 60;
-    } else if (year && refs.includes(`*-${year}-${seq}`)) {
+    } else if (mention === "weak") {
       codes.push("number_weak");
       score += 40;
-    } else if (c.reminderNumbers.some((n) => refs.includes(n))) {
+    } else if (c.reminderNumbers.some((n) => numberMention(refs, n, NO_WORDS) === "full")) {
       codes.push("reminder_number");
       score += 55;
     }
@@ -423,7 +520,7 @@ export function loadContext(db: DbOrTx): MatchContext {
 
 function scoreAll(tx: TxLike, remaining: number, ctx: MatchContext): Scored[] {
   if (remaining <= 0 || tx.amountCents === 0) return [];
-  const refs = findDocumentNumbers(`${tx.purpose} ${tx.reference}`);
+  const refs = textRuns(`${tx.purpose} ${tx.reference}`);
   const pool: Candidate[] = tx.amountCents > 0 ? ctx.invoices : ctx.expenses;
   return pool
     .map((c) => scorePair(tx, remaining, c, refs, ctx.learned))
@@ -500,7 +597,7 @@ export function searchCandidates(
     (c.kind === "expense" && c.supplierInvoiceNumber.toLowerCase().includes(q)) ||
     String(c.openCents / 100).replace(".", ",").startsWith(q.replace(/\./g, ""));
   const remaining = tx ? tx.remainingCents : 0;
-  const refs = tx ? findDocumentNumbers(`${tx.purpose} ${tx.reference}`) : [];
+  const refs = tx ? textRuns(`${tx.purpose} ${tx.reference}`) : [];
   return pool
     .filter(matchesQuery)
     .map((c) => (tx ? scorePair(tx, remaining, c, refs, ctx.learned) : { candidate: c, score: 0, codes: [], nameSim: 0 }))
@@ -557,7 +654,7 @@ function bookingDatesOf(db: DbOrTx, target: { documentId?: number; expenseId?: n
  * transaction's unallocated amount; a target may be overpaid.
  */
 export function applyMatch(db: DbOrTx, transactionId: number, input: MatchInput, source: "auto" | "manual" = "manual"): TransactionRow {
-  db.transaction((t) => {
+  guardFilings(db, (t) => {
     const tx = t.select().from(bankTransactions).where(eq(bankTransactions.id, transactionId)).get();
     if (!tx) throw new HTTPException(404, { message: "Buchung nicht gefunden" });
     if (tx.status === "ignored") throw conflict("Die Buchung ist ignoriert");
@@ -603,7 +700,7 @@ export function applyMatch(db: DbOrTx, transactionId: number, input: MatchInput,
 
 /** Remove allocations (one match or all of a transaction) and revert payment states set by the bank. */
 export function unmatch(db: DbOrTx, by: { transactionId: number } | { matchId: number }): TransactionRow {
-  const transactionId = db.transaction((t) => {
+  const transactionId = guardFilings(db, (t) => {
     const rows = t
       .select()
       .from(bankMatches)
@@ -631,7 +728,7 @@ export function unmatch(db: DbOrTx, by: { transactionId: number } | { matchId: n
  * become open again. The document status is left to the caller (changeStatus "unpaid").
  */
 export function removeDocumentAllocations(db: DbOrTx, documentId: number): void {
-  db.transaction((t) => {
+  guardFilings(db, (t) => {
     const rows = t.select().from(bankMatches).where(eq(bankMatches.documentId, documentId)).all();
     if (rows.length === 0) return;
     t.delete(bankMatches).where(eq(bankMatches.documentId, documentId)).run();
@@ -641,11 +738,15 @@ export function removeDocumentAllocations(db: DbOrTx, documentId: number): void 
 
 /**
  * Apply unique high-confidence matches to open transactions (all, or the given ones).
- * Returns the number of transactions matched.
+ * Matches that would change a filed tax period (services/tax-filings.ts) are left as suggestions and counted in `locked`.
  */
-export function autoMatch(db: DbOrTx, opts: { mode: AutoMatchMode; transactionIds?: number[]; accountId?: number }): number {
-  if (opts.mode === "off") return 0;
-  if (opts.transactionIds && opts.transactionIds.length === 0) return 0;
+export function autoMatch(
+  db: DbOrTx,
+  opts: { mode: AutoMatchMode; transactionIds?: number[]; accountId?: number },
+): { matched: number; locked: number } {
+  const none = { matched: 0, locked: 0 };
+  if (opts.mode === "off") return none;
+  if (opts.transactionIds && opts.transactionIds.length === 0) return none;
   const txs = db
     .select()
     .from(bankTransactions)
@@ -658,7 +759,7 @@ export function autoMatch(db: DbOrTx, opts: { mode: AutoMatchMode; transactionId
       ),
     )
     .all();
-  if (txs.length === 0) return 0;
+  if (txs.length === 0) return none;
   const ctx = loadContext(db);
   const proposals: { tx: BankTransaction; s: Scored; amount: number }[] = [];
   for (const tx of txs) {
@@ -672,13 +773,11 @@ export function autoMatch(db: DbOrTx, opts: { mode: AutoMatchMode; transactionId
   const claims = new Map<string, number>();
   const key = (p: (typeof proposals)[number]) => `${p.s.candidate.kind}-${p.s.candidate.id}`;
   for (const p of proposals) claims.set(key(p), (claims.get(key(p)) ?? 0) + 1);
-  let applied = 0;
-  for (const p of proposals) {
-    if (claims.get(key(p))! > 1) continue;
+  const unique = proposals.filter((p) => claims.get(key(p)) === 1);
+  const locked = guardEach(db, unique, (t, p) => {
     const c = p.s.candidate;
-    applyMatch(db, p.tx.id, { allocations: [c.kind === "document" ? { documentId: c.id, amountCents: p.amount } : { expenseId: c.id, amountCents: p.amount }] }, "auto");
-    applied++;
-  }
-  return applied;
+    applyMatch(t, p.tx.id, { allocations: [c.kind === "document" ? { documentId: c.id, amountCents: p.amount } : { expenseId: c.id, amountCents: p.amount }] }, "auto");
+  });
+  return { matched: unique.length - locked, locked };
 }
 

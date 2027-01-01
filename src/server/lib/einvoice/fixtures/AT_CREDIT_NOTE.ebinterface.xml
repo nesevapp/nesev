@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<Invoice xmlns="http://www.ebinterface.at/schema/6p1/" GeneratingSystem="nesev" DocumentType="CreditMemo" InvoiceCurrency="EUR" DocumentTitle="Gutschrift zu Rechnung RE-2026-0001" Language="de">
+<Invoice xmlns="http://www.ebinterface.at/schema/6p1/" GeneratingSystem="nesev" DocumentType="CreditMemo" InvoiceCurrency="EUR" DocumentTitle="Storno zu Rechnung RE-2026-0001" Language="de">
   <InvoiceNumber>GS-2026-0001</InvoiceNumber>
   <InvoiceDate>2026-04-10</InvoiceDate>
   <RelatedDocument>

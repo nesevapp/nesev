@@ -4,7 +4,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight, Download, Plus } from "lucide-react";
 import { formatAssetNumber } from "@shared/assets";
 import { formatDate } from "@shared/dates";
-import { formatCents } from "@shared/money";
+import { formatBp, formatCents } from "@shared/money";
 import { ColumnChart, ColumnLegend, type ColumnSeries } from "@/components/charts/column-chart";
 import { Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
@@ -98,7 +98,12 @@ export function AssetsPage({ year, setYear }: { year?: number; setYear: (year: n
                     <span className="truncate">{r.name}</span>
                     {r.disposedThisYear && (
                       <span className="inline-flex h-5 shrink-0 items-center rounded-full border px-2 text-xs text-muted-foreground">
-                        ausgeschieden {formatDate(r.disposalDate)}
+                        {r.disposalKind === "sold" ? "verkauft" : "ausgeschieden"} {formatDate(r.disposalDate)}
+                      </span>
+                    )}
+                    {r.disposalIncomplete && (
+                      <span className="shrink-0 text-xs text-warning" title="Der Erlös ist in EAR und UVA nicht enthalten: in der Anlage „Ausscheiden bearbeiten“">
+                        Zahlungsdatum/USt-Satz fehlt
                       </span>
                     )}
                   </span>
@@ -107,8 +112,23 @@ export function AssetsPage({ year, setYear }: { year?: number; setYear: (year: n
                 <TableCell className="py-2 text-right tabular">{formatCents(r.costCents)}</TableCell>
                 <TableCell className="py-2 text-right tabular">{r.usefulLifeYears} J.</TableCell>
                 <TableCell className="py-2 text-right tabular">{formatCents(r.startCents)}</TableCell>
-                <TableCell className="py-2 text-right tabular" title={r.disposalCents ? `davon Restbuchwert-Abgang ${formatCents(r.disposalCents)}` : undefined}>
+                <TableCell
+                  className="py-2 text-right tabular"
+                  title={
+                    [
+                      r.disposalCents ? `davon Restbuchwert-Abgang ${formatCents(r.disposalCents)}` : "",
+                      r.businessShareBp < 10000 ? `${formatBp(r.businessShareBp)} betrieblich: ${formatCents(r.businessAfaCents)}, privat ${formatCents(r.privateAfaCents)}` : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || undefined
+                  }
+                >
                   {formatCents(r.afaCents + r.disposalCents)}
+                  {r.businessShareBp < 10000 && (
+                    <div className="text-xs text-muted-foreground">
+                      {formatBp(r.businessShareBp)} betr.: {formatCents(r.businessAfaCents)}
+                    </div>
+                  )}
                 </TableCell>
                 <TableCell className="py-2 text-right tabular">{formatCents(r.endCents)}</TableCell>
               </TableRow>
@@ -133,7 +153,13 @@ export function AssetsPage({ year, setYear }: { year?: number; setYear: (year: n
 
       <div className="mt-3 space-y-1 text-xs text-muted-foreground">
         {t.disposalCents > 0 && <p>AfA {data.year} enthält {formatCents(t.disposalCents)} Restbuchwert ausgeschiedener Anlagen.</p>}
-        {t.proceedsCents > 0 && <p>Erlöse aus Anlagenverkauf {data.year}: {formatCents(t.proceedsCents)} — als Einnahme erfassen.</p>}
+        {t.privateAfaCents > 0 && (
+          <p>
+            Privatanteile: von der AfA {data.year} ({formatCents(t.afaCents + t.disposalCents)}) sind {formatCents(t.businessAfaCents)} Betriebsausgabe,{" "}
+            {formatCents(t.privateAfaCents)} privat.
+          </p>
+        )}
+        {t.proceedsCents > 0 && <p>Erlöse aus Anlagenverkauf {data.year}: {formatCents(t.proceedsCents)} netto — in der EAR bei Zahlung unter KZ 9060.</p>}
         {data.hiddenCount > 0 && (
           <p>
             {data.hiddenCount} weitere {data.hiddenCount === 1 ? "Anlage ist" : "Anlagen sind"} erst später in Betrieb oder schon vor {data.year} ausgeschieden.
@@ -143,7 +169,7 @@ export function AssetsPage({ year, setYear }: { year?: number; setYear: (year: n
 
       <p className="mt-12 border-t pt-4 text-xs text-muted-foreground">
         Lineare AfA nach § 7 EStG mit Halbjahresregel, als Hilfe für die Einnahmen-Ausgaben-Rechnung — keine Steuerberatung. Nutzungsdauer,
-        Anschaffungskosten und Sonderfälle (PKW-Angemessenheitsgrenze, Privatanteile, Investitionsfreibetrag, degressive AfA) mit der
+        Anschaffungskosten und Sonderfälle (PKW-Angemessenheitsgrenze, Investitionsfreibetrag, degressive AfA) mit der
         Steuerberatung klären.
       </p>
 

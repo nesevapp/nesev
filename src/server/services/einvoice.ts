@@ -24,6 +24,10 @@ function requireEInvoiceDocument(db: DbOrTx, id: number): Document & { type: "in
   if (doc.status === "draft" || !doc.number || !doc.clientSnapshot || !doc.sellerSnapshot) {
     throw new HTTPException(409, { message: "Beleg muss zuerst finalisiert werden" });
   }
+  // issued by the earlier tool: an e-invoice from nesev's data wouldn't be that invoice
+  if (doc.source === "import") {
+    throw new HTTPException(422, { message: "Importierte Rechnungen: E-Rechnungen gibt es nur aus dem Programm, das sie ausgestellt hat" });
+  }
   return { ...doc, type: doc.type };
 }
 

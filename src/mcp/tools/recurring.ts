@@ -156,7 +156,9 @@ export function registerRecurringTools(server: McpServer, ctx: ToolContext) {
         : created.error
           ? `bleibt Entwurf, Finalisieren fehlgeschlagen: ${created.error}`
           : "als Entwurf (mit finalize_document finalisieren)";
-      return { text: `Rechnung aus Serienrechnung „${r.name}“ erstellt, ${state}. Nächster Termin ${deDate(r.nextRunDate)}.\n${d.text}`, data: d.data };
+      const hint = created.warning ? `\nHinweis: ${created.warning}` : "";
+      const data = created.warning ? { ...d.data, finalizeHints: [created.warning] } : d.data;
+      return { text: `Rechnung aus Serienrechnung „${r.name}“ erstellt, ${state}. Nächster Termin ${deDate(r.nextRunDate)}.${hint}\n${d.text}`, data };
     },
   );
 }
