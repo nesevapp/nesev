@@ -1,0 +1,1 @@
+ALTER TABLE `mails` ADD `invoice_state` text DEFAULT '' NOT NULL;

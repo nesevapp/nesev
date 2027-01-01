@@ -757,6 +757,8 @@ export const mails = sqliteTable(
     sender: str("sender"),
     subject: str("subject"),
     sentAt: text("sent_at"),
+    /** "missing": only a confirmation, the invoice itself has to be fetched (shared/invoice-missing.ts); "ok": the user says the mail will do */
+    invoiceState: text("invoice_state").$type<"" | "missing" | "ok">().notNull().default(""),
     ...timestamps,
   },
   (t) => [uniqueIndex("mails_sha_uq").on(t.sha256)],

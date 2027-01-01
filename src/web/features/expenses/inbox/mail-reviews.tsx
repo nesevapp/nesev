@@ -13,9 +13,10 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { pickReceiptFiles } from "@/features/expenses/components/file-drop";
 import { senderLabel, subjectLabel } from "@/features/mails/mail-labels";
 import { ShowMailButton } from "@/features/mails/show-mail-button";
-import { apiErrorMessage, type MailReview, useAnalyzeReceipts, useMailReviewsDone, useMailReviewsRetry, useMailReviewToExpense } from "@/sdk";
+import { apiErrorMessage, type MailReview, useAnalyzeReceipts, useMailReviewsDone, useMailReviewsRetry, useMailReviewToExpense, useUploadReceipt } from "@/sdk";
 import { formatTimestamp } from "./inbox-files";
 
 /** the most ids one request takes (mailReviewIdsSchema) */
@@ -27,13 +28,14 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
   const done = useMailReviewsDone();
   const retry = useMailReviewsRetry();
   const toExpense = useMailReviewToExpense();
+  const upload = useUploadReceipt();
   const analyze = useAnalyzeReceipts();
   /** what "Alle erledigt" is about: the entries listed when it was clicked, not ones that arrive meanwhile */
   const [asked, setAsked] = useState<number[]>([]);
   const [confirm, setConfirm] = useState(false);
   /** entry whose mail already gave a receipt: asked first, or the payment might be booked twice */
-  const [again, setAgain] = useState<number | null>(null);
-  const busy = done.isPending || retry.isPending || toExpense.isPending || analyze.isPending;
+  const [again, setAgain] = useState<{ id: number; invoice?: File } | null>(null);
+  const busy = done.isPending || retry.isPending || toExpense.isPending || upload.isPending || analyze.isPending;
   const onError = (err: unknown) => toast.error(apiErrorMessage(err));
 
   const onAllDone = async () => {
@@ -49,16 +51,23 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
   const onRetry = (id: number) =>
     retry.mutate([id], { onSuccess: ({ retried }) => void (retried && toast.info("Die Mail wird erneut abgerufen.")), onError });
 
-  /** The click also starts the Belegerkennung; the editor takes over what it finds, unsaved. */
-  const onExpense = async (id: number) => {
+  /**
+   * The click also starts the Belegerkennung; the editor takes over what it finds, unsaved. With `invoice` that file is
+   * the receipt, and the mail stays with the expense.
+   */
+  const onExpense = async (id: number, invoice?: File) => {
     try {
       const expense = await toExpense.mutateAsync(id);
+      // the expense exists: without the file it is marked "Rechnung fehlt", and the file can be added there
+      if (invoice) await upload.mutateAsync({ id: expense.id, file: invoice }).catch((err) => toast.error(`Rechnung nicht gespeichert: ${apiErrorMessage(err)}`));
       await analyze.mutateAsync([expense.id]).catch((err) => toast.error(`Analyse nicht gestartet: ${apiErrorMessage(err)}`));
       void navigate({ to: "/expenses/$id", params: { id: expense.id }, state: { fillFromAnalysis: true } });
     } catch (err) {
       onError(err);
     }
   };
+
+  const start = (r: MailReview, invoice?: File) => (r.receiptTaken ? setAgain({ id: r.id, invoice }) : void onExpense(r.id, invoice));
 
   return (
     <section className="mb-6" aria-labelledby="mail-reviews">
@@ -104,17 +113,30 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
                 {r.mailId !== null && (
                   <>
                     <ShowMailButton
-                      mails={[{ id: r.mailId, sender: r.sender, subject: r.subject, sentAt: r.sentAt }]}
+                      mails={[{ id: r.mailId, sender: r.sender, subject: r.subject, sentAt: r.sentAt, invoiceMissing: r.invoiceMissing }]}
                       variant="ghost"
                       size="xs"
                     />
+                    {r.invoiceMissing && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={busy}
+                        title="Legt eine Ausgabe mit dieser Datei als Beleg an. Die Mail bleibt dabei."
+                        onClick={() => pickReceiptFiles(false, ([file]) => file && start(r, file))}
+                      >
+                        {upload.isPending && toExpense.variables === r.id && <Loader2 className="animate-spin" />}
+                        Rechnung hochladen
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       variant="ghost"
                       size="xs"
                       disabled={busy}
                       title="Legt eine Ausgabe an, die Mail ist ihr Beleg. Betrag und Position liest die Belegerkennung aus dem Text."
-                      onClick={() => (r.receiptTaken ? setAgain(r.id) : void onExpense(r.id))}
+                      onClick={() => start(r)}
                     >
                       {(toExpense.isPending || analyze.isPending) && toExpense.variables === r.id && <Loader2 className="animate-spin" />}
                       Ausgabe aus Mail anlegen
@@ -173,7 +195,7 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Abbrechen</AlertDialogCancel>
-            <AlertDialogAction onClick={() => again !== null && void onExpense(again)}>Trotzdem anlegen</AlertDialogAction>
+            <AlertDialogAction onClick={() => again && void onExpense(again.id, again.invoice)}>Trotzdem anlegen</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

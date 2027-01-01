@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, ne } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { E1A_LABELS } from "../../shared/e1a";
 import { formatOriginal, isEuroMissing, originalAmountOf } from "../../shared/currency";
 import { formatDate } from "../../shared/dates";
@@ -41,6 +41,7 @@ import { businessDisposalOf, disposalBookValueKz, formatAssetNumber, GWG_LIMIT_C
 import { type AssetSale, type IncompleteSale, loadAssetSales, manualSales, manualSaleVatDate, splitAssetParts, toIncompleteSale } from "./asset-sales";
 import { afaEntries, ASSET_CATEGORY, assetCreditText, type DeductedTwice, expensesDeductedTwice, expensesWithoutAsset, monthlyAfa } from "./assets";
 import { csvAmount, toCsv } from "./export";
+import { invoiceMissingSql } from "./mails";
 import { getSettings } from "./settings";
 import { smallBusinessChangeNote, type TaxStatusTimeline } from "../../shared/tax-status";
 import { loadTaxStatus } from "./tax-status";
@@ -603,6 +604,8 @@ export interface ExpenseRef {
   supplierUid: string;
   issueDate: string;
   vatTreatment: VatTreatment;
+  /** the only receipt is a mail that merely confirms the payment */
+  invoiceMissing?: true;
 }
 
 export interface ExpenseEvent {
@@ -654,6 +657,7 @@ function loadExpenses(db: DbOrTx): LoadedExpense[] {
     paymentsBy.set(m.expenseId!, [...(paymentsBy.get(m.expenseId!) ?? []), { date: isoDay(m.date), amountCents: m.amountCents, note: "Zahlung (Bank)" }]);
   }
 
+  const withoutInvoice = new Set(db.select({ id: expenses.id }).from(expenses).where(sql`${invoiceMissingSql}`).all().map((e) => e.id));
   const out: LoadedExpense[] = [];
   for (const e of rows) {
     const ls = (linesBy.get(e.id) ?? []).sort((a, b) => a.position - b.position);
@@ -668,6 +672,7 @@ function loadExpenses(db: DbOrTx): LoadedExpense[] {
         supplierUid: e.supplierUid,
         issueDate: e.issueDate,
         vatTreatment: treatment,
+        ...(withoutInvoice.has(e.id) && { invoiceMissing: true as const }),
       },
       paidAt: e.paidAt ? isoDay(e.paidAt) : null,
       grossCents: calcExpenseTotals(ls, treatment).grossCents,
@@ -990,6 +995,7 @@ export function computeUva(source: TaxSource, period: TaxPeriod, options: UvaOpt
 
   const foreignVat = new Set<string>();
   const untaxed = new Set<string>();
+  const withoutInvoice = new Set<string>();
   for (const e of uvaExpenseEvents(data).filter((x) => inRange(x.date, period))) {
     const src = expenseSource(e);
     // Kleinunternehmer (at the Belegdatum): no Vorsteuerabzug (§ 12 Abs. 1 iVm § 6 Abs. 1 Z 27); self-assessed tax stays owed
@@ -997,6 +1003,7 @@ export function computeUva(source: TaxSource, period: TaxPeriod, options: UvaOpt
     switch (e.expense.vatTreatment) {
       case "domestic":
         if (vst) kz("060").add(vst, 0, src, e.netCents, vst);
+        if (vst && e.expense.invoiceMissing) withoutInvoice.add(e.expense.number || e.expense.supplierName);
         if (isForeignVatSuspect(e.expense, vst !== 0)) foreignVat.add(e.expense.number || e.expense.supplierName);
         break;
       case "import":
@@ -1020,6 +1027,11 @@ export function computeUva(source: TaxSource, period: TaxPeriod, options: UvaOpt
     }
   }
 
+  if (withoutInvoice.size) {
+    warnings.push(
+      `Vorsteuer ohne Rechnung in KZ 060 (${[...withoutInvoice].join(", ")}): Als Beleg gibt es nur eine Zahlungsbestätigung per Mail. Für den Vorsteuerabzug brauchst du eine Rechnung (§ 12 Abs. 1 Z 1 iVm § 11 UStG). Hol sie beim Lieferanten und lade sie bei der Ausgabe hoch.`,
+    );
+  }
   if (untaxed.size) {
     warnings.push(
       `Reverse Charge ohne USt. (${[...untaxed].join(", ")}), sie fehlt in KZ 057: Die österreichische Steuer schuldest du als Empfänger (§ 19 Abs. 1 UStG), meist 20 %. In der Ausgabe den Satz eintragen. Ist die Leistung in Österreich steuerfrei, die Ausgabe auf „ohne USt“ stellen.`,

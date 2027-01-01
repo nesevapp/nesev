@@ -78,7 +78,7 @@ export const receiptCropSchema = z.object({
   enhance: z.boolean().default(false),
 });
 
-export const EXPENSE_STATUS_FILTERS = ["open", "paid", "incomplete", "euro_missing"] as const;
+export const EXPENSE_STATUS_FILTERS = ["open", "paid", "incomplete", "euro_missing", "invoice_missing"] as const;
 export const EXPENSE_ATTACHMENT_FILTERS = ["with", "without"] as const;
 
 export const expenseListQuerySchema = z.object({

@@ -432,6 +432,12 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
   the mail. A dismissed one doesn't come back (unlike a file dropped again); the mail goes to the review list.
 - **Limits:** mail 50 MB (larger ones go to `review` without a download), receipt 20 MB, 20 receipts per mail, forwarded
   mails 3 levels deep and 50 per mail.
+- **Rechnung fehlt** (`shared/invoice-missing.ts`): a mail without a receipt whose subject calls it a confirmation, or whose
+  text sends the reader to an account for the invoice, gets `mails.invoice_state = "missing"`. A mail with an invoice number
+  and amounts is the invoice itself. An expense counts as `invoiceMissing` (derived, `invoiceMissingSql`) while it has no file
+  and all its mails are such confirmations: badge, filter `invoice_missing`, a warning in the UVA if it deducts input VAT, a
+  todo in the year checklist. Only hints, no figure changes. „Mail reicht als Beleg“ sets `ok`, which a later reading of
+  the mail keeps.
 - **Mail copies** (`services/mails.ts`): the unchanged mail in `<data dir>/receipts/mails/<year>/<sha12>.eml`, one file
   per mail. Converting an inbox item moves its links to the expense. A copy nothing refers to any more is deleted (item
   dismissed, review ticked off, expense deleted). Files are only deleted while holding the database's write lock, because

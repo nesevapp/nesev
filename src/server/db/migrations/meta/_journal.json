@@ -141,6 +141,13 @@
       "when": 1798745466439,
       "tag": "0019_foreign_currency",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1798834040485,
+      "tag": "0020_mail_invoice_state",
+      "breakpoints": true
     }
   ]
 }

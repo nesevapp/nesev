@@ -54,6 +54,7 @@ import {
   expensesQuery,
   receiptOriginalUrl,
   receiptUrl,
+  useAcceptMailAsInvoice,
   useCreateExpense,
   useCreateExpenseDrafts,
   useLinkFixedCostPayment,
@@ -185,6 +186,7 @@ export function ExpenseEditor({
   const upload = useUploadReceipt();
   const removeReceipt = useRemoveReceipt();
   const restoreReceipt = useRestoreReceipt();
+  const acceptMail = useAcceptMailAsInvoice();
   const [cropOpen, setCropOpen] = useState(false);
   const markApplied = useMarkAnalysisApplied();
   const [grossMode, setGrossMode, grossFromReceipt] = useGrossMode(expense?.id ?? null);
@@ -454,10 +456,12 @@ export function ExpenseEditor({
           <ReceiptPane
             receipt={receipt}
             mails={expense?.mails}
+            invoiceMissing={expense?.invoiceMissing}
+            onMailOk={() => expense && acceptMail.mutate(expense.mails.map((m) => m.id), { onError: (err) => toast.error(apiErrorMessage(err)) })}
             onFile={onFile}
             onRemove={onRemoveReceipt}
             crop={crop}
-            busy={upload.isPending || removeReceipt.isPending || restoreReceipt.isPending || createDraft.isPending}
+            busy={upload.isPending || acceptMail.isPending || removeReceipt.isPending || restoreReceipt.isPending || createDraft.isPending}
             className="min-h-0 flex-1"
           />
           {pendingFile && (

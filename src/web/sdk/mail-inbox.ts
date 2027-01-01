@@ -21,6 +21,7 @@ export const mailInboxApi = {
 
 export const mailsApi = {
   get: (id: number) => parseResponse(mails[":id"].$get({ param: idParam(id) })),
+  acceptAsInvoice: (id: number) => parseResponse(mails[":id"]["invoice-ok"].$post({ param: idParam(id) })),
 };
 
 export type { MailFetchResult, MailInboxError, MailInboxStatus, MailRef, MailReview, MailView } from "@shared/mail-inbox";
@@ -80,6 +81,12 @@ export function useMailReviewsDone() {
 export function useMailReviewsRetry() {
   const invalidate = useInvalidate();
   return useMutation({ mutationFn: (ids: number[]) => mailInboxApi.reviewsRetry(ids), onSuccess: () => void invalidate("mailInbox") });
+}
+
+/** "Mail reicht als Beleg" */
+export function useAcceptMailAsInvoice() {
+  const invalidate = useInvalidate();
+  return useMutation({ mutationFn: (ids: number[]) => Promise.all(ids.map((id) => mailsApi.acceptAsInvoice(id))), onSuccess: () => void invalidate("mailAccepted") });
 }
 
 export function useMailReviewToExpense() {

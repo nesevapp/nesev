@@ -42,7 +42,7 @@ import {
   useSetExpensePaid,
 } from "@/sdk";
 import { CategoryOptions } from "./components/category-select";
-import { EuroMissingBadge, IncompleteBadge } from "./components/expense-badges";
+import { EuroMissingBadge, InvoiceMissingBadge, IncompleteBadge } from "./components/expense-badges";
 import { ExpenseMonthChart } from "./components/expense-month-chart";
 import { DropOverlay, pickReceiptFiles, splitReceiptFiles, useWindowFileDrag } from "./components/file-drop";
 import { receiptRank, receiptType } from "./expense-receipt";
@@ -92,6 +92,7 @@ const COLUMNS = col.columns([
               {e.supplierName || <span className="text-muted-foreground">{e.attachmentName || "Ohne Lieferant"}</span>}
             </span>
             {e.incomplete ? <IncompleteBadge className="shrink-0" /> : e.euroMissing && <EuroMissingBadge className="shrink-0" />}
+            {e.invoiceMissing && <InvoiceMissingBadge className="shrink-0" />}
           </div>
           {(e.description || e.vatTreatment !== "domestic" || e.minBusinessShareBp < 10000) && (
             <div className="truncate text-xs text-muted-foreground">
@@ -357,6 +358,7 @@ export function ExpensesPage({
             <SelectItem value="paid">Bezahlt</SelectItem>
             <SelectItem value="incomplete">Unvollständig</SelectItem>
             <SelectItem value="euro_missing">Euro-Betrag fehlt</SelectItem>
+            <SelectItem value="invoice_missing">Rechnung fehlt</SelectItem>
           </SelectContent>
         </Select>
         <Select

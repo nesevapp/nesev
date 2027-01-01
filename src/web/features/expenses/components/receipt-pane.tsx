@@ -46,6 +46,8 @@ export interface ReceiptCropActions {
 export function ReceiptPane({
   receipt,
   mails = [],
+  invoiceMissing = false,
+  onMailOk,
   onFile,
   onRemove,
   crop,
@@ -54,6 +56,10 @@ export function ReceiptPane({
 }: {
   receipt: ReceiptSource | null;
   mails?: MailRef[];
+  /** the mail merely confirms the payment */
+  invoiceMissing?: boolean;
+  /** "Mail reicht als Beleg" */
+  onMailOk?: () => void;
   onFile: (file: File) => void;
   onRemove?: () => void;
   crop?: ReceiptCropActions;
@@ -87,6 +93,17 @@ export function ReceiptPane({
             <ShowMailButton mails={mails} />
           </div>
         )}
+        {invoiceMissing && (
+          <div className="grid shrink-0 justify-items-start gap-2 rounded-lg border border-warning-border bg-warning-muted px-4 py-3 text-xs text-warning">
+            <p>
+              <span className="font-medium">Rechnung fehlt.</span> Die Mail ist nur eine Bestätigung. Hol dir die Rechnung beim Lieferanten, meist im
+              Kundenkonto, und lade sie hier hoch. Ohne Rechnung darfst du keine Vorsteuer abziehen.
+            </p>
+            <Button type="button" variant="outline" size="xs" className="text-foreground" onClick={onMailOk} disabled={busy}>
+              Mail reicht als Beleg
+            </Button>
+          </div>
+        )}
         <button
           type="button"
           onClick={pick}
@@ -97,7 +114,7 @@ export function ReceiptPane({
           )}
         >
           {busy ? <Loader2 className={cn("animate-spin", mails.length ? "size-5" : "size-8")} /> : <FileUp className={cn("opacity-60", mails.length ? "size-5" : "size-8")} />}
-          <span className="font-medium text-foreground">{mails.length ? "Datei als Beleg hinzufügen (optional)" : "Beleg hierher ziehen"}</span>
+          <span className="font-medium text-foreground">{invoiceMissing ? "Rechnung hochladen" : mails.length ? "Datei als Beleg hinzufügen (optional)" : "Beleg hierher ziehen"}</span>
           <span>{mails.length ? "Hierher ziehen oder klicken" : "oder klicken zum Auswählen"} · PDF, JPG, PNG, WebP · max. 20 MB</span>
         </button>
         <DropOverlay active={dragging} onFiles={onFiles} label="Beleg ablegen" />

@@ -12,6 +12,7 @@ import { parseMail } from "../lib/mail-attachments";
 import { mailSecretName, MemorySecretStore, SecretStoreError } from "../lib/secret-store";
 import { createExpense, deleteExpense, setExpenseAttachment } from "./expenses";
 import { finishReviews, getMailInbox, MailInbox, type MailInboxDeps, startMailInbox } from "./mail-inbox";
+import { acceptMailAsInvoice } from "./mails";
 import { addInboxFile, convertInboxItems, dismissInboxItems, type InboxTimers, listInboxItems } from "./receipt-inbox";
 
 const root = mkdtempSync(join(tmpdir(), "nesev-mail-inbox-test-"));
@@ -122,12 +123,13 @@ class CountingSecrets extends MemorySecretStore {
 const pdf = (text: string) => new TextEncoder().encode(`%PDF-1.4\n% ${text}\n%%EOF\n`);
 
 interface EmlOptions {
+  text?: string;
   subject?: string;
   messageId?: string;
   files?: { name: string; bytes: Uint8Array; type?: string }[];
 }
 
-function eml({ subject = "Rechnung Oktober", messageId = "<m1@example.com>", files = [] }: EmlOptions = {}): Uint8Array {
+function eml({ subject = "Rechnung Oktober", messageId = "<m1@example.com>", text = "Anbei die Rechnung.", files = [] }: EmlOptions = {}): Uint8Array {
   const lines = [
     "From: Muster Hosting <rechnung@muster.example>",
     "To: eva@example.com",
@@ -138,9 +140,10 @@ function eml({ subject = "Rechnung Oktober", messageId = "<m1@example.com>", fil
     'Content-Type: multipart/mixed; boundary="b"',
     "",
     "--b",
-    "Content-Type: text/plain",
+    "Content-Type: text/plain; charset=utf-8",
+    "Content-Transfer-Encoding: 8bit",
     "",
-    "Anbei die Rechnung.",
+    text,
   ];
   for (const f of files) {
     lines.push("--b", `Content-Type: ${f.type ?? "application/pdf"}; name="${f.name}"`);
@@ -926,6 +929,18 @@ describe("what becomes of a mail", () => {
     expect(counts).toEqual({ retry: 0, skipped: 0, done: 0, review: 2, reviewed: 0, converted: 0 });
     expect(listInboxItems(db)).toHaveLength(1);
     expect(links(db)).toHaveLength(3);
+  });
+
+  test("a payment confirmation: the invoice is missing, a later reading doesn't undo what the user decided", async () => {
+    const text = "Danke! Gesamt: 24,00 EUR\nDeine Rechnungen findest du jederzeit in deinem Kundenkonto.";
+    const { db, inbox } = await ready((s) => s.add(1, eml({ subject: "Danke", text })));
+    const [review] = inbox.status().reviews;
+    expect(review).toMatchObject({ invoiceMissing: true, reason: expect.stringContaining("Rechnung fehlt") });
+    acceptMailAsInvoice(db, review!.mailId!);
+    expect(inbox.status().reviews[0]!.invoiceMissing).toBe(false);
+    inbox.reviewsRetry([review!.id]);
+    await inbox.fetchNow();
+    expect(inbox.status().reviews).toMatchObject([{ invoiceMissing: false }]);
   });
 
   test("duplicates: linked to the open item, the converted item's expense or the expense that has the file", async () => {

@@ -18,6 +18,7 @@ import { bankTransactions, clients, documents, expenseLines, expenses, fixedAsse
 import { assetCreditText, assetInput, expensesWithoutAsset } from "./assets";
 import { computeE1a } from "./e1a";
 import { computeEar, computeZm, type EarReport, TaxData } from "./tax";
+import { listExpenses } from "./expenses";
 import { taxFilingStatus } from "./tax-filings";
 import { loadTaxStatus } from "./tax-status";
 import { computeYearEnd } from "./tax-years";
@@ -159,6 +160,9 @@ function build(data: TaxData, year: number, today: string, lastBackup: string | 
   const euroMissing = ofYear.filter(isEuroMissing);
   if (euroMissing.length)
     add("euro-missing", "todo", count(euroMissing.length, "Ausgabe hat noch keinen Euro-Betrag", "Ausgaben haben noch keinen Euro-Betrag"), "Der Beleg ist in einer Fremdwährung. Ordne die Bankbuchung zu oder trage den Betrag in Euro ein, bis dahin zählt die Ausgabe nicht mit.", euroMissing.map((e) => ({ label: `${e.number || e.supplierName || "Beleg"}, ${formatOriginal(originalAmountOf(e)!)}`, target: { kind: "expense", id: e.id } })));
+  const invoiceMissing = listExpenses(db, { from, to, status: "invoice_missing" });
+  if (invoiceMissing.length)
+    add("invoice-missing", "todo", count(invoiceMissing.length, "Bei einer Ausgabe fehlt die Rechnung", "Bei Ausgaben fehlt die Rechnung"), "Als Beleg gibt es nur eine Bestätigung per Mail. Hol die Rechnung beim Lieferanten, meist im Kundenkonto, und lade sie bei der Ausgabe hoch.", invoiceMissing.map((e) => ({ label: [e.number, e.supplierName].filter(Boolean).join(", ") || "Beleg", target: { kind: "expense", id: e.id } })));
   const incomplete = ofYear.filter((e) => isExpenseIncomplete(e) && !isEuroMissing(e));
   if (incomplete.length)
     add("incomplete-expenses", "todo", count(incomplete.length, "Ausgabe ist unvollständig", "Ausgaben sind unvollständig"), "Lieferant oder Beträge fehlen. Belege ohne Positionen zählen nirgends mit.", incomplete.map((e) => ({ label: e.number || e.supplierName || "Beleg", target: { kind: "expense", id: e.id } })));

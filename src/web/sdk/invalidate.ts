@@ -63,6 +63,8 @@ const affects = {
   mailInbox: [keys.mailInbox.all, keys.receiptInbox.all],
   /** An expense draft made from a mail of the review list. */
   mailReviewExpense: [keys.mailInbox.all, keys.receiptInbox.all, keys.expenses.lists],
+  /** A mail will do as the invoice: the hints on its expense and in the tax reports go. */
+  mailAccepted: [keys.expenses.all, keys.mailInbox.all, keys.tax.all],
   /** Inbox folder setting: the inbox status and the settings row. */
   receiptInboxFolder: [keys.receiptInbox.all, keys.settings.all],
   /** Inbox items turned into expense drafts: the inbox plus everything a new expense with a receipt affects. */

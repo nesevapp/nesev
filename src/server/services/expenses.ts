@@ -28,7 +28,7 @@ import { CommandError } from "../lib/ocr/run";
 import { DATA_DIR } from "../lib/paths";
 import { unmatch } from "./bank-matching";
 import { type ExpenseLineValues, writeLines } from "./expense-lines";
-import { mailRefs, tidyUpMails } from "./mails";
+import { invoiceMissingSql, mailRefs, tidyUpMails } from "./mails";
 import { guardFilings } from "./tax-filings";
 
 // Expenses (Ausgaben / Belege). Semantics of the tables and totals: see src/shared/expenses.ts.
@@ -42,6 +42,8 @@ export type ExpenseWithLines = Omit<Expense, "vatTreatment"> & {
   incomplete: boolean;
   /** receipt in a foreign currency, euro amount not known yet (isEuroMissing) */
   euroMissing: boolean;
+  /** the only receipt is a mail that merely confirms the payment */
+  invoiceMissing: boolean;
   /** stored mails it came with; without an attachment they are the receipt */
   mails: MailRef[];
 };
@@ -55,6 +57,7 @@ export type ExpenseListRow = Omit<Expense, "vatTreatment"> & {
   minBusinessShareBp: number;
   incomplete: boolean;
   euroMissing: boolean;
+  invoiceMissing: boolean;
   hasMail: boolean;
 };
 
@@ -114,16 +117,17 @@ export function listExpenses(db: DbOrTx, filter: Partial<ExpenseListQuery> = {})
     filter.status === "paid" ? isNotNull(expenses.paidAt) : undefined,
     filter.status === "incomplete" ? incompleteSql : undefined,
     filter.status === "euro_missing" ? euroMissingSql : undefined,
+    filter.status === "invoice_missing" ? invoiceMissingSql : undefined,
     filter.attachment === "with" ? or(isNotNull(expenses.attachmentPath), hasMailSql) : undefined,
     filter.attachment === "without" ? and(isNull(expenses.attachmentPath), not(hasMailSql)) : undefined,
   );
   const rows = db
-    .select({ expense: expenses, lineCount: lineCountSql, categories: categoriesSql, minShare: minShareSql, hasMail: hasMailSql })
+    .select({ expense: expenses, lineCount: lineCountSql, categories: categoriesSql, minShare: minShareSql, hasMail: hasMailSql, invoiceMissing: invoiceMissingSql })
     .from(expenses)
     .where(where)
     .orderBy(desc(expenses.issueDate), desc(expenses.id))
     .all();
-  return rows.map(({ expense, lineCount, categories, minShare, hasMail }) => ({
+  return rows.map(({ expense, lineCount, categories, minShare, hasMail, invoiceMissing }) => ({
     ...expense,
     vatTreatment: expense.vatTreatment as VatTreatment,
     categories: categories ? categories.split(",") : [],
@@ -131,6 +135,7 @@ export function listExpenses(db: DbOrTx, filter: Partial<ExpenseListQuery> = {})
     minBusinessShareBp: minShare ?? FULL_BUSINESS_SHARE_BP,
     incomplete: isExpenseIncomplete({ supplierName: expense.supplierName, lineCount }),
     euroMissing: isEuroMissing(expense),
+    invoiceMissing: !!invoiceMissing,
     hasMail: !!hasMail,
   }));
 }
@@ -144,13 +149,15 @@ export function getExpense(db: DbOrTx, id: number): ExpenseWithLines | undefined
     .where(eq(expenseLines.expenseId, id))
     .orderBy(asc(expenseLines.position), asc(expenseLines.id))
     .all();
+  const refs = mailRefs(db, { expenseIds: [id] }).get(id) ?? [];
   return {
     ...expense,
     vatTreatment: expense.vatTreatment as VatTreatment,
     lines,
     incomplete: isExpenseIncomplete({ supplierName: expense.supplierName, lineCount: lines.length }),
     euroMissing: isEuroMissing(expense),
-    mails: mailRefs(db, { expenseIds: [id] }).get(id) ?? [],
+    invoiceMissing: !expense.attachmentPath && refs.length > 0 && refs.every((m) => m.invoiceMissing),
+    mails: refs,
   };
 }
 

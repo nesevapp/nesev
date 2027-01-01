@@ -103,6 +103,7 @@ const CLASSIFIED: Record<string, Record<string, string>> = {
     "POST /reviews/retry": APP,
     "POST /reviews/:id/expense": "creates an expense without lines, which is in no report",
   },
+  mails: { "POST /:id/invoice-ok": "a mark for the user; only hints depend on it" },
   "receipt-inbox": {
     "POST /scan": APP,
     "PUT /folder": APP,

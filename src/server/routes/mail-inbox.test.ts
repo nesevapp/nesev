@@ -257,7 +257,7 @@ test("set up, fetch, review list, backup and restore: the receipts arrive, the p
   const items: { fileName: string; mails: MailRef[] }[] = await app.get("/receipt-inbox");
   expect(items.map((i) => i.fileName).sort()).toEqual(["invoice.pdf", "receipt.pdf"]);
   expect(items[0]!.mails).toEqual([
-    { id: expect.any(Number), sender: "Muster Cloud <billing@muster.example>", subject: "Your invoice", sentAt: "2026-10-05T10:00:00.000Z" },
+    { id: expect.any(Number), sender: "Muster Cloud <billing@muster.example>", subject: "Your invoice", sentAt: "2026-10-05T10:00:00.000Z", invoiceMissing: false },
   ]);
   expect(items[1]!.mails).toEqual(items[0]!.mails);
   expect(await app.get("/receipt-inbox/count")).toEqual({ count: 3, items: 2, reviews: 1 });

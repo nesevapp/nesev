@@ -21,6 +21,9 @@ Database migrations 0017 to 0019 run automatically on start (a snapshot is writt
   text, „Ausgabe aus Mail anlegen“ creates an expense with the mail as its receipt, and the Belegerkennung fills in
   amount and position from the text; you check and save. The accountant export then contains the mail (`.eml`).
 - **Verlauf** in the Belege-Eingang: what became of receipts and mails, with a link to the expense.
+- **Rechnung fehlt:** nesev notices when a mail only confirms an order or a payment and the invoice has to be fetched from
+  the supplier's website. You can upload the invoice right there; until then the expense is marked, and the UVA and the
+  Jahresabschluss remind you. „Mail reicht als Beleg“ removes the mark.
 - Several receipts from one mail are shown together, as they may be about the same payment (invoice and payment receipt).
 
 - **Rechnungen in Fremdwährung:** an expense keeps the amount on the invoice (e.g. 0,57 USD) and shows „Euro-Betrag
@@ -34,6 +37,7 @@ Database migrations 0017 to 0019 run automatically on start (a snapshot is writt
 
 - Belegerkennung: amounts in a foreign currency can no longer be taken over as euros. For suppliers outside the EU that
   charge no VAT it suggests Reverse Charge.
+- More countries to choose from for suppliers and clients (e.g. Kanada, Panama, Singapur).
 - Reverse Charge with 0 % VAT: the expense and the UVA point out that the recipient owes the tax, with a button that
   enters 20 %.
 - An open expense shows the payment date set by a bank match at once. Before, saving could write the old values back.

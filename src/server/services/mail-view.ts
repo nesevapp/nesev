@@ -64,6 +64,7 @@ export async function viewMail(db: DbOrTx, id: number, dataDir = DATA_DIR): Prom
     sender: mail.sender || (email ? senderOf(email) : ""),
     subject: mail.subject || cleanText(email?.subject ?? "", 300),
     sentAt: mail.sentAt ?? (email && sentAtOf(email)),
+    invoiceMissing: mail.invoiceState === "missing",
     to: email ? recipientsOf(email) : "",
     text: bodyText(email?.text ?? ""),
     hasHtml: !!email?.html?.trim(),
