@@ -1,7 +1,8 @@
 import { useWatch, type UseFormReturn } from "react-hook-form";
-import { CURRENCIES, isEuroMissing, originalAmountOf, ratePlausible, rateText } from "@shared/currency";
+import { CURRENCIES, isEuroMissing, originalAmountOf, ratePlausible, rateText, withoutAmounts } from "@shared/currency";
 import { calcExpenseTotals, VAT_TREATMENT_SHORT_LABELS, type VatTreatment } from "@shared/expenses";
 import type { ExpenseFormData, ExpenseFormValues } from "@shared/schemas/expense";
+import { Button } from "@/components/ui/button";
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { CODECS, NumericInput } from "@/features/documents/components/numeric-input";
@@ -87,8 +88,24 @@ export function CurrencyFields({
           Euro-Betrag fehlt noch. Er wird eingetragen, wenn du unter „Bank“ die Abbuchung zuordnest. Ohne Bankimport trägst du ihn unten bei
           den Positionen ein. Bis dahin zählt die Ausgabe nicht mit.
         </p>
+      ) : original && original.cents === grossCents ? (
+        <div className="grid justify-items-start gap-2 rounded-md border border-warning-border bg-warning-muted px-3 py-2 text-xs text-warning">
+          <p>
+            Bei den Positionen steht derselbe Betrag in Euro, das ist vermutlich noch der {currency}-Betrag. Leere ihn: Der Euro-Betrag wird dann
+            eingetragen, wenn du unter „Bank“ die Abbuchung zuordnest.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="text-foreground"
+            onClick={() => form.setValue("lines", withoutAmounts(form.getValues("lines")), { shouldDirty: true })}
+          >
+            Euro-Betrag leeren
+          </Button>
+        </div>
       ) : (
-        original && <Rate rate={rateText(original, grossCents)} off={ratePlausible(original, grossCents) === false || original.cents === grossCents} />
+        original && <Rate rate={rateText(original, grossCents)} off={ratePlausible(original, grossCents) === false} />
       )}
       {original && treatment === "domestic" && (
         <p className="text-xs text-warning">

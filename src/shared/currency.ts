@@ -43,6 +43,11 @@ export function isEuroMissing(e: { originalCurrency?: string | null; originalCen
   return e.grossCents === 0 && originalAmountOf(e) !== null;
 }
 
+/** The foreign amount was entered as euros: the lines keep category, description and rate, the euros are still to come. */
+export function withoutAmounts<T extends { netCents: number; taxCents: number }>(lines: readonly T[]): T[] {
+  return lines.map((l) => ({ ...l, netCents: 0, taxCents: 0 }));
+}
+
 const rateFormatter = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 
 /** "1 € = 1,0962 USD", null when there is no rate */

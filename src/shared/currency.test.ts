@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { formatOriginal, isEuroMissing, originalAmountOf, ratePlausible, rateText } from "./currency";
+import { formatOriginal, isEuroMissing, originalAmountOf, ratePlausible, rateText, withoutAmounts } from "./currency";
 import { type ReceiptFields, separateOriginalAmount, suggestedLines } from "./receipts";
 
 const usd = (cents: number) => ({ currency: "USD", cents });
@@ -47,4 +47,10 @@ test("amounts in a foreign currency are never offered as euros", () => {
   expect(separateOriginalAmount({ currency: f("USD"), taxLines: f(rows) }).originalAmount?.value).toEqual(usd(57));
   const euros: ReceiptFields = { currency: f("EUR"), grossCents: f(57) };
   expect(separateOriginalAmount(euros)).toBe(euros);
+});
+
+test("clearing euros that are really the foreign amount keeps the rest of the line", () => {
+  const line = { category: "software_abos", description: "Hosting", netCents: 57, taxRateBp: 2000, taxCents: 11 };
+  expect(withoutAmounts([line])).toEqual([{ ...line, netCents: 0, taxCents: 0 }]);
+  expect(line.netCents).toBe(57);
 });

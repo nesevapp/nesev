@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronRight, Loader2, ScanText, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { countryName } from "@shared/countries";
-import { formatOriginal, type OriginalAmount } from "@shared/currency";
+import { formatOriginal, type OriginalAmount, withoutAmounts } from "@shared/currency";
 import { formatDate } from "@shared/dates";
 import {
   calcExpenseTotals,
@@ -361,7 +361,7 @@ function Suggestions({
         if (untouchedLines(entered)) form.setValue("lines", suggestedLines(fields, form.getValues("vatTreatment")), opts);
         // the foreign amount was entered as euros
         else if (calcExpenseTotals(entered as ExpenseFormData["lines"], form.getValues("vatTreatment")).grossCents === o.cents)
-          form.setValue("lines", entered.map((l) => ({ ...l, netCents: 0, taxCents: 0 })), opts);
+          form.setValue("lines", withoutAmounts(entered), opts);
         break;
       }
       case "lines": {

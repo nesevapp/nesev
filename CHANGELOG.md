@@ -27,7 +27,8 @@ Database migrations 0017 to 0019 run automatically on start (a snapshot is writt
   fehlt“ until the euros are known. Bank suggests the matching transaction by supplier, date and a plausible exchange
   rate; when you confirm, nesev enters the euro amount and the payment date and shows the rate. You can also type the
   euro amount in. Never matched automatically, and no exchange rates are loaded from the internet. UVA, EAR,
-  Jahresabschluss and the accountant export name the expenses that still lack their euro amount.
+  Jahresabschluss and the accountant export name the expenses that still lack their euro amount. If the foreign amount
+  was entered as euros before, „Euro-Betrag leeren“ corrects it.
 
 ### Changed
 
