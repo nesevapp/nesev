@@ -13,6 +13,7 @@ import {
   expenseTaxCents,
   getExpenseCategory,
   isForeignVatSuspect,
+  isReverseChargeWithoutTax,
   isSelfAssessed,
   netFromGross,
   splitExpenseLines,
@@ -263,6 +264,13 @@ export function ExpenseEditor({
       });
     }
   };
+
+  const untaxed = (lines ?? []).some((l) => isReverseChargeWithoutTax(treatment, l));
+  const taxReverseCharge = () =>
+    form.getValues("lines").forEach((l, i) => {
+      if (!isReverseChargeWithoutTax(treatment, l)) return;
+      form.setValue(`lines.${i}`, { ...l, taxRateBp: 2000, taxCents: expenseTaxCents(l.netCents, 2000) }, { shouldDirty: true });
+    });
 
   const deriveTreatment = () => {
     if (treatmentTouched.current) return;
@@ -615,6 +623,19 @@ export function ExpenseEditor({
                     )}
                     {smallBusiness && treatment === "ig_acquisition" && (
                       <p className="rounded-md border border-info-border bg-info-muted px-3 py-2 text-xs">{ACQUISITION_THRESHOLD_HINT}</p>
+                    )}
+                    {untaxed && (
+                      <div className="space-y-2 rounded-md border border-warning-border bg-warning-muted px-3 py-2 text-xs text-warning">
+                        <p>
+                          Bei den Positionen fehlt die USt. Auf der Rechnung stehen zwar 0 %, bei Reverse Charge schuldest aber du die
+                          österreichische Steuer, meist 20 %.
+                          {!smallBusiness && " Du ziehst sie im selben Schritt als Vorsteuer wieder ab, soweit die Ausgabe abzugsfähig ist."} Ist
+                          die Leistung in Österreich steuerfrei, passt „{VAT_TREATMENT_LABELS.none}“.
+                        </p>
+                        <Button type="button" variant="outline" size="sm" className="text-foreground" onClick={taxReverseCharge}>
+                          20 % USt. einsetzen
+                        </Button>
+                      </div>
                     )}
                     {foreignVat && (
                       <div className="space-y-2 rounded-md border border-warning-border bg-warning-muted px-3 py-2 text-xs text-warning">

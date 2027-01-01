@@ -17,6 +17,7 @@ import {
   getExpenseCategory,
   incomeTaxCorrectionCents,
   isForeignVatSuspect,
+  isReverseChargeWithoutTax,
   type VatTreatment,
 } from "../../shared/expenses";
 import { BP_SCALE, formatBp, formatCents, roundHalfAwayFromZero } from "../../shared/money";
@@ -988,6 +989,7 @@ export function computeUva(source: TaxSource, period: TaxPeriod, options: UvaOpt
   }
 
   const foreignVat = new Set<string>();
+  const untaxed = new Set<string>();
   for (const e of uvaExpenseEvents(data).filter((x) => inRange(x.date, period))) {
     const src = expenseSource(e);
     // Kleinunternehmer (at the Belegdatum): no Vorsteuerabzug (§ 12 Abs. 1 iVm § 6 Abs. 1 Z 27); self-assessed tax stays owed
@@ -1002,6 +1004,7 @@ export function computeUva(source: TaxSource, period: TaxPeriod, options: UvaOpt
         break;
       case "reverse_charge":
         kz("057").add(e.netCents, e.taxCents, src);
+        if (isReverseChargeWithoutTax("reverse_charge", e)) untaxed.add(e.expense.number || e.expense.supplierName);
         if (vst) kz("066").add(vst, 0, src, e.netCents, vst);
         break;
       case "ig_acquisition": {
@@ -1017,6 +1020,11 @@ export function computeUva(source: TaxSource, period: TaxPeriod, options: UvaOpt
     }
   }
 
+  if (untaxed.size) {
+    warnings.push(
+      `Reverse Charge ohne USt. (${[...untaxed].join(", ")}), sie fehlt in KZ 057: Die österreichische Steuer schuldest du als Empfänger (§ 19 Abs. 1 UStG), meist 20 %. In der Ausgabe den Satz eintragen. Ist die Leistung in Österreich steuerfrei, die Ausgabe auf „ohne USt“ stellen.`,
+    );
+  }
   if (foreignVat.size) {
     warnings.push(
       `Vorsteuer von Lieferanten im Ausland in KZ 060 (${[...foreignVat].join(", ")}): Ausländische Umsatzsteuer ist in Österreich nicht als Vorsteuer abziehbar (§ 12 Abs. 1 Z 1 UStG). Steht auf der Rechnung ausländische Steuer, die Ausgabe auf „ohne USt“ stellen, mit dem Bruttobetrag als Kosten. Hat der Lieferant österreichische Umsatzsteuer verrechnet (ATU-Nummer), passt es so.`,

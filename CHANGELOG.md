@@ -34,6 +34,8 @@ Database migrations 0017 to 0019 run automatically on start (a snapshot is writt
 
 - Belegerkennung: amounts in a foreign currency can no longer be taken over as euros. For suppliers outside the EU that
   charge no VAT it suggests Reverse Charge.
+- Reverse Charge with 0 % VAT: the expense and the UVA point out that the recipient owes the tax, with a button that
+  enters 20 %.
 - An open expense shows the payment date set by a bank match at once. Before, saving could write the old values back.
 - Belegerkennung: the expense itself no longer counts as an earlier expense of the supplier, and a refund period is no
   longer taken for the due date.

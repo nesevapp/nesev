@@ -302,6 +302,17 @@ describe("UVA Kennzahlen", () => {
     expect(r["095"]!.amount).toBe(2000 - 2000 - 6000);
   });
 
+  test("reverse charge with 0 % is reported as a warning, not for tiny amounts", () => {
+    const { db, expense } = setup();
+    expense("reverse_charge", [{ net: 52, rate: 0 }], { number: "ER-RC0" });
+    expense("reverse_charge", [{ net: 2, rate: 0 }], { number: "ER-CENT" });
+    expense("reverse_charge", [{ net: 52 }], { number: "ER-RC20" });
+    expense("none", [{ net: 52, rate: 0 }], { number: "ER-NONE" });
+    const w = computeUva(db, Q1).warnings.filter((x) => x.includes("Reverse Charge ohne USt."));
+    expect(w).toHaveLength(1);
+    expect(w[0]).toContain("(ER-RC0)");
+  });
+
   test("ig acquisition → 070 / 072 / 065", () => {
     const { db, expense } = setup();
     expense("ig_acquisition", [{ net: 40000 }, { net: 10000, rate: 1000, deductibleBp: 0 }], { supplierCountry: "DE" });

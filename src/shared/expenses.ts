@@ -86,6 +86,14 @@ export function isForeignVatSuspect(e: { vatTreatment: VatTreatment; supplierCou
   return e.vatTreatment === "domestic" && hasVat && country !== "" && country !== "AT" && !/^ATU/i.test((e.supplierUid ?? "").replace(/\s/g, ""));
 }
 
+/**
+ * Reverse charge without tax: the receipt shows none, but the recipient owes the Austrian VAT (§ 19 Abs 1 UStG), which
+ * would then be missing from KZ 057. Only a hint: a few services are exempt in Austria too (then "none" fits).
+ */
+export function isReverseChargeWithoutTax(vatTreatment: VatTreatment, line: { netCents: number; taxCents: number }): boolean {
+  return vatTreatment === "reverse_charge" && line.taxCents === 0 && expenseTaxCents(line.netCents, 2000) !== 0;
+}
+
 export interface ExpenseCategory {
   key: string;
   label: string;
