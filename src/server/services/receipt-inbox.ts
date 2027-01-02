@@ -16,7 +16,7 @@ import {
 import { unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
-import { and, count, desc, eq, inArray, isNotNull, lt, or } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNotNull, isNull, lt, or } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { RECEIPT_MAX_BYTES } from "../../shared/expenses";
 import type { MailRef } from "../../shared/mail-inbox";
@@ -164,7 +164,7 @@ export interface AddFileInput {
 export interface AddFileOptions {
   dataDir?: string;
   convertHeic?: HeicConverter;
-  /** a dismissed item with the same file comes back as new (default); false: it stays dismissed (mail import) */
+  /** an item with the same file that was dismissed, or whose expense was deleted, comes back as new (default); false: it stays as it is (mail import) */
   reviveDismissed?: boolean;
 }
 
@@ -195,12 +195,16 @@ const duplicateOfItem = (item: InboxItemDTO): AddFileResult => ({
   ...DUPLICATE_ITEM[item.status],
   item,
   ...(item.status === "converted" ? { expenseId: item.expenseId } : {}),
+  ...(item.status === "converted" && item.expenseId === null ? { reason: "war schon übernommen, die Ausgabe dazu wurde aber gelöscht" } : {}),
 });
+
+/** Nothing holds the file any more: dismissed, or the expense made from it was deleted. */
+const isFinished = (item: InboxItemDTO) => item.status === "dismissed" || (item.status === "converted" && item.expenseId === null);
 
 /**
  * Stores one receipt as an inbox item (copy under receipts/inbox, HEIC converted to JPEG). Duplicates (same sha256
- * as an item that is new/converted, or as an existing expense receipt) are not added; a dismissed item with the
- * same file comes back as new unless `reviveDismissed` is false.
+ * as an item that is new/converted, or as an existing expense receipt) are not added; an item with the same file that
+ * was dismissed or whose expense was deleted comes back as new unless `reviveDismissed` is false.
  */
 export async function addInboxFile(db: DbOrTx, input: AddFileInput, opts: AddFileOptions = {}): Promise<AddFileResult> {
   const dataDir = opts.dataDir ?? DATA_DIR;
@@ -213,7 +217,7 @@ export async function addInboxFile(db: DbOrTx, input: AddFileInput, opts: AddFil
   const existing = db.select().from(receiptInboxItems).where(eq(receiptInboxItems.sha256, hash)).get() as
     | InboxItemDTO
     | undefined;
-  if (existing && existing.status !== "dismissed") return duplicateOfItem(existing);
+  if (existing && !isFinished(existing)) return duplicateOfItem(existing);
   const expense = expenseWithSameFile(db, hash, dataDir);
   if (expense) {
     return { kind: "duplicate", cause: "expense", expenseId: expense.id, reason: `bereits bei Ausgabe ${expense.number ?? `#${expense.id}`} hinterlegt` };
@@ -257,7 +261,7 @@ export async function addInboxFile(db: DbOrTx, input: AddFileInput, opts: AddFil
     ? db
         .update(receiptInboxItems)
         .set(values)
-        .where(and(eq(receiptInboxItems.id, existing.id), eq(receiptInboxItems.status, "dismissed")))
+        .where(and(eq(receiptInboxItems.id, existing.id), inArray(receiptInboxItems.status, ["dismissed", "converted"]), isNull(receiptInboxItems.expenseId)))
         .returning()
         .get()
     : db.insert(receiptInboxItems).values(values).onConflictDoNothing({ target: receiptInboxItems.sha256 }).returning().get();

@@ -1,18 +1,17 @@
-import { asc, eq } from "drizzle-orm";
-import { isEuroMissing } from "../../shared/currency";
+import { and, asc, eq, sql } from "drizzle-orm";
+import { originalAmountOf } from "../../shared/currency";
 import {
+  allotPayable,
   calcExpenseTotals,
   DEFAULT_EXPENSE_CATEGORY,
-  expenseTaxCents,
   FULL_BUSINESS_SHARE_BP,
   getExpenseCategory,
   isSelfAssessed,
-  netFromGross,
   type VatTreatment,
 } from "../../shared/expenses";
 import type { ExpenseLineInput } from "../../shared/schemas/expense";
 import type { DbOrTx } from "../db/client";
-import { type ExpenseLine, expenseLines, expenses } from "../db/schema";
+import { bankMatches, type Expense, type ExpenseLine, expenseLines, expenses } from "../db/schema";
 
 // Writing expense lines. Apart from services/expenses.ts so the bank matching can fill in a euro amount
 // (expenses.ts imports the matching).
@@ -42,31 +41,36 @@ const linesOf = (tx: DbOrTx, expenseId: number): ExpenseLine[] =>
   tx.select().from(expenseLines).where(eq(expenseLines.expenseId, expenseId)).orderBy(asc(expenseLines.position), asc(expenseLines.id)).all();
 
 /**
- * Receipt in a foreign currency without a euro amount: `euroCents` (what was debited) becomes the amount payable, on
- * the first line, whose category, rate and shares stay. Returns false when the expense has its euro amount already.
+ * Gives a receipt in a foreign currency its euro amount: what was debited is the amount payable. Lines keep category, rate
+ * and shares and get it in proportion to `shares` (default: their present amounts; none: the first line gets all). A draft
+ * without lines gets one, with VAT only where the recipient owes it (no receipt says that any was charged). 0 takes the
+ * amount back.
  */
-export function fillEuroAmount(tx: DbOrTx, expenseId: number, euroCents: number): boolean {
-  const e = tx.select().from(expenses).where(eq(expenses.id, expenseId)).get();
-  if (!e || !isEuroMissing(e)) return false;
+export function setEuroAmount(tx: DbOrTx, e: Expense, euroCents: number, shares?: readonly number[]): void {
   const treatment = e.vatTreatment as VatTreatment;
-  const [first, ...rest] = linesOf(tx, expenseId);
-  const line: ExpenseLineValues = first ?? {
-    category: DEFAULT_EXPENSE_CATEGORY,
-    description: e.description,
-    netCents: 0,
-    taxRateBp: 2000,
-    taxCents: 0,
-    deductibleBp: getExpenseCategory(DEFAULT_EXPENSE_CATEGORY)!.defaultDeductibleBp,
-  };
-  const rate = treatment === "none" ? 0 : line.taxRateBp;
-  const amounts = isSelfAssessed(treatment) ? { netCents: euroCents, taxCents: expenseTaxCents(euroCents, rate) } : netFromGross(euroCents, rate);
-  writeLines(tx, expenseId, [{ ...line, ...amounts }, ...rest], treatment);
-  return true;
+  const lines: ExpenseLineValues[] = linesOf(tx, e.id);
+  if (!lines.length)
+    lines.push({
+      category: DEFAULT_EXPENSE_CATEGORY,
+      description: e.description,
+      netCents: 0,
+      taxRateBp: isSelfAssessed(treatment) ? 2000 : 0,
+      taxCents: 0,
+      deductibleBp: getExpenseCategory(DEFAULT_EXPENSE_CATEGORY)!.defaultDeductibleBp,
+    });
+  writeLines(tx, e.id, allotPayable(lines, euroCents, treatment, shares), treatment);
 }
 
-/** Takes back what fillEuroAmount entered, unless the amount was changed since. */
-export function clearEuroAmount(tx: DbOrTx, expenseId: number, euroCents: number): void {
-  const e = tx.select().from(expenses).where(eq(expenses.id, expenseId)).get();
-  if (!e?.originalCents || e.grossCents !== euroCents) return;
-  writeLines(tx, expenseId, linesOf(tx, expenseId).map((l) => ({ ...l, netCents: 0, taxCents: 0 })), e.vatTreatment as VatTreatment);
+/**
+ * The euro amount, if it came from bank bookings (bank_matches.setsAmount) and wasn't changed since; else null. Only such
+ * an amount may grow with a further booking or shrink when a match is removed.
+ */
+export function euroFromBank(tx: DbOrTx, e: Expense): number | null {
+  if (!originalAmountOf(e)) return null;
+  const { cents } = tx
+    .select({ cents: sql<number>`coalesce(sum(${bankMatches.amountCents}), 0)` })
+    .from(bankMatches)
+    .where(and(eq(bankMatches.expenseId, e.id), eq(bankMatches.setsAmount, true)))
+    .get()!;
+  return cents && cents === e.grossCents ? cents : null;
 }

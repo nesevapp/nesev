@@ -95,7 +95,7 @@ export const join = (...parts: (string | null | undefined | false)[]) => parts.f
 
 const FOREIGN_TEXT_MAX = 80;
 
-/** Text from strangers (mail sender, subject): one short line without quotation marks, so it can't end the „…“ around it. */
+/** Text from strangers (mail sender, subject, file name): one short line without quotation marks, so it can't end the „…“ around it. */
 export function foreignText(text: string): string {
   const line = text
     .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")

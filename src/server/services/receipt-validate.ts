@@ -1,5 +1,5 @@
 import { addDays, todayIso } from "../../shared/dates";
-import { EXPENSE_TAX_RATES_BP, isSelfAssessed } from "../../shared/expenses";
+import { EXPENSE_TAX_RATES_BP, type ExpenseCategoryKey, isSelfAssessed } from "../../shared/expenses";
 import { formatCents, formatCentsPlain } from "../../shared/money";
 import { type FieldSuggestion, type ReceiptFieldKey, type ReceiptFields, separateOriginalAmount, type TaxLineSuggestion } from "../../shared/receipts";
 import { isEuCountry } from "../../shared/tax";
@@ -23,6 +23,12 @@ function boost<T>(f: FieldSuggestion<T> | undefined, by = 0.1): FieldSuggestion<
 }
 
 const near = (a: number, b: number, tol = 2) => Math.abs(a - b) <= tol;
+
+/**
+ * Suppliers abroad without reverse charge: accommodation, passenger transport, restaurants and short car rentals are
+ * taxed where they take place (§ 3a Abs 9–12 UStG), fuel where it is sold, and insurance is exempt (§ 6 Abs 1 Z 9 lit c).
+ */
+const NO_REVERSE_CHARGE: ReadonlySet<ExpenseCategoryKey> = new Set(["reise", "bewirtung", "bewirtung_voll", "versicherung", "kfz"]);
 
 export interface ValidationResult {
   fields: ReceiptFields;
@@ -104,10 +110,18 @@ export function validateFields(input: ReceiptFields, today = todayIso()): Valida
     country.value !== "AT" &&
     !isEuCountry(country.value) &&
     !rows.some((r) => r.taxCents !== 0) &&
-    (treatment === "domestic" || treatment === "none" || !treatment) &&
     fields.vatTreatment?.source !== "supplier"
   ) {
-    fields.vatTreatment = { value: "reverse_charge", confidence: 0.7, source: "rules", note: "Leistung von außerhalb der EU ohne USt.; bei Waren „Einfuhr“ wählen" };
+    const exception = !!fields.category && NO_REVERSE_CHARGE.has(fields.category.value);
+    // what the rules suggest for every supplier outside the EU (defaultVatTreatment), not read from the receipt
+    const guessed = treatment === "reverse_charge" && fields.vatTreatment?.source === "rules" && fields.vatTreatment.confidence <= 0.5;
+    if (treatment === "none") {
+      if (!exception) warnings.push("Lieferant außerhalb der EU ohne USt.: Bei Dienstleistungen gilt meist Reverse Charge, bitte prüfen");
+    } else if (exception && (!treatment || treatment === "domestic" || guessed)) {
+      fields.vatTreatment = { value: "none", confidence: 0.6, source: "rules", note: "Reise, Bewirtung, Tanken und Versicherung im Ausland: meist kein Reverse Charge" };
+    } else if (!treatment || treatment === "domestic") {
+      fields.vatTreatment = { value: "reverse_charge", confidence: 0.7, source: "rules", note: "Leistung von außerhalb der EU ohne USt.; bei Waren „Einfuhr“ wählen" };
+    }
   }
 
   // --- dates ---------------------------------------------------------------------------------

@@ -1,4 +1,3 @@
-import { type OriginalAmount, rateText } from "@shared/currency";
 import { addDays, todayIso } from "@shared/dates";
 import { formatCents } from "@shared/money";
 import { cn } from "@/lib/utils";
@@ -55,9 +54,3 @@ export function Amount({ cents, className }: { cents: number; className?: string
 /** Auto-match left these as suggestions: assigning them would change a tax period already filed. */
 export const lockedMatchesText = (n: number) =>
   `${n} Treffer nicht zugeordnet (betrifft eine abgegebene Steuermeldung)`;
-
-/** After a match gave an expense in a foreign currency its euro amount. */
-export const euroSetText = (o: OriginalAmount, euroCents: number) => {
-  const rate = rateText(o, euroCents);
-  return `Euro-Betrag übernommen: ${formatCents(euroCents)}${rate ? ` (${rate})` : ""}`;
-};

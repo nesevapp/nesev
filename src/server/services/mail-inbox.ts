@@ -38,6 +38,8 @@ const FIRST_FETCH_MS = 10_000;
 const FETCH_EVERY_MS = 15 * 60_000;
 const RUN_LIMIT_MS = 10 * 60_000;
 const REASON_MAX_LENGTH = 2000;
+/** logins in a row refused for now without a clear reason (ImapError.unclear); then it counts as a refused password */
+const MAX_UNCLEAR_LOGINS = 5;
 
 const NOT_STARTED = "Der Mail-Abruf ist nur in der laufenden nesev-App verfügbar";
 const NOT_CONFIGURED = "Es ist kein Postfach eingerichtet";
@@ -136,6 +138,7 @@ export class MailInbox {
   /** no automatic fetch until the user acts (a locked keychain would open another dialog on every try) */
   private blocked = false;
   private error: MailInboxError | null = null;
+  private unclearLogins = 0;
 
   constructor(
     private readonly db: DbOrTx,
@@ -188,6 +191,8 @@ export class MailInbox {
     for (const row of this.db
       .select({ status: mailInboxMessages.status, n: count() })
       .from(mailInboxMessages)
+      // after a new UIDVALIDITY the same mails are skipped once more
+      .where(or(ne(mailInboxMessages.status, "skipped"), eq(mailInboxMessages.uidValidity, cfg?.uidValidity ?? "")))
       .groupBy(mailInboxMessages.status)
       .all()) {
       counts[row.status] = row.n;
@@ -301,6 +306,7 @@ export class MailInbox {
       this.#password = password;
       this.hasPassword = true;
       this.blocked = false;
+      this.unclearLogins = 0;
       this.error = null;
       if (!sameFolder) await tidyUpMails(this.db, this.dataDir);
     });
@@ -468,6 +474,9 @@ export class MailInbox {
   }
 
   private runError(err: unknown, run: Run): MailInboxError {
+    if (err instanceof ImapError && err.unclear && ++this.unclearLogins >= MAX_UNCLEAR_LOGINS) {
+      return this.runError(new ImapError("auth", AUTH_FAILED), run);
+    }
     if (err instanceof ImapError) {
       if (err.kind === "auth") {
         this.#password = undefined;
@@ -500,6 +509,7 @@ export class MailInbox {
     const password = await this.savedPassword(cfg);
     this.blocked = false;
     const session = await this.connect({ host: cfg.host, username: cfg.username, password }, { signal: run.signal });
+    this.unclearLogins = 0;
     try {
       if (cfg.authFailedAt) this.updateConfig(run, { authFailedAt: null });
       const folder = await session.openFolder(cfg.folder);
@@ -573,10 +583,31 @@ export class MailInbox {
   /** Mails to be tried again that are no longer in the (completely listed) folder would otherwise wait forever. */
   private settleGoneMails(run: Run, uidValidity: string, list: ImapMessageInfo[]): void {
     const uids = new Set(list.map((m) => m.uid));
-    const waiting = this.db.select().from(mailInboxMessages).where(eq(mailInboxMessages.status, "retry")).all();
-    for (const row of waiting) {
-      if (row.uidValidity !== uidValidity || !uids.has(row.uid)) this.settleGone(run, row.id);
+    const gone = this.db
+      .select()
+      .from(mailInboxMessages)
+      .where(eq(mailInboxMessages.status, "retry"))
+      .all()
+      .filter((row) => row.uidValidity !== uidValidity || !uids.has(row.uid));
+    if (!gone.length) return;
+    // After a new UIDVALIDITY most are still there under another UID: this fetch reads them as new mails. Not so if they
+    // are skipped for the start date now, hence only mails without a row.
+    const known = this.rowsByUid(this.db, uidValidity);
+    const unread = list.filter((m) => m.internalDate !== "" && !known.has(m.uid));
+    for (const row of gone) {
+      const same = row.uidValidity === uidValidity ? -1 : unread.findIndex((m) => m.internalDate === row.internalDate && m.size === row.size);
+      if (same !== -1 && this.dropWithoutCopy(run, row.id)) unread.splice(same, 1);
+      else this.settleGone(run, row.id);
     }
+  }
+
+  /** false if there is a copy: that one stays on the review list until the mail has been read again (dropOldReviews) */
+  private dropWithoutCopy(run: Run, id: number): boolean {
+    return this.write(run, (tx) => {
+      if (tx.select({ id: mailLinks.id }).from(mailLinks).where(eq(mailLinks.messageId, id)).get()) return false;
+      tx.delete(mailInboxMessages).where(eq(mailInboxMessages.id, id)).run();
+      return true;
+    });
   }
 
   /** Seen before but never read completely: the user has to know, whether or not there is a copy. */

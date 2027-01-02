@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { E1A_LABELS } from "../../shared/e1a";
-import { formatOriginal, isEuroMissing, originalAmountOf } from "../../shared/currency";
+import { formatOriginal, isEuroMissing, looksUnconverted, type OriginalAmount, originalAmountOf } from "../../shared/currency";
 import { formatDate } from "../../shared/dates";
 import { DOCUMENT_TYPE_LABELS } from "../../shared/documents";
 import {
@@ -18,6 +18,7 @@ import {
   incomeTaxCorrectionCents,
   isForeignVatSuspect,
   isReverseChargeWithoutTax,
+  isSelfAssessed,
   type VatTreatment,
 } from "../../shared/expenses";
 import { BP_SCALE, formatBp, formatCents, roundHalfAwayFromZero } from "../../shared/money";
@@ -606,6 +607,9 @@ export interface ExpenseRef {
   vatTreatment: VatTreatment;
   /** the only receipt is a mail that merely confirms the payment */
   invoiceMissing?: true;
+  originalCurrency: string | null;
+  /** the euro amount is probably the foreign one, not converted; not when the bank debited just that */
+  unconverted?: true;
 }
 
 export interface ExpenseEvent {
@@ -663,6 +667,7 @@ function loadExpenses(db: DbOrTx): LoadedExpense[] {
     const ls = (linesBy.get(e.id) ?? []).sort((a, b) => a.position - b.position);
     if (ls.length === 0 || isEuroMissing(e)) continue; // draft receipt without lines, or no euro amount yet
     const treatment = e.vatTreatment as VatTreatment;
+    const payments = paymentsBy.get(e.id) ?? [];
     out.push({
       ref: {
         id: e.id,
@@ -673,6 +678,8 @@ function loadExpenses(db: DbOrTx): LoadedExpense[] {
         issueDate: e.issueDate,
         vatTreatment: treatment,
         ...(withoutInvoice.has(e.id) && { invoiceMissing: true as const }),
+        originalCurrency: e.originalCurrency,
+        ...(looksUnconverted(e) && payments.reduce((t, p) => t + p.amountCents, 0) !== e.grossCents && { unconverted: true as const }),
       },
       paidAt: e.paidAt ? isoDay(e.paidAt) : null,
       grossCents: calcExpenseTotals(ls, treatment).grossCents,
@@ -688,7 +695,7 @@ function loadExpenses(db: DbOrTx): LoadedExpense[] {
           acquisitionCents: acquisitionCostCents({ ...l, taxCents }, treatment, false),
         };
       }),
-      payments: paymentsBy.get(e.id) ?? [],
+      payments,
     });
   }
   return out;
@@ -697,8 +704,15 @@ function loadExpenses(db: DbOrTx): LoadedExpense[] {
 interface IncompleteExpenses {
   /** dates of the expenses without lines */
   withoutLines: string[];
-  euroMissing: { date: string; label: string }[];
+  euroMissing: { issueDate: string; paidAt: string | null; treatment: VatTreatment; label: string; refund: boolean }[];
 }
+
+/** isForeignVatSuspect, for the UVA and the year checklist */
+export const FOREIGN_VAT_TEXT =
+  "Der Lieferant sitzt im Ausland oder die Rechnung ist in Fremdwährung, und eine ATU-Nummer fehlt. Ausländische Umsatzsteuer ist in Österreich nicht als Vorsteuer abziehbar (§ 12 Abs. 1 Z 1 UStG): Steht sie auf der Rechnung, die Ausgabe auf „ohne USt“ stellen, mit dem Bruttobetrag als Kosten. Steht keine Steuer darauf, passt bei Leistungen aus dem Ausland meist „Reverse Charge“. Hat der Lieferant österreichische Umsatzsteuer verrechnet, passt es so; trag dann seine ATU-Nummer ein.";
+
+const foreignLabel = (e: { number: string | null; supplierName: string }, original: OriginalAmount) =>
+  `${[e.number, e.supplierName].filter(Boolean).join(" ") || "Beleg"} (${formatOriginal(original)})`;
 
 function loadIncompleteExpenses(db: DbOrTx): IncompleteExpenses {
   const withLines = new Set(db.select({ id: expenseLines.expenseId }).from(expenseLines).all().map((l) => l.id));
@@ -706,20 +720,36 @@ function loadIncompleteExpenses(db: DbOrTx): IncompleteExpenses {
   return {
     withoutLines: rows.filter((e) => !withLines.has(e.id) && !isEuroMissing(e)).map((e) => e.issueDate),
     euroMissing: rows.filter(isEuroMissing).map((e) => ({
-      date: e.issueDate,
-      label: `${[e.number, e.supplierName].filter(Boolean).join(" ") || "Beleg"} (${formatOriginal(originalAmountOf(e)!)})`,
+      issueDate: e.issueDate,
+      paidAt: e.paidAt && isoDay(e.paidAt),
+      treatment: e.vatTreatment as VatTreatment,
+      label: foreignLabel(e, originalAmountOf(e)!),
+      refund: e.originalCents! < 0,
     })),
   };
 }
 
-/** Expenses without lines (unvollständig, e.g. a dropped receipt) or euro amount, dated in [from, to]: excluded from reports. */
-function incompleteExpenseWarning(data: TaxData, from: string, to: string): string[] {
+/**
+ * Expenses without lines (unvollständig, e.g. a dropped receipt) or euro amount, dated in [from, to]: excluded from reports.
+ * `countsOn`: the day one without a euro amount would count in the report.
+ */
+function incompleteExpenseWarning(data: TaxData, from: string, to: string, countsOn: (e: IncompleteExpenses["euroMissing"][number]) => string): string[] {
   const { withoutLines, euroMissing } = data.incompleteExpenses;
   const n = withoutLines.filter((date) => date >= from && date <= to).length;
-  const missing = euroMissing.filter((e) => e.date >= from && e.date <= to);
+  const missing = euroMissing.filter((e) => countsOn(e) >= from && countsOn(e) <= to);
+  const refunds = missing.some((e) => e.refund) ? " Bei Gutschriften den Euro-Betrag in der Ausgabe eintragen." : "";
   return [
     ...(n ? [`${n} unvollständige ${n === 1 ? "Ausgabe" : "Ausgaben"} (ohne Positionen) in diesem Zeitraum nicht berücksichtigt.`] : []),
-    ...(missing.length ? [`Euro-Betrag fehlt, deshalb nicht berücksichtigt: ${missing.map((e) => e.label).join(", ")}. Ordne die Bankbuchung zu oder trage den Betrag in Euro ein.`] : []),
+    ...(missing.length ? [`Euro-Betrag fehlt, deshalb nicht berücksichtigt: ${missing.map((e) => e.label).join(", ")}. Ordne die Bankbuchung zu oder trage den Betrag in Euro ein.${refunds}`] : []),
+  ];
+}
+
+/** The same number in euros as in the foreign currency: counted, but probably wrong. */
+function unconvertedWarning(data: TaxData, ids: ReadonlySet<number>): string[] {
+  if (!ids.size) return [];
+  const rows = data.db.select().from(expenses).where(inArray(expenses.id, [...ids])).orderBy(expenses.issueDate, expenses.id).all();
+  return [
+    `Fremdwährung vermutlich nicht umgerechnet: ${rows.map((e) => foreignLabel(e, originalAmountOf(e)!)).join(", ")}. In der Ausgabe steht derselbe Betrag in Euro. Leere ihn dort und ordne die Bankbuchung zu, oder trage den richtigen Euro-Betrag ein.`,
   ];
 }
 
@@ -996,10 +1026,12 @@ export function computeUva(source: TaxSource, period: TaxPeriod, options: UvaOpt
   const foreignVat = new Set<string>();
   const untaxed = new Set<string>();
   const withoutInvoice = new Set<string>();
+  const unconverted = new Set<number>();
   for (const e of uvaExpenseEvents(data).filter((x) => inRange(x.date, period))) {
     const src = expenseSource(e);
     // Kleinunternehmer (at the Belegdatum): no Vorsteuerabzug (§ 12 Abs. 1 iVm § 6 Abs. 1 Z 27); self-assessed tax stays owed
     const vst = status.smallBusinessAt(e.expense.issueDate) ? 0 : e.deductibleCents;
+    if (e.expense.unconverted && (vst || isSelfAssessed(e.expense.vatTreatment))) unconverted.add(e.expense.id);
     switch (e.expense.vatTreatment) {
       case "domestic":
         if (vst) kz("060").add(vst, 0, src, e.netCents, vst);
@@ -1034,12 +1066,12 @@ export function computeUva(source: TaxSource, period: TaxPeriod, options: UvaOpt
   }
   if (untaxed.size) {
     warnings.push(
-      `Reverse Charge ohne USt. (${[...untaxed].join(", ")}), sie fehlt in KZ 057: Die österreichische Steuer schuldest du als Empfänger (§ 19 Abs. 1 UStG), meist 20 %. In der Ausgabe den Satz eintragen. Ist die Leistung in Österreich steuerfrei, die Ausgabe auf „ohne USt“ stellen.`,
+      `Reverse Charge ohne USt. (${[...untaxed].join(", ")}), sie fehlt in KZ 057: Die österreichische Steuer schuldest du als Empfänger (§ 19 Abs. 1 UStG), meist 20 %. In der Ausgabe den Satz eintragen. Ist die Leistung in Österreich steuerfrei oder liegt ihr Leistungsort im Ausland (z. B. Hotel, Restaurant oder Taxi dort, § 3a Abs. 9 bis 11 UStG), die Ausgabe auf „ohne USt“ stellen.`,
     );
   }
   if (foreignVat.size) {
     warnings.push(
-      `Vorsteuer von Lieferanten im Ausland in KZ 060 (${[...foreignVat].join(", ")}): Ausländische Umsatzsteuer ist in Österreich nicht als Vorsteuer abziehbar (§ 12 Abs. 1 Z 1 UStG). Steht auf der Rechnung ausländische Steuer, die Ausgabe auf „ohne USt“ stellen, mit dem Bruttobetrag als Kosten. Hat der Lieferant österreichische Umsatzsteuer verrechnet (ATU-Nummer), passt es so.`,
+      `Vorsteuer vermutlich nicht abziehbar, in KZ 060 (${[...foreignVat].join(", ")}): ${FOREIGN_VAT_TEXT}`,
     );
   }
 
@@ -1178,7 +1210,16 @@ export function computeUva(source: TaxSource, period: TaxPeriod, options: UvaOpt
     vatCents,
     inputVatCents,
     resultCents,
-    warnings: [...new Set([...warnings, ...incompleteExpenseWarning(data, period.from, period.to)])],
+    warnings: [
+      ...new Set([
+        ...warnings,
+        ...unconvertedWarning(data, unconverted),
+        // like uvaExpenseEvents
+        ...incompleteExpenseWarning(data, period.from, period.to, (e) =>
+          e.treatment === "domestic" && e.paidAt && e.paidAt > e.issueDate && status.vatBasisAt(e.issueDate) === "cash" ? e.paidAt : e.issueDate,
+        ),
+      ]),
+    ],
     incompleteSales: incomplete,
     adjustments,
     empty: lines.every((l) => l.sources.length === 0 && l.amountCents === 0) && infoLines.every((i) => i.sources.length === 0),
@@ -1470,8 +1511,10 @@ export function computeEar(source: TaxSource, year: number, options: EarOptions 
   const privateBy = new Map<string, EarPrivateRow>();
   const gwgInYear = new Set<number>();
   const expensedInYear = new Set<number>();
+  const unconverted = new Set<number>();
   for (const e of expensePaymentEvents(data)) {
     if (e.date < from || e.date > to) continue;
+    if (e.expense.unconverted) unconverted.add(e.expense.id);
     if (e.category === ASSET_CATEGORY) continue; // capitalized: counts through the AfA below
     expensedInYear.add(e.expense.id);
     if (e.category === GWG_CATEGORY) gwgInYear.add(e.expense.id);
@@ -1673,7 +1716,7 @@ export function computeEar(source: TaxSource, year: number, options: EarOptions 
     privateShares: { amountCents: privateRows.reduce((t, r) => t + r.amountCents, 0), categories: privateRows },
     e1a,
     unpaid,
-    warnings: [...warnings, ...incompleteExpenseWarning(data, from, to)],
+    warnings: [...warnings, ...unconvertedWarning(data, unconverted), ...incompleteExpenseWarning(data, from, to, (e) => e.paidAt ?? e.issueDate)],
     incompleteSales: incomplete,
     gwgOverLimit: [...gwgOverLimit].map(([id, number]) => ({ id, number })),
     deductedTwice: twice,

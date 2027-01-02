@@ -4,11 +4,13 @@ import { basename, dirname, join } from "node:path";
 import { and, asc, desc, eq, gte, isNotNull, isNull, lte, ne, not, or, type SQL, sql } from "drizzle-orm";
 import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import { HTTPException } from "hono/http-exception";
-import { isEuroMissing } from "../../shared/currency";
+import { isEuroMissing, originalAmountOf } from "../../shared/currency";
 import { todayIso } from "../../shared/dates";
 import {
+  changeTreatment,
   FULL_BUSINESS_SHARE_BP,
   isExpenseIncomplete,
+  payableCents,
   RECEIPT_MAX_BYTES,
   RECEIPT_MIME_TYPES,
   type VatTreatment,
@@ -26,7 +28,7 @@ import { nextNumber } from "../lib/numbering";
 import { runHelper } from "../lib/ocr/helper";
 import { CommandError } from "../lib/ocr/run";
 import { DATA_DIR } from "../lib/paths";
-import { unmatch } from "./bank-matching";
+import { takeMatchedAmount, unmatch } from "./bank-matching";
 import { type ExpenseLineValues, writeLines } from "./expense-lines";
 import { invoiceMissingSql, mailRefs, tidyUpMails } from "./mails";
 import { guardFilings } from "./tax-filings";
@@ -225,7 +227,12 @@ export function updateExpense(db: DbOrTx, id: number, input: ExpenseUpdateInput)
       tx.update(expenses).set(fields).where(eq(expenses.id, id)).run();
     }
     // Totals depend on the treatment too, so rewrite them whenever either changes.
-    if (lines || fields.vatTreatment) writeLines(tx, id, lines ?? current.lines, treatment);
+    const foreign = originalAmountOf({ ...current, ...fields }) !== null;
+    const next = lines ?? (foreign && treatment !== current.vatTreatment ? changeTreatment(current.lines, current.vatTreatment, treatment) : current.lines);
+    if (lines || fields.vatTreatment) writeLines(tx, id, next, treatment);
+    // the amounts entered before are proportions if the lines are still the same
+    const same = next.length === current.lines.length && next.every((l, i) => l.category === current.lines[i]!.category);
+    takeMatchedAmount(tx, id, same ? current.lines.map((l) => payableCents(l, current.vatTreatment)) : undefined);
   });
   return requireExpense(db, id);
 }

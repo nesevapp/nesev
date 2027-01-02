@@ -14,6 +14,7 @@ import {
 import { todayIso } from "../../shared/dates";
 import {
   categoryLabel,
+  changeTreatment,
   defaultVatTreatment,
   EXPENSE_CATEGORY_KEYS,
   type ExpenseCategoryKey,
@@ -117,9 +118,13 @@ function keptShare(previous: readonly ApiLine[], category: string, index?: numbe
   return previous.find((p) => p.category === category)?.businessShareBp;
 }
 
-/** Rates after a treatment switch, like the expense editor: "none" → 0 %, leaving "none" → 20 % on the net. */
-function adaptLines(lines: ApiLine[], prev: VatTreatment, next: VatTreatment): ApiLine[] {
+/**
+ * Rates after a treatment switch, like the expense editor: "none" → 0 %, leaving "none" → 20 % on the net. `foreign`
+ * (receipt in a foreign currency): the amount payable is known and stays, see changeTreatment.
+ */
+function adaptLines(lines: ApiLine[], prev: VatTreatment, next: VatTreatment, foreign: boolean): ApiLine[] {
   if (prev === next) return lines;
+  if (foreign) return changeTreatment(lines, prev, next);
   if (next === "none") return lines.map((l) => ({ ...l, taxRateBp: 0, taxCents: 0 }));
   if (prev !== "none") return lines;
   return lines.map((l) => {
@@ -291,7 +296,7 @@ export function registerRecordWriteTools(server: McpServer, ctx: ToolContext) {
         "Change an existing expense; omitted fields stay unchanged. `lines` replaces all lines (net or gross per line; " +
         "for reverse_charge/ig_acquisition gross = net, the VAT is self-assessed; businessPercent = betrieblicher Anteil, " +
         "omitted keeps the current line's). `category` sets the category of all " +
-        "lines. Changing vatTreatment adapts the line rates like the editor. Payment: mark_expense_paid. Returns the " +
+        "lines. Changing vatTreatment adapts the line rates like the editor; a receipt in a foreign currency keeps its euro amount payable. Payment: mark_expense_paid. Returns the " +
         "expense and the changes.",
       input: z.object({
         id: z.number().int().positive().describe("expense id"),
@@ -317,7 +322,8 @@ export function registerRecordWriteTools(server: McpServer, ctx: ToolContext) {
       if (!Object.keys(given).length && !category && !lines) throw new ToolError("Keine Felder zum Ändern angegeben");
       const before = await call(ctx.api.expenses[":id"].$get({ param: idParam(id) }));
       const treatment = fields.vatTreatment ?? before.vatTreatment;
-      let next: ApiLine[] | undefined = lines ? buildLines(lines, treatment, toApiLines(before)) : treatment !== before.vatTreatment ? adaptLines(toApiLines(before), before.vatTreatment, treatment) : undefined;
+      const foreign = originalAmountOf({ ...before, ...given }) !== null;
+      let next: ApiLine[] | undefined = lines ? buildLines(lines, treatment, toApiLines(before)) : treatment !== before.vatTreatment ? adaptLines(toApiLines(before), before.vatTreatment, treatment, foreign) : undefined;
       if (category) {
         const given = next;
         // a share given for a line stays
@@ -405,7 +411,7 @@ export function registerRecordWriteTools(server: McpServer, ctx: ToolContext) {
         const prev = toApiLines(before);
         lines = suggestedLines(f, treatment).map((l, i) => ({ ...l, businessShareBp: keptShare(prev, l.category, i) }));
         if (!lines.length) throw new ToolError("Aus der Erkennung lassen sich keine Positionen ableiten");
-      } else if (treatment !== before.vatTreatment) lines = adaptLines(toApiLines(before), before.vatTreatment, treatment);
+      } else if (treatment !== before.vatTreatment) lines = adaptLines(toApiLines(before), before.vatTreatment, treatment, has("originalAmount") || originalAmountOf(before) !== null);
       if (has("originalAmount")) {
         json.originalCurrency = f.originalAmount!.value.currency;
         json.originalCents = f.originalAmount!.value.cents;

@@ -1,3 +1,4 @@
+import { hasAustrianUid, VAT_TREATMENT_SHORT_LABELS, type VatTreatment } from "./expenses";
 import { formatCentsPlain } from "./money";
 
 // Receipts in a foreign currency (expenses.originalCurrency / originalCents). nesev loads no exchange rates: the euro
@@ -43,6 +44,15 @@ export function isEuroMissing(e: { originalCurrency?: string | null; originalCen
   return e.grossCents === 0 && originalAmountOf(e) !== null;
 }
 
+/** Below that one euro may really have bought one unit, rounded to the cent. */
+const MIN_UNCONVERTED_CENTS = 20;
+
+/** The euro amount is the same number as the foreign one: probably entered without converting it. */
+export function looksUnconverted(e: { originalCurrency?: string | null; originalCents?: number | null; grossCents: number }): boolean {
+  const o = originalAmountOf(e);
+  return !!o && o.cents === e.grossCents && Math.abs(o.cents) >= MIN_UNCONVERTED_CENTS;
+}
+
 /** The foreign amount was entered as euros: the lines keep category, description and rate, the euros are still to come. */
 export function withoutAmounts<T extends { netCents: number; taxCents: number }>(lines: readonly T[]): T[] {
   return lines.map((l) => ({ ...l, netCents: 0, taxCents: 0 }));
@@ -69,4 +79,21 @@ export function ratePlausible(o: OriginalAmount, euroCents: number, knownRate?: 
   if (!range) return null;
   const [cents, euros] = [Math.abs(o.cents), Math.abs(euroCents)];
   return (cents - 0.5) / (euros + 0.5) <= range[1]! && (cents + 0.5) / (euros - 0.5) >= range[0]!;
+}
+
+/** The rate the booking gives is impossible for the currency (German), null when it is fine or unknown. */
+export function rateWarning(o: OriginalAmount, euroCents: number): string | null {
+  if (ratePlausible(o, euroCents) !== false) return null;
+  return `${formatOriginal(o)} für ${formatCentsPlain(euroCents)} € ergibt einen unüblichen Kurs (${rateText(o, euroCents) ?? "–"}).`;
+}
+
+/** What the user should check when a booking gives a receipt its euro amount (German). */
+export function euroSetHints(e: { vatTreatment: VatTreatment; supplierUid: string; lineCount: number }): string[] {
+  const out: string[] = [];
+  if (e.vatTreatment === "domestic" && !hasAustrianUid(e.supplierUid))
+    out.push(
+      `Umsatzsteuer prüfen: „${VAT_TREATMENT_SHORT_LABELS.domestic}“ passt nur mit österreichischer USt. auf der Rechnung, bei Leistungen aus dem Ausland ist es meist „${VAT_TREATMENT_SHORT_LABELS.reverse_charge}“.`,
+    );
+  if (e.lineCount > 1) out.push(`Der ganze Betrag kommt in die erste von ${e.lineCount} Positionen, bitte teile ihn selbst auf.`);
+  return out;
 }

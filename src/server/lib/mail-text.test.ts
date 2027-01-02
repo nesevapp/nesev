@@ -57,6 +57,24 @@ describe("mailReceiptText", () => {
   });
 });
 
+test("long runs of spaces don't block the server, in text, HTML and subject", async () => {
+  const gaps = [" ", " \t", "\u00a0"].map((gap) => gap.repeat(200_000));
+  const mails = gaps.flatMap((gap) => [
+    `${HEAD}Content-Type: text/plain; charset=utf-8\n\na${gap}b 1,00\n`,
+    HEAD + html(`<p>a${gap}b${gap.replace(/[^ ]/g, "&nbsp;")}c 1,00</p>`),
+    `From: a@musik.example\nSubject: a${gap}b\n\nx 1,00\n`,
+  ]);
+  const start = performance.now();
+  for (const mail of mails) expect((await mailReceiptText(bytes(mail))).text).toMatch(/a {1,2}b/);
+  expect(performance.now() - start).toBeLessThan(5000); // was minutes
+});
+
+test("gaps in a line: one space stays, a tab or several spaces become two", async () => {
+  const body = "a b\tc \t d  e   f\u00a0g\u00a0\u00a0h \n\t 1,00";
+  const { text } = await mailReceiptText(bytes(`Subject: x\nContent-Type: text/plain; charset=utf-8\n\n${body}\n`));
+  expect(text).toBe("Betreff: x\na b  c  d  e  f g  h  1,00");
+});
+
 describe("htmlToText", () => {
   test("keeps text that only looks like markup, decodes entities once", () => {
     expect(htmlToText("a < b &amp;lt; c &uuml; &#8364; &unknown; <img alt='x > y'>z").trim()).toBe("a < b &lt; c ü € &unknown; z");

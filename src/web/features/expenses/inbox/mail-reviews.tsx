@@ -16,8 +16,9 @@ import { Button } from "@/components/ui/button";
 import { pickReceiptFiles } from "@/features/expenses/components/file-drop";
 import { senderLabel, subjectLabel } from "@/features/mails/mail-labels";
 import { ShowMailButton } from "@/features/mails/show-mail-button";
+import { singleClick } from "@/lib/single-click";
 import { apiErrorMessage, type MailReview, useAnalyzeReceipts, useMailReviewsDone, useMailReviewsRetry, useMailReviewToExpense, useUploadReceipt } from "@/sdk";
-import { formatTimestamp } from "./inbox-files";
+import { formatTimestamp, receiptFileError } from "./inbox-files";
 
 /** the most ids one request takes (mailReviewIdsSchema) */
 const MAX_IDS = 500;
@@ -68,6 +69,13 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
   };
 
   const start = (r: MailReview, invoice?: File) => (r.receiptTaken ? setAgain({ id: r.id, invoice }) : void onExpense(r.id, invoice));
+
+  /** Checked before anything is created: a refused file would use up the entry. */
+  const onInvoice = (r: MailReview, file: File) => {
+    const error = receiptFileError(file);
+    if (error) toast.error(error);
+    else start(r, file);
+  };
 
   return (
     <section className="mb-6" aria-labelledby="mail-reviews">
@@ -124,7 +132,7 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
                         size="xs"
                         disabled={busy}
                         title="Legt eine Ausgabe mit dieser Datei als Beleg an. Die Mail bleibt dabei."
-                        onClick={() => pickReceiptFiles(false, ([file]) => file && start(r, file))}
+                        onClick={() => pickReceiptFiles(false, ([file]) => file && onInvoice(r, file))}
                       >
                         {upload.isPending && toExpense.variables === r.id && <Loader2 className="animate-spin" />}
                         Rechnung hochladen
@@ -136,7 +144,7 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
                       size="xs"
                       disabled={busy}
                       title="Legt eine Ausgabe an, die Mail ist ihr Beleg. Betrag und Position liest die Belegerkennung aus dem Text."
-                      onClick={() => start(r)}
+                      {...singleClick(() => start(r))}
                     >
                       {(toExpense.isPending || analyze.isPending) && toExpense.variables === r.id && <Loader2 className="animate-spin" />}
                       Ausgabe aus Mail anlegen
@@ -149,7 +157,7 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
                   size="xs"
                   disabled={busy || !canFetch}
                   title={canFetch ? undefined : "Der Mail-Abruf ist pausiert"}
-                  onClick={() => onRetry(r.id)}
+                  {...singleClick(() => onRetry(r.id))}
                 >
                   Erneut abrufen
                 </Button>
@@ -159,7 +167,7 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
                   size="xs"
                   disabled={busy}
                   title="In den Verlauf verschieben. Die gespeicherte Kopie wird gelöscht, außer ein Beleg braucht sie."
-                  onClick={() => done.mutate([r.id], { onError })}
+                  {...singleClick(() => done.mutate([r.id], { onError }))}
                 >
                   Erledigt
                 </Button>
@@ -180,7 +188,7 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Abbrechen</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void onAllDone()}>Alle erledigt</AlertDialogAction>
+            <AlertDialogAction {...singleClick(() => void onAllDone())}>Alle erledigt</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -195,7 +203,7 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Abbrechen</AlertDialogCancel>
-            <AlertDialogAction onClick={() => again && void onExpense(again.id, again.invoice)}>Trotzdem anlegen</AlertDialogAction>
+            <AlertDialogAction {...singleClick(() => again && void onExpense(again.id, again.invoice))}>Trotzdem anlegen</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

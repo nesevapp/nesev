@@ -9,6 +9,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { originLabel, subjectLabel } from "@/features/mails/mail-labels";
 import { ShowMailButton } from "@/features/mails/show-mail-button";
+import { singleClick } from "@/lib/single-click";
 import {
   apiErrorMessage,
   fileUrl,
@@ -208,11 +209,11 @@ export function InboxPage({ view, setView }: { view: InboxView; setView: (view: 
 
           <div className="min-w-0">
             <div className="mb-2 flex flex-wrap items-center gap-2">
-              <Button size="sm" disabled={!n || busy} onClick={() => onConvert(targets, false)}>
+              <Button size="sm" disabled={!n || busy} {...singleClick(() => onConvert(targets, false))}>
                 {convert.isPending && !analyze.isPending ? <Loader2 className="animate-spin" /> : <FolderInput />}
                 {n > 1 ? `${n} als Ausgaben anlegen` : "Als Ausgabe anlegen"}
               </Button>
-              <Button size="sm" variant="outline" disabled={!n || busy} onClick={() => onConvert(targets, true)}>
+              <Button size="sm" variant="outline" disabled={!n || busy} {...singleClick(() => onConvert(targets, true))}>
                 {analyze.isPending ? <Loader2 className="animate-spin" /> : <ScanText />}
                 Anlegen + analysieren
               </Button>
@@ -221,7 +222,7 @@ export function InboxPage({ view, setView }: { view: InboxView; setView: (view: 
                 variant="ghost"
                 className="ml-auto text-muted-foreground hover:text-destructive"
                 disabled={!n || busy}
-                onClick={() => onDismiss(targets)}
+                {...singleClick(() => onDismiss(targets))}
               >
                 <Trash2 />
                 {n > 1 ? `${n} verwerfen` : "Verwerfen"}

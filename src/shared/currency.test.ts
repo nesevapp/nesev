@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { formatOriginal, isEuroMissing, originalAmountOf, ratePlausible, rateText, withoutAmounts } from "./currency";
+import { formatOriginal, isEuroMissing, looksUnconverted, originalAmountOf, ratePlausible, rateText, rateWarning, withoutAmounts } from "./currency";
+import { allotPayable, changeTreatment, payableCents } from "./expenses";
 import { type ReceiptFields, separateOriginalAmount, suggestedLines } from "./receipts";
 
 const usd = (cents: number) => ({ currency: "USD", cents });
@@ -53,4 +54,37 @@ test("clearing euros that are really the foreign amount keeps the rest of the li
   const line = { category: "software_abos", description: "Hosting", netCents: 57, taxRateBp: 2000, taxCents: 11 };
   expect(withoutAmounts([line])).toEqual([{ ...line, netCents: 0, taxCents: 0 }]);
   expect(line.netCents).toBe(57);
+});
+
+test("the foreign number entered as euros", () => {
+  const e = (originalCents: number, grossCents: number) => looksUnconverted({ originalCurrency: "USD", originalCents, grossCents });
+  expect([e(500000, 500000), e(500000, 455000), e(-500000, -500000), e(0, 0)]).toEqual([true, false, true, false]);
+  // 0,05 USD can be 0,05 €
+  expect(e(5, 5)).toBe(false);
+  expect(looksUnconverted({ originalCurrency: null, originalCents: null, grossCents: 500 })).toBe(false);
+});
+
+test("a rate that can't be", () => {
+  expect(rateWarning(usd(10000), 9100)).toBeNull();
+  expect(rateWarning(usd(10000), 90)).toBe("100,00 USD für 0,90 € ergibt einen unüblichen Kurs (1 € = 111,1111 USD).");
+  expect(rateWarning({ currency: "XYZ", cents: 100 }, 1)).toBeNull();
+});
+
+test("amount payable kept: other treatment, other total", () => {
+  const line = { netCents: 917, taxRateBp: 2000, taxCents: 183 };
+  const reverse = changeTreatment([line], "domestic", "reverse_charge");
+  expect(reverse).toEqual([{ netCents: 1100, taxRateBp: 2000, taxCents: 220 }]);
+  expect(changeTreatment(reverse, "reverse_charge", "domestic")).toEqual([line]);
+  const none = changeTreatment(reverse, "reverse_charge", "none");
+  expect(none).toEqual([{ netCents: 1100, taxRateBp: 0, taxCents: 0 }]);
+  expect(changeTreatment(none, "none", "reverse_charge")).toEqual(reverse);
+  // no VAT on the receipt, now the recipient owes it
+  expect(changeTreatment([{ netCents: 1100, taxRateBp: 0, taxCents: 0 }], "domestic", "reverse_charge")).toEqual(reverse);
+
+  const lines = [100, 100, 101].map((netCents) => ({ netCents, taxRateBp: 2000, taxCents: 0 }));
+  const split = allotPayable(lines, 1000, "domestic").map((l) => payableCents(l, "domestic"));
+  expect(split).toEqual([332, 332, 336]);
+  expect(allotPayable(lines, 0, "none").map((l) => l.netCents)).toEqual([0, 0, 0]);
+  const empty = lines.map((l) => ({ ...l, netCents: 0 }));
+  expect(allotPayable(empty, 1000, "none").map((l) => l.netCents)).toEqual([1000, 0, 0]);
 });

@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { BANK_TX_STATUS_LABELS, BANK_TX_STATUSES, type BankTxStatus, formatIban } from "../../shared/bank";
-import { formatOriginal, type OriginalAmount } from "../../shared/currency";
+import { euroSetHints, formatOriginal, type OriginalAmount, originalAmountOf, rateWarning } from "../../shared/currency";
 import type { DocumentType } from "../../shared/documents";
 import { call, idParam } from "../api";
 import { bullets, deDate, eur, euroAmount, isoDate, join, Money, money, stillOpen } from "../format";
@@ -35,6 +35,7 @@ const Suggestion = z.object({
   proposedAmount: Money.describe("amount to allocate"),
   confidence: z.enum(["high", "medium", "low"]),
   reasons: z.array(z.string()),
+  hints: z.array(z.string()).describe("what the user should check after the match (German)"),
   link: z.string(),
 });
 
@@ -84,6 +85,7 @@ interface ApiSuggestion {
   original: OriginalAmount | null;
   confidence: "high" | "medium" | "low";
   reasons: { label: string }[];
+  hints: string[];
 }
 interface ApiTransaction {
   id: number;
@@ -139,6 +141,7 @@ function suggestion(ctx: ToolContext, s: ApiSuggestion): z.input<typeof Suggesti
     proposedAmount: money(s.amountCents),
     confidence: s.confidence,
     reasons: s.reasons.map((r) => r.label),
+    hints: s.hints,
     link: targetLink(ctx, kind, s.id),
   };
 }
@@ -377,7 +380,8 @@ export function registerBankTools(server: McpServer, ctx: ToolContext) {
         "Allocate a bank transaction as payment: incoming → finalized invoices, outgoing → expenses or credit notes " +
         "(refunds). One target without amount takes the whole unallocated amount; several targets (split) need an " +
         "amount each. Partial payments are fine. A fully paid invoice/expense becomes paid automatically. Reversible " +
-        "with unmatch_bank_transaction.",
+        "with unmatch_bank_transaction. An expense in a foreign currency takes the amount as its euro amount; a further " +
+        "transaction (instalment, fee) adds to it. Pass `hints` on to the user.",
       input: z.object({
         id: z.number().int().positive().describe("transaction id"),
         targets: z
@@ -392,7 +396,7 @@ export function registerBankTools(server: McpServer, ctx: ToolContext) {
           .max(20),
       }),
       output: TransactionDetail.extend({
-        targets: z.array(z.object({ kind: TargetKind, id: z.number().int(), open: Money.describe("still open after the match; negative = overpaid"), paid: z.boolean(), link: z.string() })),
+        targets: z.array(z.object({ kind: TargetKind, id: z.number().int(), open: Money.describe("still open after the match; negative = overpaid"), paid: z.boolean(), hints: z.array(z.string()).describe("what the user should check now (German)"), link: z.string() })),
       }),
       annotations: CHANGES_STATE,
     },
@@ -412,21 +416,32 @@ export function registerBankTools(server: McpServer, ctx: ToolContext) {
         const doc = await call(ctx.api.documents[":id"].$get({ param: idParam(t.id) }));
         if (doc.type !== t.kind) throw new ToolError(`Beleg id ${t.id} ist kein ${t.kind === "invoice" ? "Rechnung" : "Gutschrift"}, sondern ${doc.type}`);
       }
+      const expenseOf = (t: (typeof targets)[number]) => (t.kind === "expense" ? call(ctx.api.expenses[":id"].$get({ param: idParam(t.id) })) : null);
+      const before = await Promise.all(targets.map(expenseOf));
       await call(ctx.api.bank.transactions[":id"].match.$post({ param: idParam(id), json: { allocations } }));
       const after = await Promise.all(
-        targets.map(async (t) => {
+        targets.map(async (t, i) => {
           const param = idParam(t.id);
+          const now = await expenseOf(t);
           const [p, paid] = await Promise.all(
             t.kind === "expense"
-              ? [call(ctx.api.bank.expenses[":id"].payments.$get({ param })), call(ctx.api.expenses[":id"].$get({ param })).then((e) => !!e.paidAt)]
+              ? [call(ctx.api.bank.expenses[":id"].payments.$get({ param })), !!now?.paidAt]
               : [call(ctx.api.bank.documents[":id"].payments.$get({ param })), call(ctx.api.documents[":id"].$get({ param })).then((d) => d.status === "paid")],
           );
           const open = stillOpen(p.openCents, p.grossCents, paid);
-          return { kind: t.kind, id: t.id, open: money(open), paid: open <= 0, link: targetLink(ctx, t.kind, t.id) };
+          const was = before[i];
+          const hints: string[] = [];
+          const original = now && originalAmountOf(now);
+          if (was && original && was.grossCents !== now.grossCents) {
+            const rate = rateWarning(original, now.grossCents);
+            if (rate) hints.push(`${rate} Bitte prüfen.`);
+            if (was.euroMissing) hints.push(...euroSetHints({ ...was, lineCount: was.lines.length }));
+          }
+          return { kind: t.kind, id: t.id, open: money(open), paid: open <= 0, hints, link: targetLink(ctx, t.kind, t.id) };
         }),
       );
       const d = await transactionDetail(ctx, id, "Zugeordnet.");
-      const effect = bullets(after.map((a) => `${a.kind} id ${a.id}: ${a.paid ? "vollständig bezahlt" : `noch offen ${a.open.formatted}`}`));
+      const effect = bullets(after.map((a) => `${a.kind} id ${a.id}: ${a.paid ? "vollständig bezahlt" : `noch offen ${a.open.formatted}`}${a.hints.map((h) => `\n  ${h}`).join("")}`));
       return { text: `${d.text}\nWirkung:\n${effect}`, data: { ...d.data, targets: after } };
     },
   );

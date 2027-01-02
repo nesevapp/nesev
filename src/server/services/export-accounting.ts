@@ -1,5 +1,5 @@
 import { extname, isAbsolute, relative, resolve } from "node:path";
-import { and, asc, between, eq, inArray, isNotNull, ne } from "drizzle-orm";
+import { and, asc, between, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { Zip, ZipDeflate, ZipPassThrough } from "fflate";
 import {
   type AccountingExportSettings,
@@ -21,6 +21,7 @@ import { bankMatches, bankTransactions, clients, documentItems, documents, expen
 import { DATA_DIR } from "../lib/paths";
 import { csvAmount, csvRate, type ExportRange, listExportDocuments, neutralizeFormula, rangeLabel, toCsv } from "./export";
 import { type AssetSale, loadAssetSales } from "./asset-sales";
+import { invoiceMissingSql } from "./mails";
 import { documentPdfFileName, ImportedPdfMissingError, renderDocumentPdfWith } from "./pdf";
 import { getSettings } from "./settings";
 import { loadTaxStatus } from "./tax-status";
@@ -743,6 +744,13 @@ export function accountingExportSummary(db: DbOrTx, range: ExportRange, options:
   if (euroMissing.length)
     warnings.push(`Euro-Betrag fehlt, nicht enthalten: ${euroMissing.map((e) => `${e.number || e.supplierName} (${formatOriginal(originalAmountOf(e)!)})`).join(", ")}.`);
   if (incomplete) warnings.push(`${incomplete} unvollständige ${incomplete === 1 ? "Ausgabe" : "Ausgaben"} (ohne Positionen) nicht enthalten.`);
+  const invoiceMissing = db
+    .select({ id: expenses.id })
+    .from(expenses)
+    .where(and(between(expenses.issueDate, range.from, range.to), sql`${invoiceMissingSql}`))
+    .all();
+  const withoutInvoice = l.expenses.filter((e) => invoiceMissing.some((x) => x.id === e.id));
+  if (withoutInvoice.length) warnings.push(`Rechnung fehlt, als Beleg gibt es nur eine Bestätigung per Mail: ${withoutInvoice.map((e) => e.number).join(", ")}.`);
   for (const d of l.docs) {
     if (d.taxMode === "EU_REVERSE_CHARGE" && !d.clientUid.trim()) warnings.push(`${d.number}: Reverse Charge ohne UID des Kunden.`);
   }

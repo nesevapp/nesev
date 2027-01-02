@@ -36,10 +36,11 @@ import {
   useUnmatch,
 } from "@/sdk";
 import { AccountForm, AccountsDialog } from "./components/account-form";
+import { euroSetText, RateConfirm, rateWarnings, useMatchHints } from "./components/euro-amount";
 import { ImportDialog } from "./components/import-dialog";
 import { ImportsDialog } from "./components/imports-dialog";
 import { MatchDialog } from "./components/match-dialog";
-import { Amount, euroSetText, lockedMatchesText, type Period, PERIOD_LABELS, PERIODS, periodRange } from "./format";
+import { Amount, lockedMatchesText, type Period, PERIOD_LABELS, PERIODS, periodRange } from "./format";
 
 export interface BankSearch {
   account?: number;
@@ -292,18 +293,26 @@ function Transactions({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const applySuggestion = (tx: BankTransaction, s: MatchSuggestion) =>
+  const showHints = useMatchHints();
+  const [unusual, setUnusual] = useState<{ tx: BankTransaction; s: MatchSuggestion; warnings: string[] } | null>(null);
+  const applySuggestion = (tx: BankTransaction, s: MatchSuggestion, confirmed = false) => {
+    const warnings = confirmed ? [] : rateWarnings([{ s, amountCents: s.amountCents }]);
+    setUnusual(warnings.length ? { tx, s, warnings } : null);
+    if (warnings.length) return;
     apply.mutate(
       {
         transactionId: tx.id,
         json: { allocations: [s.kind === "document" ? { documentId: s.id, amountCents: s.amountCents } : { expenseId: s.id, amountCents: s.amountCents }] },
       },
       {
-        onSuccess: () =>
-          toast.success(`${tx.counterpartyName || "Buchung"} → ${s.number || s.name}`, { description: s.original ? euroSetText(s.original, s.amountCents) : undefined }),
+        onSuccess: () => {
+          toast.success(`${tx.counterpartyName || "Buchung"} → ${s.number || s.name}`, { description: euroSetText({ s, amountCents: s.amountCents }) ?? undefined });
+          showHints([{ s, amountCents: s.amountCents }]);
+        },
         onError: (err) => toast.error(apiErrorMessage(err)),
       },
     );
+  };
   const toggleIgnore = (tx: BankTransaction) =>
     ignore.mutate(
       { id: tx.id, ignored: tx.status !== "ignored" },
@@ -450,6 +459,11 @@ function Transactions({
       </p>
 
       <MatchDialog tx={matching} onClose={() => setMatching(null)} />
+      <RateConfirm
+        warnings={unusual?.warnings ?? []}
+        onConfirm={() => unusual && applySuggestion(unusual.tx, unusual.s, true)}
+        onClose={() => setUnusual(null)}
+      />
     </>
   );
 }

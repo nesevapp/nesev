@@ -545,6 +545,35 @@ describe("password", () => {
     expect(await after.inbox.fetchNow("schedule")).toMatchObject({ ran: true, error: null });
   });
 
+  test("refused for now without a clear reason: five tries in a row, then it waits for the user", async () => {
+    const { inbox, server, create } = await ready();
+    const refuse = (unclear: boolean) => () => {
+      throw new ImapError("unavailable", "gerade nicht", unclear);
+    };
+    const kinds = async (times: number) => {
+      const seen: (string | undefined)[] = [];
+      for (let i = 0; i < times; i++) seen.push((await inbox.fetchNow("schedule")).error?.kind);
+      return seen;
+    };
+    server.onConnect = refuse(true);
+    expect(await kinds(4)).toEqual(Array(4).fill("unavailable"));
+    server.onConnect = () => {};
+    expect(await kinds(1)).toEqual([undefined]); // a login starts the count again
+    server.onConnect = refuse(true);
+    const connects = server.accounts.length;
+    expect(await kinds(7)).toEqual([...Array(4).fill("unavailable"), ...Array(3).fill("auth")]);
+    expect(server.accounts).toHaveLength(connects + 5);
+    const after = create();
+    after.inbox.start();
+    expect(await after.inbox.fetchNow("schedule")).toMatchObject({ ran: false, error: { kind: "auth" } });
+    server.onConnect = () => {};
+    expect((await inbox.fetchNow()).error).toBeNull();
+    expect((await inbox.fetchNow("schedule")).ran).toBe(true);
+
+    server.onConnect = refuse(false); // the server said so itself: no limit
+    expect(await kinds(8)).toEqual(Array(8).fill("unavailable"));
+  });
+
   test("a new password lifts the block", async () => {
     const { inbox, server } = await ready();
     server.password = "neu";
@@ -656,6 +685,7 @@ describe("which mails are read", () => {
     expect(await inbox.fetchNow()).toMatchObject({ mails: 1, added: 0, error: null });
     const current = rows(db).filter((r) => r.uidValidity === "3");
     expect(current.map((r) => r.status)).toEqual(["skipped", "done"]);
+    expect(inbox.status().counts.skipped).toBe(1); // not once per numbering
     expect(listInboxItems(db)).toHaveLength(1);
   });
 
@@ -826,6 +856,33 @@ describe("attempts", () => {
     server.folder.mails = [];
     await inbox.fetchNow();
     expect(row(db, 1)).toMatchObject({ status: "review", reason: "Mail ist nicht mehr im Ordner" });
+  });
+
+  test("new UIDVALIDITY while mails wait without a copy: the same mail is simply read again, one that is gone goes to review", async () => {
+    const { db, inbox, server } = await ready();
+    const brokenOff = () => {
+      throw new ImapError("network", "weg");
+    };
+    server.add(1, invoice("a"));
+    server.onFetch = brokenOff;
+    await inbox.fetchNow();
+    server.add(2, invoice("bb"));
+    await inbox.fetchNow();
+    // arrived before the start date, moved in later: it will be skipped under the new numbering, so the user has to know
+    server.add(3, invoice("ccc"), { internalDate: "2026-08-05T10:00:00.000Z" });
+    await inbox.fetchNow();
+    expect(rows(db).map((r) => r.status)).toEqual(["retry", "retry", "retry"]);
+
+    server.onFetch = () => {};
+    server.folder.uidValidity = "3";
+    server.folder.mails = server.folder.mails.filter((m) => m.uid !== 2).map((m) => ({ ...m, uid: m.uid + 10 }));
+    expect(await inbox.fetchNow()).toMatchObject({ added: 1, reviews: 2, error: null });
+    expect(rows(db).map((r) => [r.uid, r.status])).toEqual([
+      [2, "review"],
+      [3, "review"],
+      [11, "done"],
+      [13, "skipped"],
+    ]);
   });
 
   test("a mail with a refused receipt that leaves the folder: review with sender, subject and copy", async () => {

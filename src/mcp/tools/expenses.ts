@@ -193,7 +193,7 @@ export async function expenseDetail(ctx: ToolContext, id: number): Promise<ToolO
     },
     fixedCost: link && { id: link.recurringExpenseId, name: link.name, scheduledDate: link.scheduledDate, link: ctx.webUrl("/fixed-costs") },
     receipt: e.attachmentPath
-      ? { path: ctx.dataPath(e.attachmentPath), fileName: e.attachmentName, url: ctx.webUrl(`/api/files/${e.attachmentPath}`) }
+      ? { path: ctx.dataPath(e.attachmentPath), fileName: foreignText(e.attachmentName), url: ctx.webUrl(`/api/files/${e.attachmentPath}`) }
       : null,
     mails: e.mails.map((m) => ({ id: m.id, sender: foreignText(m.sender), subject: foreignText(m.subject), sentAt: m.sentAt, url: ctx.webUrl(`/api/mails/${m.id}/eml`) })),
   };
@@ -220,7 +220,7 @@ export async function expenseDetail(ctx: ToolContext, id: number): Promise<ToolO
       ),
       "(keine – unvollständig)",
     ),
-    original && join(`Betrag laut Beleg: ${formatOriginal(original)}`, e.euroMissing ? "Euro-Betrag fehlt noch (Bankbuchung zuordnen oder eintragen)" : rateText(original, e.grossCents)),
+    original && join(`Betrag laut Beleg: ${formatOriginal(original)}`, e.euroMissing ? original.cents < 0 ? "Euro-Betrag fehlt noch (Gutschrift: bitte eintragen)" : "Euro-Betrag fehlt noch (Bankbuchung zuordnen oder eintragen)" : rateText(original, e.grossCents)),
     `Netto ${eur(e.netCents)} · USt ${eur(e.taxCents)} · Brutto (zahlbar) ${eur(e.grossCents)}`,
     e.lines.length > 0 &&
       join(`Betriebsausgabe ${eur(totals.costCents)}`, `Vorsteuer ${eur(totals.deductibleCents)}`, totals.privateCents !== 0 && `Privatanteil ${eur(totals.privateCents)} (keine Betriebsausgabe)`),
