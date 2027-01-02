@@ -432,12 +432,16 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
   the mail. A dismissed one doesn't come back (unlike a file dropped again); the mail goes to the review list.
 - **Limits:** mail 50 MB (larger ones go to `review` without a download), receipt 20 MB, 20 receipts per mail, forwarded
   mails 3 levels deep and 50 per mail.
-- **Rechnung fehlt** (`shared/invoice-missing.ts`): a mail without a receipt whose subject calls it a confirmation, or whose
-  text sends the reader to an account for the invoice, gets `mails.invoice_state = "missing"`. A mail with an invoice number
-  and amounts is the invoice itself. An expense counts as `invoiceMissing` (derived, `invoiceMissingSql`) while it has no file
-  and all its mails are such confirmations: badge, filter `invoice_missing`, a warning in the UVA if it deducts input VAT, a
-  todo in the year checklist. Only hints, no figure changes. „Mail reicht als Beleg“ sets `ok`, which a later reading of
-  the mail keeps.
+- **Rechnung fehlt** (`shared/invoice-missing.ts`): a mail without a receipt gets `mails.invoice_state = "missing"` if its
+  subject confirms a payment or an order, or its text says that the invoice is ready or sends the reader to an account for
+  it. Not if the mail is the invoice itself (an amount plus an invoice number, a VAT line, or VAT and the supplier's UID;
+  "gilt als Rechnung"), unless it says that this very invoice is in the account. Not for advertising, terms, failed
+  payments or money for the user either; invoices in general count only next to a payment. Dates are no amounts. When
+  unsure: no hint.
+  - An expense counts as `invoiceMissing` (derived, `invoiceMissingSql`) while it has no file and all its mails are such
+    confirmations: badge, filter `invoice_missing`, a warning in the UVA if it deducts input VAT and in the accountant
+    export, a todo in the year checklist. Only hints, no figure changes. „Mail reicht als Beleg“ sets `ok`, which a later
+    reading of the mail keeps.
 - **Mail copies** (`services/mails.ts`): the unchanged mail in `<data dir>/receipts/mails/<year>/<sha12>.eml`, one file
   per mail. Converting an inbox item moves its links to the expense. A copy nothing refers to any more is deleted (item
   dismissed, review ticked off, expense deleted). Files are only deleted while holding the database's write lock, because
@@ -510,7 +514,9 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
   - Currency other than EUR: the total becomes `originalAmount`, `grossCents` and `taxLines` are dropped
     (`separateOriginalAmount`, also on reading older results), so they can't be taken for euros. Taking it over adds a
     line with category and rate but without an amount, and empties lines that hold the same number as euros.
-  - Supplier outside the EU, no VAT on the receipt, no earlier expense that says otherwise → Reverse Charge.
+  - Supplier outside the EU, no VAT on the receipt, no earlier expense that says otherwise → Reverse Charge. Travel,
+    food, car costs and insurance → ohne USt (taxed abroad or exempt). An explicit `none` of the model or the receipt
+    stays, with a warning if reverse charge is the rule.
   - Descriptions are cut to a short form (≤ 6 words / 60 chars; `shortDescription` in `src/shared/receipts.ts`).
   - Category keywords in two tiers: unambiguous trades/suppliers (Elektriker, Installateur, Reparatur, Wartung →
     Instandhaltung; Werkstätte/Tankstelle → KFZ; Steuerberater → Beratung; SVS) at 0.7, which overrides the model
