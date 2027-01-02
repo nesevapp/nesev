@@ -4,7 +4,7 @@ import { BANK_TX_STATUS_LABELS, BANK_TX_STATUSES, type BankTxStatus, formatIban 
 import { formatOriginal, type OriginalAmount } from "../../shared/currency";
 import type { DocumentType } from "../../shared/documents";
 import { call, idParam } from "../api";
-import { bullets, deDate, eur, euroAmount, isoDate, join, Money, money } from "../format";
+import { bullets, deDate, eur, euroAmount, isoDate, join, Money, money, stillOpen } from "../format";
 import { CHANGES_STATE, defineTool, READ_ONLY, type ToolContext, ToolError } from "../tool";
 import { documentPath } from "./documents";
 
@@ -415,12 +415,14 @@ export function registerBankTools(server: McpServer, ctx: ToolContext) {
       await call(ctx.api.bank.transactions[":id"].match.$post({ param: idParam(id), json: { allocations } }));
       const after = await Promise.all(
         targets.map(async (t) => {
-          const p = await call(
+          const param = idParam(t.id);
+          const [p, paid] = await Promise.all(
             t.kind === "expense"
-              ? ctx.api.bank.expenses[":id"].payments.$get({ param: idParam(t.id) })
-              : ctx.api.bank.documents[":id"].payments.$get({ param: idParam(t.id) }),
+              ? [call(ctx.api.bank.expenses[":id"].payments.$get({ param })), call(ctx.api.expenses[":id"].$get({ param })).then((e) => !!e.paidAt)]
+              : [call(ctx.api.bank.documents[":id"].payments.$get({ param })), call(ctx.api.documents[":id"].$get({ param })).then((d) => d.status === "paid")],
           );
-          return { kind: t.kind, id: t.id, open: money(p.openCents), paid: p.openCents <= 0, link: targetLink(ctx, t.kind, t.id) };
+          const open = stillOpen(p.openCents, paid);
+          return { kind: t.kind, id: t.id, open: money(open), paid: open <= 0, link: targetLink(ctx, t.kind, t.id) };
         }),
       );
       const d = await transactionDetail(ctx, id, "Zugeordnet.");

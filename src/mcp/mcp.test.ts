@@ -76,6 +76,9 @@ async function callTool(name: string, args: Record<string, unknown> = {}, era: "
   return { ...res, text, data: res.structuredContent as Data };
 }
 
+/** formatted amounts have a no-break space after "€" */
+const plain = (text: string) => text.replace(/\u00a0/g, " ");
+
 beforeAll(async () => {
   dataDir = mkdtempSync(join(tmpdir(), "nesev-mcp-test-"));
   const seed = Bun.spawnSync([process.execPath, "src/mcp/test/seed.ts"], {
@@ -226,6 +229,29 @@ describe("tools", () => {
     expect(all.text).toContain("Rechnungen − Gutschriften");
     const creditNotes = await callTool("list_documents", { type: "credit_note" });
     expect(creditNotes.data.sumGross.cents).toBe(gross("credit_note"));
+  });
+
+  test("an invoice marked as paid by hand (no bank payment) owes nothing", async () => {
+    const invoices = await callTool("list_documents", { type: "invoice" });
+    expect(invoices.data.documents.find((d: Data) => d.id === ids.documents.paidInvoice)).toMatchObject({ status: "paid", open: { cents: 0 } });
+    expect(invoices.data.sumOpen.cents).toBe(114000);
+    expect(plain(invoices.text.split("\n")[0]!)).toEndWith(", offen € 1.140,00:");
+    const paid = await callTool("list_documents", { status: "paid" });
+    expect(paid.data.sumOpen.cents).toBe(0);
+    expect(paid.text).not.toContain("offen");
+
+    const doc = await callTool("get_document", { id: ids.documents.paidInvoice });
+    expect(doc.data).toMatchObject({ open: { cents: 0 }, payment: { paid: { cents: 0 }, markedPaid: { cents: 76000 }, open: { cents: 0 } } });
+    expect(plain(doc.text)).toContain("Zahlung: gutgeschrieben € 0,00 · bezahlt € 760,00 (davon € 760,00 von Hand markiert, ohne Bankbuchung) · offen € 0,00");
+    const unpaid = await callTool("get_document", { id: ids.documents.overdueInvoice });
+    expect(unpaid.data.payment.markedPaid.cents).toBe(0);
+    expect(unpaid.text).not.toContain("von Hand");
+
+    const again = await callTool("mark_invoice_paid", { id: ids.documents.paidInvoice, expectedAmount: 760 });
+    expect(plain(again.text)).toContain("Offener Betrag ist € 0,00");
+
+    const expense = await callTool("get_expense", { id: ids.expenses.telekom });
+    expect(expense.data).toMatchObject({ statusLabel: "bezahlt", payment: { paid: { cents: 0 }, open: { cents: 0 } } });
   });
 
   test("get_client lists the open invoices", async () => {
@@ -661,6 +687,17 @@ describe("bank and recurring tools", () => {
     const after = await invoiceOpen();
     expect(after).toMatchObject({ open: { cents: 114000 }, statusLabel: "Überfällig" });
     expect((await callTool("unmatch_bank_transaction", { id: tx })).text).toContain("keine Zuordnungen");
+  });
+
+  test("match_bank_transaction: part of an invoice already marked as paid by hand leaves nothing open", async () => {
+    const inv = ids.documents.paidInvoice;
+    const part = await callTool("match_bank_transaction", { id: ids.bank.alpenPayment, targets: [{ kind: "invoice", id: inv, amount: 100 }] });
+    expect(part.data.targets).toMatchObject([{ id: inv, open: { cents: 0 }, paid: true }]);
+    expect(part.text).toContain("vollständig bezahlt");
+    const doc = await callTool("get_document", { id: inv });
+    expect(doc.data).toMatchObject({ status: "paid", payment: { paid: { cents: 10000 }, markedPaid: { cents: 66000 }, open: { cents: 0 } } });
+    await callTool("unmatch_bank_transaction", { id: ids.bank.alpenPayment });
+    expect((await callTool("get_document", { id: inv })).data.status).toBe("paid");
   });
 
   test("match_bank_transaction: expense, wrong kind, split without amounts, too much", async () => {

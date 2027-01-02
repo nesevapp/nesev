@@ -4,7 +4,7 @@ import { DOCUMENT_STATUSES, DOCUMENT_TYPES, type DocumentType } from "../../shar
 import { TAX_MODE_LABELS, TAX_MODES } from "../../shared/tax";
 import { calcTotals } from "../../shared/totals";
 import { call, idParam } from "../api";
-import { bullets, deDate, docStatusLabel, docTypeLabel, eur, isoDate, join, Money, money, percent, qty } from "../format";
+import { bullets, deDate, docStatusLabel, docTypeLabel, eur, isoDate, join, Money, money, percent, qty, stillOpen } from "../format";
 import { defineTool, READ_ONLY, type ToolContext, type ToolOutput } from "../tool";
 
 // Offers, invoices, credit notes and the dunning list.
@@ -37,7 +37,7 @@ const DocumentRow = z.object({
   paidAt: z.string().nullable(),
   net: Money,
   gross: Money,
-  open: Money.nullable().describe("finalized invoices: gross − credit notes − bank payments; null otherwise"),
+  open: Money.nullable().describe("finalized invoices: gross − credit notes − bank payments, 0 once marked as paid; null otherwise"),
   status: z.enum(DOCUMENT_STATUSES),
   statusLabel: z.string(),
   overdue: z.boolean(),
@@ -84,7 +84,8 @@ export const DocumentDetail = z.object({
     .object({
       credited: Money.describe("finalized credit notes"),
       paid: Money.describe("bank payments on the invoice minus refunds paid out on its credit notes"),
-      open: Money.describe("gross − credited − paid; negative = overpaid"),
+      markedPaid: Money.describe("rest the user marked as paid by hand, without a bank payment"),
+      open: Money.describe("gross − credited − paid − markedPaid; negative = overpaid"),
       payments: z.array(
         z.object({
           date: z.string(),
@@ -137,10 +138,13 @@ export async function documentDetail(ctx: ToolContext, id: number): Promise<Tool
     net: money(totals.lines[i]!.netCents),
     articleId: it.articleId,
   }));
+  const openCents = payments && stillOpen(payments.openCents, d.status === "paid");
+  const markedPaidCents = payments ? payments.openCents - openCents! : 0;
   const payment = payments && {
     credited: money(payments.creditedCents),
     paid: money(payments.paidCents),
-    open: money(payments.openCents),
+    markedPaid: money(markedPaidCents),
+    open: money(openCents!),
     payments: payments.payments.map((p) => ({
       date: p.bookingDate,
       amount: money(p.amountCents),
@@ -165,7 +169,7 @@ export async function documentDetail(ctx: ToolContext, id: number): Promise<Tool
     paidAt: d.paidAt,
     net: money(d.netCents),
     gross: money(d.grossCents),
-    open: d.openCents === null ? null : money(d.openCents),
+    open: payment && payment.open,
     status: d.status,
     statusLabel: docStatusLabel(d),
     overdue: d.overdue,
@@ -218,7 +222,9 @@ export async function documentDetail(ctx: ToolContext, id: number): Promise<Tool
       "Zahlung: " +
         join(
         `gutgeschrieben ${payment.credited.formatted}`,
-        `bezahlt ${payment.paid.formatted}`,
+        markedPaidCents
+          ? `bezahlt ${eur(payment.paid.cents + markedPaidCents)} (davon ${eur(markedPaidCents)} von Hand markiert, ohne Bankbuchung)`
+          : `bezahlt ${payment.paid.formatted}`,
         `offen ${payment.open.formatted}`,
         payment.payments.length ? `${payment.payments.length} Bankbuchung(en)` : null,
       ),
@@ -246,7 +252,7 @@ export function registerDocumentTools(server: McpServer, ctx: ToolContext) {
         'status (draft|final|sent|accepted|declined|paid, or "overdue" = unpaid invoices past due date, or "open" = invoices ' +
         "with an amount still open plus offers awaiting an answer), clientId, issue date range, text query (number, client, " +
         "title). Rows contain number, client, dates, net/gross, the open amount of finalized invoices (gross − credit notes − " +
-        "bank payments) and the German status label. Credit notes have positive amounts that reduce revenue. Sums: " +
+        "bank payments, 0 once marked as paid) and the German status label. Credit notes have positive amounts that reduce revenue. Sums: " +
         "sumByType has the gross per type; sumGross is the billed gross, i.e. invoices minus credit notes (offers are " +
         "not counted), or with a type filter simply the gross of that type.",
       input: z.object({
@@ -267,7 +273,7 @@ export function registerDocumentTools(server: McpServer, ctx: ToolContext) {
         sumByType: z
           .object({ invoices: Money, creditNotes: Money, offers: Money })
           .describe("gross of all matching documents per type (credit notes positive)"),
-        sumOpen: Money.describe("open amount of all matching invoices"),
+        sumOpen: Money.describe("open amount of all matching invoices (paid ones owe nothing)"),
         documents: z.array(DocumentRow),
       }),
       annotations: READ_ONLY,
@@ -285,7 +291,10 @@ export function registerDocumentTools(server: McpServer, ctx: ToolContext) {
           },
         }),
       );
-      const matching = status === "open" ? rows.filter(isOpen) : rows;
+      const matching = (status === "open" ? rows.filter(isOpen) : rows).map((d) => ({
+        ...d,
+        openCents: d.openCents === null ? null : stillOpen(d.openCents, d.status === "paid"),
+      }));
       const shown = matching.slice(0, limit);
       const documents = shown.map((d) => ({
         id: d.id,

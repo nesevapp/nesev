@@ -146,6 +146,8 @@ Output (`format.ts`):
 - Money is `{ cents, formatted }` (`"€ 1.234,56"`, de-AT).
 - Dates are `YYYY-MM-DD`; text summaries use `dd.mm.yyyy`.
 - Quantities are plain numbers and rates are percent numbers.
+- Open amounts go through `stillOpen`: the API's `openCents` counts only credit notes and bank payments, but an invoice or
+  expense marked as paid by hand owes nothing.
 - Status labels are the German UI labels, including "Überfällig" and "(teilbezahlt)".
 - Links point into the web UI. File paths are absolute.
 

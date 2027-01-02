@@ -5,7 +5,7 @@ import { REMINDER_STATUS_LABELS } from "../../shared/reminders";
 import type { DocumentUpdate } from "../../shared/schemas/document";
 import { TAX_MODES } from "../../shared/tax";
 import { call, idParam } from "../api";
-import { deDate, euroAmount, isoDate, join, Money, money, toMilli } from "../format";
+import { deDate, euroAmount, isoDate, join, Money, money, stillOpen, toMilli } from "../format";
 import { buildItems, clientRefInput, itemInput, resolveClientId } from "../inputs";
 import { CHANGES_STATE, CREATES, defineTool, type ToolContext, ToolError } from "../tool";
 import { DocumentDetail, documentDetail } from "./documents";
@@ -176,7 +176,7 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ToolContext) 
     async ({ id, paidAt, expectedAmount }) => {
       if (expectedAmount !== undefined) {
         const d = await call(ctx.api.documents[":id"].$get({ param: idParam(id) }));
-        const open = d.openCents ?? d.grossCents;
+        const open = stillOpen(d.openCents ?? d.grossCents, d.status === "paid");
         if (open !== expectedAmount) {
           throw new ToolError(
             `Offener Betrag ist ${money(open).formatted}, nicht ${money(expectedAmount).formatted}. Teilzahlungen bitte über den Bankimport zuordnen; nichts geändert.`,
