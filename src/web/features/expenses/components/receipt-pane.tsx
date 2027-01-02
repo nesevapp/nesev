@@ -47,6 +47,7 @@ export function ReceiptPane({
   receipt,
   mails = [],
   invoiceMissing = false,
+  deductsVat = false,
   onMailOk,
   onFile,
   onRemove,
@@ -58,6 +59,8 @@ export function ReceiptPane({
   mails?: MailRef[];
   /** the mail merely confirms the payment */
   invoiceMissing?: boolean;
+  /** the input VAT comes from the supplier's invoice: Inland with VAT, no Kleinunternehmer */
+  deductsVat?: boolean;
   /** "Mail reicht als Beleg" */
   onMailOk?: () => void;
   onFile: (file: File) => void;
@@ -97,7 +100,8 @@ export function ReceiptPane({
           <div className="grid shrink-0 justify-items-start gap-2 rounded-lg border border-warning-border bg-warning-muted px-4 py-3 text-xs text-warning">
             <p>
               <span className="font-medium">Rechnung fehlt.</span> Die Mail ist nur eine Bestätigung. Hol dir die Rechnung beim Lieferanten, meist im
-              Kundenkonto, und lade sie hier hoch. Ohne Rechnung darfst du keine Vorsteuer abziehen.
+              Kundenkonto, und lade sie hier hoch.{" "}
+              {deductsVat ? "Ohne Rechnung darfst du keine Vorsteuer abziehen." : "Du brauchst sie als Beleg für die Ausgabe."}
             </p>
             <Button type="button" variant="outline" size="xs" className="text-foreground" onClick={onMailOk} disabled={busy}>
               Mail reicht als Beleg
