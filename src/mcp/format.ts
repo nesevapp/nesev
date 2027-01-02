@@ -21,9 +21,11 @@ export const eur = formatCents;
 
 /**
  * Open amount to report. The API's `openCents` counts only credit notes and bank payments; an invoice or expense the
- * user marked as paid by hand owes nothing either (the web app and the dashboard check the status for that). Negative = overpaid.
+ * user marked as paid by hand owes nothing either (the web app and the dashboard check the status for that). What is
+ * left once paid is an overpayment, negative; a supplier's credit (negative gross) is settled without one.
  */
-export const stillOpen = (openCents: number, paid: boolean) => (paid ? Math.min(openCents, 0) : openCents);
+export const stillOpen = (openCents: number, grossCents: number, paid: boolean) =>
+  paid ? Math.min(openCents - Math.min(grossCents, 0), 0) : openCents;
 
 /**
  * Euro amount from the model → cents. Numbers are euros (12.5 → 1250); strings accept German and English

@@ -392,7 +392,7 @@ export function registerBankTools(server: McpServer, ctx: ToolContext) {
           .max(20),
       }),
       output: TransactionDetail.extend({
-        targets: z.array(z.object({ kind: TargetKind, id: z.number().int(), open: Money.describe("still open after the match"), paid: z.boolean(), link: z.string() })),
+        targets: z.array(z.object({ kind: TargetKind, id: z.number().int(), open: Money.describe("still open after the match; negative = overpaid"), paid: z.boolean(), link: z.string() })),
       }),
       annotations: CHANGES_STATE,
     },
@@ -421,7 +421,7 @@ export function registerBankTools(server: McpServer, ctx: ToolContext) {
               ? [call(ctx.api.bank.expenses[":id"].payments.$get({ param })), call(ctx.api.expenses[":id"].$get({ param })).then((e) => !!e.paidAt)]
               : [call(ctx.api.bank.documents[":id"].payments.$get({ param })), call(ctx.api.documents[":id"].$get({ param })).then((d) => d.status === "paid")],
           );
-          const open = stillOpen(p.openCents, paid);
+          const open = stillOpen(p.openCents, p.grossCents, paid);
           return { kind: t.kind, id: t.id, open: money(open), paid: open <= 0, link: targetLink(ctx, t.kind, t.id) };
         }),
       );

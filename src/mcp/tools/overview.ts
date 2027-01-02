@@ -128,7 +128,7 @@ export function registerOverviewTools(server: McpServer, ctx: ToolContext) {
             partiallyPaid: z.boolean(),
             link: z.string(),
           }),
-        ).describe(AS_OF_TODAY),
+        ).describe(`${AS_OF_TODAY}; empty for another year`),
         link: z.string(),
       }),
       annotations: READ_ONLY,
@@ -167,7 +167,7 @@ export function registerOverviewTools(server: McpServer, ctx: ToolContext) {
               `- Offene Rechnungen (Stand heute, aus allen Jahren): ${k.openInvoices.count}, ${eur(k.openInvoices.cents)}; davon überfällig: ${k.overdue.count}, ${eur(k.overdue.cents)}`,
               `- Offene Angebote (Stand heute, aus allen Jahren): ${k.openOffers.count}, ${eur(k.openOffers.cents)}`,
             ]
-          : [`- Offene und überfällige Rechnungen gibt es nur mit Stand heute (get_dashboard ohne year), nicht für ${d.year}`]),
+          : [`- Offene und überfällige Rechnungen und offene Angebote gibt es nur mit Stand heute (get_dashboard ohne year), nicht für ${d.year}`]),
         `Monate (Umsatz / Ausgaben / Ergebnis): ${d.monthly
           .filter((m) => m.cents || m.expenseCents)
           .map(
@@ -204,7 +204,8 @@ export function registerOverviewTools(server: McpServer, ctx: ToolContext) {
             openOffers: figure(k.openOffers),
           },
           monthly,
-          overdueInvoices,
+          // the chat turns their links into buttons
+          overdueInvoices: thisYear ? overdueInvoices : [],
           link: ctx.webUrl(`/?year=${d.year}`),
         },
       };

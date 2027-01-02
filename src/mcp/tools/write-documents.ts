@@ -176,7 +176,7 @@ export function registerDocumentWriteTools(server: McpServer, ctx: ToolContext) 
     async ({ id, paidAt, expectedAmount }) => {
       if (expectedAmount !== undefined) {
         const d = await call(ctx.api.documents[":id"].$get({ param: idParam(id) }));
-        const open = stillOpen(d.openCents ?? d.grossCents, d.status === "paid");
+        const open = stillOpen(d.openCents ?? d.grossCents, d.grossCents, d.status === "paid");
         if (open !== expectedAmount) {
           throw new ToolError(
             `Offener Betrag ist ${money(open).formatted}, nicht ${money(expectedAmount).formatted}. Teilzahlungen bitte über den Bankimport zuordnen; nichts geändert.`,

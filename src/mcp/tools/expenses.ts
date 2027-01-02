@@ -18,7 +18,7 @@ import { TaxStatusTimeline } from "../../shared/tax-status";
 import { intervalLabel } from "../../shared/recurring";
 import { EXPENSE_ATTACHMENT_FILTERS, EXPENSE_STATUS_FILTERS } from "../../shared/schemas/expense";
 import { call, idParam } from "../api";
-import { bullets, deDate, eur, foreignText, isoDate, join, Money, money, percent } from "../format";
+import { bullets, deDate, eur, foreignText, isoDate, join, Money, money, percent, stillOpen } from "../format";
 import { defineTool, READ_ONLY, type ToolContext, type ToolOutput } from "../tool";
 
 // Expenses (Ausgaben / Belege) and fixed costs (Fixkosten).
@@ -127,7 +127,7 @@ export const ExpenseDetail = z.object({
   ),
   payment: z.object({
     paid: Money.describe("bank payments"),
-    open: Money.describe("gross − bank payments; 0 once it is paid (paidAt), also when marked by hand"),
+    open: Money.describe("gross − bank payments, 0 once marked as paid (paidAt); negative = overpaid, or a supplier's credit not received yet"),
     payments: z.array(z.object({ date: z.string(), amount: Money, account: z.string(), counterparty: z.string(), purpose: z.string() })),
   }),
   fixedCost: z.object({ id: z.number().int(), name: z.string(), scheduledDate: z.string(), link: z.string() }).nullable(),
@@ -172,7 +172,7 @@ export async function expenseDetail(ctx: ToolContext, id: number): Promise<ToolO
   const twice = deductedTwice(e.lines, e.vatTreatment, smallBusiness, linked);
   const warning = twice && deductedTwiceText(twice, assets.map((a) => `${a.number} ${a.name}`));
   const original = originalAmountOf(e);
-  const openCents = e.paidAt ? 0 : payments.openCents;
+  const openCents = stillOpen(payments.openCents, e.grossCents, !!e.paidAt);
   const data = {
     ...expenseRow(ctx, e),
     assets,

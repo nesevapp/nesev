@@ -262,10 +262,11 @@ describe("tools", () => {
     expect(past.text).not.toContain("1.140,00");
     expect(past.text).not.toContain("RE-");
     expect(past.text).not.toContain("bis heute");
-    expect(past.text).toContain(`nicht für ${now.data.year - 2}`);
-    // still in the structured content, described as of today
+    expect(past.text).toContain(`- Offene und überfällige Rechnungen und offene Angebote gibt es nur mit Stand heute (get_dashboard ohne year), nicht für ${now.data.year - 2}`);
+    // no list: the chat would show link buttons to them under that year. The sums stay, described as of today
+    expect(past.data.overdueInvoices).toEqual([]);
     expect(past.data.kpis.openInvoices).toEqual(now.data.kpis.openInvoices);
-    expect(past.data.overdueInvoices).toHaveLength(1);
+    expect(now.data.overdueInvoices).toHaveLength(1);
     const schema = (await clients.legacy.listTools()).tools.find((t) => t.name === "get_dashboard")!.outputSchema as Data;
     for (const s of [schema.properties.kpis.properties.openInvoices, schema.properties.kpis.properties.overdue, schema.properties.kpis.properties.openOffers, schema.properties.overdueInvoices]) {
       expect(s.description).toContain("as of today");
@@ -716,6 +717,34 @@ describe("bank and recurring tools", () => {
     expect(doc.data).toMatchObject({ status: "paid", payment: { paid: { cents: 10000 }, markedPaid: { cents: 66000 }, open: { cents: 0 } } });
     await callTool("unmatch_bank_transaction", { id: ids.bank.alpenPayment });
     expect((await callTool("get_document", { id: inv })).data.status).toBe("paid");
+  });
+
+  test("overpaid invoice, expense and supplier credit show the excess, a credit marked as paid by hand nothing", async () => {
+    const inv = ids.documents.paidInvoice;
+    const invoice = await callTool("match_bank_transaction", { id: ids.bank.alpenPayment, targets: [{ kind: "invoice", id: inv }] });
+    expect(invoice.data.targets).toMatchObject([{ open: { cents: -38000 }, paid: true }]);
+    const doc = await callTool("get_document", { id: inv });
+    expect(doc.data).toMatchObject({ open: { cents: -38000 }, payment: { paid: { cents: 114000 }, markedPaid: { cents: 0 }, open: { cents: -38000 } } });
+    expect((await callTool("list_documents", { status: "paid" })).data.sumOpen.cents).toBe(0);
+    await callTool("unmatch_bank_transaction", { id: ids.bank.alpenPayment });
+
+    const expense = async (net: number) =>
+      (await callTool("create_expense", { supplierName: "Papier Huber", issueDate: todayIso(), vatTreatment: "none", lines: [{ category: "buero", net }] })).data.id as number;
+    const match = (id: number) => callTool("match_bank_transaction", { id: ids.bank.adobePayment, targets: [{ kind: "expense", id }] });
+
+    const small = await expense(10);
+    expect((await match(small)).data.targets).toMatchObject([{ open: { cents: -5000 }, paid: true }]);
+    const overpaid = await callTool("get_expense", { id: small });
+    expect(overpaid.data.payment).toMatchObject({ paid: { cents: 6000 }, open: { cents: -5000 } });
+    expect(plain(overpaid.text)).toContain("Bank: bezahlt € 60,00, offen -€ 50,00");
+    await callTool("unmatch_bank_transaction", { id: ids.bank.adobePayment });
+
+    const credit = await expense(-60);
+    expect((await callTool("get_expense", { id: credit })).data).toMatchObject({ gross: { cents: -6000 }, payment: { open: { cents: -6000 } } });
+    expect((await callTool("mark_expense_paid", { id: credit })).data.payment.open.cents).toBe(0);
+    expect((await match(credit)).data.targets).toMatchObject([{ open: { cents: -6000 }, paid: true }]);
+    expect((await callTool("get_expense", { id: credit })).data.payment.open.cents).toBe(-6000);
+    await callTool("unmatch_bank_transaction", { id: ids.bank.adobePayment });
   });
 
   test("match_bank_transaction: expense, wrong kind, split without amounts, too much", async () => {

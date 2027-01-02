@@ -138,7 +138,7 @@ export async function documentDetail(ctx: ToolContext, id: number): Promise<Tool
     net: money(totals.lines[i]!.netCents),
     articleId: it.articleId,
   }));
-  const openCents = payments && stillOpen(payments.openCents, d.status === "paid");
+  const openCents = payments && stillOpen(payments.openCents, d.grossCents, d.status === "paid");
   const markedPaidCents = payments ? payments.openCents - openCents! : 0;
   const payment = payments && {
     credited: money(payments.creditedCents),
@@ -293,7 +293,7 @@ export function registerDocumentTools(server: McpServer, ctx: ToolContext) {
       );
       const matching = (status === "open" ? rows.filter(isOpen) : rows).map((d) => ({
         ...d,
-        openCents: d.openCents === null ? null : stillOpen(d.openCents, d.status === "paid"),
+        openCents: d.openCents === null ? null : stillOpen(d.openCents, d.grossCents, d.status === "paid"),
       }));
       const shown = matching.slice(0, limit);
       const documents = shown.map((d) => ({
