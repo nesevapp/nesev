@@ -226,7 +226,9 @@ export function confidenceLevel(confidence: number): ConfidenceLevel {
  * Expense lines for the suggested tax breakdown: one line per rate with the suggested category.
  * Self-assessed treatments (reverse charge / ig. Erwerb): the receipt shows no VAT, so a 0 % row becomes
  * the Austrian standard rate with the self-assessed tax. Without a breakdown, the gross total becomes one
- * line at 20 % (or 0 % for "none"). Foreign currency: one line without an amount, the euros come later.
+ * line at 20 %. "none": one 0 % line with the amount payable, which also holds what the rows may leave out (e.g. an
+ * insurance tax); the rows count only without a total. Foreign currency: one line without an amount, the euros come
+ * later.
  */
 export function suggestedLines(
   fields: ReceiptFields,
@@ -247,7 +249,10 @@ export function suggestedLines(
 
   if (fields.originalAmount) return [toLine(0, treatment === "none" ? 0 : 2000, 0)];
   if (treatment === "none") {
-    const total = rows.length ? rows.reduce((s, r) => s + r.grossCents, 0) : (fields.grossCents?.value ?? 0);
+    const sum = rows.reduce((s, r) => s + r.grossCents, 0);
+    const payable = fields.grossCents?.value || sum;
+    // a credit note may print its total without the minus
+    const total = sum < 0 ? -Math.abs(payable) : payable;
     return total ? [toLine(total, 0, 0)] : [];
   }
   if (isSelfAssessed(treatment)) {

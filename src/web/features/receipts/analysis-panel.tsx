@@ -111,7 +111,12 @@ function linesSummary(lines: readonly { netCents: number; taxRateBp: number; tax
   return lines.map((l) => `${formatBp(l.taxRateBp)}: ${formatCents(l.netCents)} + ${formatCents(l.taxCents)}`).join(" · ");
 }
 
-function suggestionFor(key: ApplyKey, fields: ReceiptFields): FieldSuggestion<unknown> | undefined {
+function suggestionFor(key: ApplyKey, fields: ReceiptFields, treatment: VatTreatment): FieldSuggestion<unknown> | undefined {
+  // without VAT the line holds the total; rows that don't add up to it say nothing about it
+  if (key === "lines" && treatment === "none" && fields.taxLines && fields.grossCents) {
+    const rows = fields.taxLines.value.reduce((s, r) => s + r.grossCents, 0);
+    if (suggestedLines(fields, treatment)[0]?.netCents !== rows) return fields.grossCents;
+  }
   if (key === "lines") return fields.taxLines ?? (fields.grossCents && { ...fields.grossCents, confidence: Math.min(fields.grossCents.confidence, 0.5) });
   return fields[key];
 }
@@ -334,7 +339,7 @@ function Suggestions({
   };
 
   const apply = (key: ApplyKey) => {
-    const s = suggestionFor(key, fields);
+    const s = suggestionFor(key, fields, form.getValues("vatTreatment"));
     if (!s) return;
     const opts = { shouldDirty: true, shouldValidate: true };
     switch (key) {
@@ -375,7 +380,7 @@ function Suggestions({
   };
 
   const applicable = (key: ApplyKey) => {
-    const s = suggestionFor(key, fields);
+    const s = suggestionFor(key, fields, treatment);
     return !!s && (key !== "lines" || suggestedLines(fields, treatment).length > 0);
   };
 
@@ -385,12 +390,14 @@ function Suggestions({
   };
 
   // red suggestions (a failed check, a wild guess) are never applied in bulk, only one by one
-  const unsure = (k: ApplyKey) => confidenceLevel(suggestionFor(k, fields)!.confidence) === "low";
+  const unsure = (k: ApplyKey, t = treatment) => confidenceLevel(suggestionFor(k, fields, t)!.confidence) === "low";
 
   const applyAll = (auto = false) => {
-    const open = APPLY_ORDER.filter((k) => applicable(k) && isEmpty(k) && !isSame(k, suggestionFor(k, fields)!.value));
-    const keys = open.filter((k) => !unsure(k));
-    const skipped = open.filter(unsure).map((k) => LABELS[k]);
+    const open = APPLY_ORDER.filter((k) => applicable(k) && isEmpty(k) && !isSame(k, suggestionFor(k, fields, treatment)!.value));
+    // the lines follow the treatment, which is applied first
+    const next = open.includes("vatTreatment") && !unsure("vatTreatment") ? fields.vatTreatment!.value : treatment;
+    const keys = open.filter((k) => !unsure(k, next));
+    const skipped = open.filter((k) => unsure(k, next)).map((k) => LABELS[k]);
     const skippedText = skipped.length ? `Unsicher, bitte einzeln prüfen: ${skipped.join(", ")}.` : "";
     for (const k of keys) apply(k);
     if (keys.length) {
@@ -429,7 +436,7 @@ function Suggestions({
       ) : (
         <div className="divide-y">
           {rows.map((key) => {
-            const s = suggestionFor(key, fields)!;
+            const s = suggestionFor(key, fields, treatment)!;
             const same = isSame(key, s.value);
             const empty = isEmpty(key);
             const cur = current(key);

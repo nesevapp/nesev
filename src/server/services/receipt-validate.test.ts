@@ -138,6 +138,30 @@ describe("suggestedLines", () => {
     expect(suggestedLines({ grossCents: f(12000) }, "none")[0]).toMatchObject({ netCents: 12000, taxRateBp: 0 });
     expect(suggestedLines({}, "domestic")).toEqual([]);
   });
+
+  test("none: the amount payable counts, not the tax rows", () => {
+    const line = (gross: number | undefined, ...rows: [net: number, tax: number][]) =>
+      suggestedLines(
+        {
+          ...(gross == null ? {} : { grossCents: f(gross) }),
+          taxLines: f(rows.map(([netCents, taxCents]) => ({ taxRateBp: 0, netCents, taxCents, grossCents: netCents + taxCents }))),
+        },
+        "none",
+      ).map((l) => [l.netCents, l.taxRateBp, l.taxCents]);
+    // a premium with an insurance tax the rows leave out
+    expect(line(22200, [20000, 0])).toEqual([[22200, 0, 0]]);
+    expect(line(22200, [20000, 2200])).toEqual([[22200, 0, 0]]);
+    expect(line(undefined, [20000, 2200])).toEqual([[22200, 0, 0]]);
+    // credit notes stay negative, whichever of the two has the sign
+    expect(line(-22200, [-20000, 0])).toEqual([[-22200, 0, 0]]);
+    expect(line(22200, [-20000, 0])).toEqual([[-22200, 0, 0]]);
+    expect(line(-22200, [20000, 0])).toEqual([[-22200, 0, 0]]);
+  });
+
+  test("reverse charge with VAT on the receipt: still the net amount", () => {
+    const rc: ReceiptFields = { grossCents: f(36000), taxLines: f([{ taxRateBp: 2000, netCents: 30000, taxCents: 6000, grossCents: 36000 }]) };
+    expect(suggestedLines(rc, "reverse_charge")).toMatchObject([{ netCents: 30000, taxRateBp: 2000, taxCents: 6000 }]);
+  });
 });
 
 describe("mergeFields arithmetic", () => {
