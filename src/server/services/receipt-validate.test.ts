@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import type { ExpenseCategoryKey } from "../../shared/expenses";
 import { type FieldSuggestion, type ReceiptFields, suggestedLines } from "../../shared/receipts";
 import { createTestDb } from "../db/client";
 import { createExpense } from "./expenses";
 import { extractWithRules } from "./receipt-heuristics";
 import { supplierHistory } from "./receipt-pipeline";
 import { mergeFields, validateFields } from "./receipt-validate";
+import type { ExpenseCategoryKey } from "../../shared/expenses";
 
 const f = <T>(value: T, confidence = 0.7, source: FieldSuggestion<T>["source"] = "llm"): FieldSuggestion<T> => ({
   value,
