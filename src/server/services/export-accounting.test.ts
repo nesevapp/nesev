@@ -347,6 +347,15 @@ describe("summary and ZIP", () => {
     expect(s.warnings[0]).toContain("1 unvollständige Ausgabe");
   });
 
+  test("names the expenses whose only receipt is a payment confirmation", () => {
+    const { db, expense } = setup();
+    const [confirmed, , uploaded] = [{}, {}, { attachmentPath: "receipts/2026/a.pdf" }].map((over) => expense("domestic", [{ net: 100 }], over));
+    db.insert(mails).values({ id: 1, storedPath: "receipts/mails/2026/1.eml", sha256: "1", invoiceState: "missing" }).run();
+    db.insert(mailLinks).values([confirmed!, uploaded!].map((e) => ({ mailId: 1, expenseId: e.id }))).run();
+    const { warnings } = accountingExportSummary(db, RANGE, NO_PAYMENTS);
+    expect(warnings).toEqual([`Rechnung fehlt, als Beleg gibt es nur eine Bestätigung per Mail: ${confirmed!.number}.`]);
+  });
+
   test("streamed ZIP: CSVs, README and receipts named by Belegnr", async () => {
     const { db, doc, expense } = setup();
     doc([{ net: 100 }]);
