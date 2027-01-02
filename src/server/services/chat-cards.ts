@@ -193,6 +193,12 @@ const expenseList: Builder = (d) => {
   return withTotal(card, { label: "Summe brutto", cents: cents(d.sumGross) });
 };
 
+const inboxSource = (x: Data): string => {
+  if (x.source !== "mail") return x.source === "folder" ? "Ordner" : "hochgeladen";
+  const sender = x.mails?.[0]?.sender;
+  return sender ? `Mail von ${sender}` : "Mail";
+};
+
 /** list_receipt_inbox: files waiting in the Belege-Eingang */
 const receiptInbox: Builder = (d) => {
   if (!Array.isArray(d.items)) return null;
@@ -203,7 +209,7 @@ const receiptInbox: Builder = (d) => {
       { key: "date", label: "Eingegangen" },
       { key: "source", label: "Quelle" },
     ],
-    row: (x) => ({ file: x.fileName ?? "", date: deDate(x.receivedAt), source: x.source === "folder" ? "Ordner" : "hochgeladen" }),
+    row: (x) => ({ file: x.fileName ?? "", date: deDate(x.receivedAt), source: inboxSource(x) }),
     rowPath: () => "/expenses/inbox",
     count: d.total,
     link: { label: "Belege-Eingang öffnen", path: "/expenses/inbox" },
@@ -277,6 +283,8 @@ const dashboardKpis: Builder = (d) => {
   if (!k || typeof k !== "object" || !k.revenue) return null;
   const previous = (m: unknown) => `Vorjahr ${formatCents(cents(m))}`;
   const overdue = k.overdue?.count ? `, ${k.overdue.count} überfällig` : "";
+  // open invoices are as of today, not a figure of another year
+  const otherYear = typeof d.today === "string" && Number(d.today.slice(0, 4)) !== d.year;
   return {
     kind: "kpis",
     title: `Kennzahlen ${d.year}`,
@@ -284,12 +292,16 @@ const dashboardKpis: Builder = (d) => {
       { label: "Umsatz netto", cents: cents(k.revenue), hint: previous(k.revenuePreviousYear), tone: "revenue" },
       { label: "Ausgaben netto", cents: cents(k.expenses), hint: previous(k.expensesPreviousYear), tone: "expenses" },
       { label: "Ergebnis", cents: cents(k.result), tone: "result" },
-      {
-        label: "Offene Rechnungen",
-        cents: cents(k.openInvoices?.amount),
-        hint: `${k.openInvoices?.count ?? 0} offen${overdue}`,
-        tone: k.overdue?.count ? "negative" : "neutral",
-      },
+      ...(otherYear
+        ? []
+        : [
+            {
+              label: "Offene Rechnungen",
+              cents: cents(k.openInvoices?.amount),
+              hint: `Stand heute: ${k.openInvoices?.count ?? 0} offen${overdue}`,
+              tone: k.overdue?.count ? ("negative" as const) : ("neutral" as const),
+            },
+          ]),
     ],
   };
 };

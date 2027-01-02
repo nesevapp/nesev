@@ -6,13 +6,16 @@ import { useNavigate } from "@tanstack/react-router";
 import { CircleCheck, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { COUNTRY_OPTIONS } from "@shared/countries";
+import { isEuroMissing, originalAmountOf } from "@shared/currency";
 import { todayIso } from "@shared/dates";
 import {
   calcExpenseTotals,
+  changeTreatment,
   defaultVatTreatment,
   expenseTaxCents,
   getExpenseCategory,
   isForeignVatSuspect,
+  isReverseChargeWithoutTax,
   isSelfAssessed,
   netFromGross,
   splitExpenseLines,
@@ -53,6 +56,7 @@ import {
   expensesQuery,
   receiptOriginalUrl,
   receiptUrl,
+  useAcceptMailAsInvoice,
   useCreateExpense,
   useCreateExpenseDrafts,
   useLinkFixedCostPayment,
@@ -67,6 +71,7 @@ import {
   useUploadReceipt,
 } from "@/sdk";
 import { AssetHint, DeductedTwiceHint } from "./components/asset-hint";
+import { CurrencyFields } from "./components/currency-fields";
 import { FixedCostHint } from "./components/fixed-cost-hint";
 import { ExpenseBadges } from "./components/expense-badges";
 import { ExpenseLinesEditor, lineShare, newLine } from "./components/expense-lines-editor";
@@ -87,6 +92,8 @@ export function toFormValues(e: Expense): ExpenseFormValues {
     dueDate: e.dueDate,
     paidAt: e.paidAt,
     vatTreatment: e.vatTreatment,
+    originalCurrency: e.originalCurrency,
+    originalCents: e.originalCents,
     description: e.description,
     notes: e.notes,
     lines: e.lines.map((l) => ({
@@ -111,6 +118,8 @@ export function emptyFormValues(): ExpenseFormValues {
     dueDate: null,
     paidAt: null,
     vatTreatment: "domestic",
+    originalCurrency: null,
+    originalCents: null,
     description: "",
     notes: "",
     lines: [newLine()],
@@ -158,9 +167,12 @@ export function ExpenseEditor({
   onSavedNext,
   initialValues,
   linkTo,
+  fillFromAnalysis,
 }: {
   expense?: Expense;
   onSavedNext: () => void;
+  /** take over the suggestions of the running analysis when they arrive ("Ausgabe aus Mail anlegen") */
+  fillFromAnalysis?: boolean;
   /** prefill for a new expense (e.g. from a Fixkosten payment) */
   initialValues?: ExpenseFormValues;
   /** link the new expense to this scheduled Fixkosten payment on first save */
@@ -176,6 +188,7 @@ export function ExpenseEditor({
   const upload = useUploadReceipt();
   const removeReceipt = useRemoveReceipt();
   const restoreReceipt = useRestoreReceipt();
+  const acceptMail = useAcceptMailAsInvoice();
   const [cropOpen, setCropOpen] = useState(false);
   const markApplied = useMarkAnalysisApplied();
   const [grossMode, setGrossMode, grossFromReceipt] = useGrossMode(expense?.id ?? null);
@@ -197,6 +210,13 @@ export function ExpenseEditor({
     defaultValues: expense ? toFormValues(expense) : (initialValues ?? emptyFormValues()),
   });
   const { control, formState } = form;
+  // The expense may have changed since it was cached (a bank booking set its amount and payment date): show that, or
+  // saving would write the old values back. Entries not saved yet stay.
+  const { isDirty } = formState;
+  useEffect(() => {
+    if (expense && !isDirty) form.reset(toFormValues(expense));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expense, form]);
   const [treatment, lines, issueDate, supplierName] = useWatch({ control, name: ["vatTreatment", "lines", "issueDate", "supplierName"] });
   const [supplierCountry, supplierUid] = useWatch({ control, name: ["supplierCountry", "supplierUid"] });
   const foreignVat = isForeignVatSuspect({ vatTreatment: treatment, supplierCountry: supplierCountry ?? "", supplierUid }, (lines ?? []).some((l) => !!l.taxCents));
@@ -224,12 +244,20 @@ export function ExpenseEditor({
 
   const busy = create.isPending || update.isPending || remove.isPending || upload.isPending;
 
-  /** Switch treatment and adapt line rates/taxes ("none" has no VAT; `keepTotal`: what was paid stays, the VAT becomes cost). */
+  /**
+   * Switch treatment and adapt line rates/taxes ("none" has no VAT; `keepTotal`: what was paid stays, the VAT becomes cost).
+   * For a receipt in a foreign currency the amount payable always stays: it is what the bank debited.
+   */
   const applyTreatment = (next: VatTreatment, keepTotal = grossMode) => {
     const prev = form.getValues("vatTreatment");
     if (prev === next) return;
     form.setValue("vatTreatment", next, { shouldDirty: true });
     const current = form.getValues("lines");
+    const [originalCurrency, originalCents] = form.getValues(["originalCurrency", "originalCents"]);
+    if (originalAmountOf({ originalCurrency, originalCents })) {
+      form.setValue("lines", changeTreatment(current, prev, next), { shouldDirty: true });
+      return;
+    }
     if (next === "none") {
       current.forEach((l, i) => {
         if (keepTotal && !isSelfAssessed(prev)) form.setValue(`lines.${i}.netCents`, (l.netCents || 0) + (l.taxCents || 0), { shouldDirty: true });
@@ -249,6 +277,15 @@ export function ExpenseEditor({
     }
   };
 
+  // VAT charged by the supplier that is deducted: needs an invoice
+  const deductsVat = treatment === "domestic" && !smallBusiness && (lines ?? []).some((l) => l.taxCents && (l.deductibleBp ?? 10000) && lineShare(l));
+  const untaxed = (lines ?? []).some((l) => isReverseChargeWithoutTax(treatment, l));
+  const taxReverseCharge = () =>
+    form.getValues("lines").forEach((l, i) => {
+      if (!isReverseChargeWithoutTax(treatment, l)) return;
+      form.setValue(`lines.${i}`, { ...l, taxRateBp: 2000, taxCents: expenseTaxCents(l.netCents, 2000) }, { shouldDirty: true });
+    });
+
   const deriveTreatment = () => {
     if (treatmentTouched.current) return;
     applyTreatment(defaultVatTreatment(form.getValues("supplierCountry"), form.getValues("supplierUid")));
@@ -258,6 +295,12 @@ export function ExpenseEditor({
     new Promise((resolve) => {
       void form.handleSubmit(
         async (values) => {
+          if (values.originalCurrency && !values.originalCents) {
+            form.setError("originalCents", { message: "Betrag fehlt" }, { shouldFocus: true });
+            toast.error("Bitte Eingaben prüfen");
+            resolve(null);
+            return;
+          }
           try {
             let saved = expense
               ? await update.mutateAsync({ id: expense.id, json: values })
@@ -278,6 +321,9 @@ export function ExpenseEditor({
               }
             }
             form.reset(toFormValues(saved));
+            // the expense was matched before its foreign amount was entered as such: the server took the debited amount
+            if (isEuroMissing({ ...values, grossCents: calcExpenseTotals(values.lines, values.vatTreatment).grossCents }) && !saved.euroMissing)
+              toast.info(`Euro-Betrag aus der zugeordneten Bankbuchung übernommen: ${formatCents(saved.grossCents)}`);
             if (applied) {
               markApplied.mutate(applied.analysisId);
               setApplied(null);
@@ -424,10 +470,14 @@ export function ExpenseEditor({
         <div className="flex min-w-0 flex-col gap-3 lg:sticky lg:top-6 lg:h-[calc(100vh-10rem)] lg:self-start">
           <ReceiptPane
             receipt={receipt}
+            mails={expense?.mails}
+            invoiceMissing={expense?.invoiceMissing}
+            deductsVat={deductsVat}
+            onMailOk={() => expense && acceptMail.mutate(expense.mails.map((m) => m.id), { onError: (err) => toast.error(apiErrorMessage(err)) })}
             onFile={onFile}
             onRemove={onRemoveReceipt}
             crop={crop}
-            busy={upload.isPending || removeReceipt.isPending || restoreReceipt.isPending || createDraft.isPending}
+            busy={upload.isPending || acceptMail.isPending || removeReceipt.isPending || restoreReceipt.isPending || createDraft.isPending}
             className="min-h-0 flex-1"
           />
           {pendingFile && (
@@ -439,8 +489,9 @@ export function ExpenseEditor({
           {expense && (
             <AnalysisPanel
               expenseId={expense.id}
-              hasReceipt={!!expense.attachmentPath && !pendingFile}
-              className="max-h-[55%] shrink-0"
+              hasReceipt={(!!expense.attachmentPath || expense.mails.length > 0) && !pendingFile}
+              autoFill={fillFromAnalysis}
+              className={cn("shrink-0", receipt || !expense.mails.length ? "max-h-[55%]" : "max-h-[65%]")}
               target={{
                 form,
                 applyTreatment: (t) => {
@@ -593,6 +644,20 @@ export function ExpenseEditor({
                     {smallBusiness && treatment === "ig_acquisition" && (
                       <p className="rounded-md border border-info-border bg-info-muted px-3 py-2 text-xs">{ACQUISITION_THRESHOLD_HINT}</p>
                     )}
+                    {untaxed && (
+                      <div className="space-y-2 rounded-md border border-warning-border bg-warning-muted px-3 py-2 text-xs text-warning">
+                        <p>
+                          Bei den Positionen fehlt die USt. Auf der Rechnung stehen zwar 0 %, bei Reverse Charge schuldest aber du die
+                          österreichische Steuer, meist 20 %.
+                          {!smallBusiness && " Du ziehst sie im selben Schritt als Vorsteuer wieder ab, soweit die Ausgabe abzugsfähig ist."} Ist
+                          die Leistung in Österreich steuerfrei oder liegt ihr Leistungsort im Ausland (z. B. Hotel, Restaurant oder
+                          Taxi dort), passt „{VAT_TREATMENT_LABELS.none}“.
+                        </p>
+                        <Button type="button" variant="outline" size="sm" className="text-foreground" onClick={taxReverseCharge}>
+                          20 % USt. einsetzen
+                        </Button>
+                      </div>
+                    )}
                     {foreignVat && (
                       <div className="space-y-2 rounded-md border border-warning-border bg-warning-muted px-3 py-2 text-xs text-warning">
                         <p>
@@ -628,6 +693,7 @@ export function ExpenseEditor({
                   </FormItem>
                 )}
               />
+              <CurrencyFields form={form} treatment={treatment} className={hl("originalAmount")} />
               <FixedCostHint expenseId={expense?.id ?? null} pending={expense ? undefined : linkTo} />
             </section>
 

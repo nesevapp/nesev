@@ -5,6 +5,7 @@
 // Results are suggestions only; the editor fills fields on request and nothing is saved until the user saves.
 //
 // Pipeline per receipt (first step that yields good text wins):
+//   mail      text of the stored mail, if the mail itself is the receipt
 //   xml       embedded ZUGFeRD / Factur-X / XRechnung invoice in the PDF → exact fields, no model
 //   pdf_text  PDF text layer
 //   vision    Apple Vision OCR (macOS helper) of images / scanned PDFs
@@ -13,6 +14,7 @@
 // covers the case that the model can't run. The model runs in a llama.cpp `llama-server` that nesev starts
 // itself for a batch and stops again. Validation (sums, rates, UID, IBAN, dates) happens in code.
 
+import type { OriginalAmount } from "./currency";
 import {
   EXPENSE_CATEGORY_KEYS,
   type ExpenseCategoryKey,
@@ -26,10 +28,11 @@ import {
 export const ANALYSIS_STATUSES = ["queued", "running", "done", "failed", "cancelled"] as const;
 export type AnalysisStatus = (typeof ANALYSIS_STATUSES)[number];
 
-export const TEXT_SOURCES = ["xml", "pdf_text", "vision", "tesseract"] as const;
+export const TEXT_SOURCES = ["mail", "xml", "pdf_text", "vision", "tesseract"] as const;
 export type TextSource = (typeof TEXT_SOURCES)[number];
 
 export const TEXT_SOURCE_LABELS: Record<TextSource, string> = {
+  mail: "Mailtext",
   xml: "E-Rechnung (XML im PDF)",
   pdf_text: "PDF-Textebene",
   vision: "Apple Vision OCR",
@@ -119,6 +122,8 @@ export interface ReceiptFields {
   dueDate?: FieldSuggestion<string>;
   /** ISO 4217, e.g. "EUR" */
   currency?: FieldSuggestion<string>;
+  /** receipt in a foreign currency: its total; grossCents and taxLines (always euros) are then left out */
+  originalAmount?: FieldSuggestion<OriginalAmount>;
   grossCents?: FieldSuggestion<number>;
   iban?: FieldSuggestion<string>;
   description?: FieldSuggestion<string>;
@@ -156,6 +161,7 @@ export const RECEIPT_FIELD_LABELS: Record<ReceiptFieldKey, string> = {
   issueDate: "Rechnungsdatum",
   dueDate: "Fällig am",
   currency: "Währung",
+  originalAmount: "Betrag laut Beleg",
   grossCents: "Gesamtbetrag",
   iban: "IBAN",
   description: "Beschreibung",
@@ -164,6 +170,18 @@ export const RECEIPT_FIELD_LABELS: Record<ReceiptFieldKey, string> = {
   taxLines: "Steueraufteilung",
   amountBasis: "Eingabe",
 };
+
+/**
+ * Amounts in a foreign currency must never be taken for euros: they become `originalAmount`. Also applied to results
+ * stored before that field existed.
+ */
+export function separateOriginalAmount(fields: ReceiptFields): ReceiptFields {
+  const { currency, grossCents, taxLines, amountBasis: _basis, ...rest } = fields;
+  if (!currency || currency.value === "EUR" || !(grossCents || taxLines)) return fields;
+  const total = grossCents ?? { ...taxLines!, value: taxLines!.value.reduce((s, r) => s + r.grossCents, 0) };
+  const originalAmount = { ...total, value: { currency: currency.value, cents: total.value }, confidence: Math.min(currency.confidence, total.confidence) };
+  return { ...rest, currency, ...(total.value ? { originalAmount } : {}) };
+}
 
 export const AMOUNT_BASIS_LABELS: Record<AmountBasis, string> = {
   gross: "Brutto (Preise inkl. USt)",
@@ -204,11 +222,41 @@ export function confidenceLevel(confidence: number): ConfidenceLevel {
   return confidence >= 0.8 ? "high" : confidence >= 0.5 ? "medium" : "low";
 }
 
+/** insurance tax (11 %) plus fire tax (8 %), or a VAT shown next to net rows */
+const MAX_SURCHARGE = 0.2;
+const INSURANCE_TAX = 0.11;
+
+/**
+ * Amount to enter for a receipt without VAT. The rows leave out a tax that isn't VAT (insurance tax), so a total that
+ * is larger by such a surcharge counts. Any other total that isn't the rows' sum may be what is left after a deposit or
+ * the cash tendered: then the rows count, with a low confidence so that it is never applied in bulk.
+ */
+export function payableWithoutVat(fields: ReceiptFields): FieldSuggestion<number> | undefined {
+  const { grossCents: total, taxLines } = fields;
+  const rows = taxLines?.value ?? [];
+  const sum = rows.reduce((s, r) => s + r.grossCents, 0);
+  if (!taxLines || !sum) return total;
+  if (!total?.value) return { ...taxLines, value: sum };
+
+  const [payable, listed] = [Math.abs(total.value), Math.abs(sum)];
+  const agree = Math.abs(payable - listed) <= 2 * rows.length;
+  const over = payable - listed;
+  // a multiple of 5 € may be cash tendered, unless it is exactly the usual insurance tax
+  const surcharge = over > 0 && over <= listed * MAX_SURCHARGE + 2 && (payable % 500 !== 0 || Math.abs(over - listed * INSURANCE_TAX) <= 1);
+  const low = Math.min(taxLines.confidence, total.confidence, 0.45);
+  if (!agree && !surcharge) return { ...taxLines, value: sum, confidence: low };
+  // a credit note may print its total without the minus
+  const value = total.value < 0 || sum < 0 ? -payable : payable;
+  const s = agree ? taxLines : total;
+  return { ...s, value, ...(total.value < 0 !== sum < 0 ? { confidence: low } : {}) };
+}
+
 /**
  * Expense lines for the suggested tax breakdown: one line per rate with the suggested category.
  * Self-assessed treatments (reverse charge / ig. Erwerb): the receipt shows no VAT, so a 0 % row becomes
  * the Austrian standard rate with the self-assessed tax. Without a breakdown, the gross total becomes one
- * line at 20 % (or 0 % for "none").
+ * line at 20 %. "none": one 0 % line, see payableWithoutVat. Foreign currency: one line without an amount, the euros
+ * come later.
  */
 export function suggestedLines(
   fields: ReceiptFields,
@@ -227,8 +275,9 @@ export function suggestedLines(
     deductibleBp,
   });
 
+  if (fields.originalAmount) return [toLine(0, treatment === "none" ? 0 : 2000, 0)];
   if (treatment === "none") {
-    const total = rows.length ? rows.reduce((s, r) => s + r.grossCents, 0) : (fields.grossCents?.value ?? 0);
+    const total = payableWithoutVat(fields)?.value;
     return total ? [toLine(total, 0, 0)] : [];
   }
   if (isSelfAssessed(treatment)) {

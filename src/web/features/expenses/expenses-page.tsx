@@ -11,8 +11,9 @@ import {
   tableFeatures,
   useTable,
 } from "@tanstack/react-table";
-import { ArrowDown, ArrowUp, Check, Circle, FileText, Image, Loader2, Plus, Search, Upload, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Circle, FileText, Image, Loader2, Mail, Plus, Search, Upload, X } from "lucide-react";
 import { toast } from "sonner";
+import { formatOriginal, originalAmountOf } from "@shared/currency";
 import { formatDate, todayIso } from "@shared/dates";
 import { categoryLabel, VAT_TREATMENT_SHORT_LABELS } from "@shared/expenses";
 import { formatBp, formatCents } from "@shared/money";
@@ -41,9 +42,10 @@ import {
   useSetExpensePaid,
 } from "@/sdk";
 import { CategoryOptions } from "./components/category-select";
-import { IncompleteBadge } from "./components/expense-badges";
+import { EuroMissingBadge, InvoiceMissingBadge, IncompleteBadge } from "./components/expense-badges";
 import { ExpenseMonthChart } from "./components/expense-month-chart";
 import { DropOverlay, pickReceiptFiles, splitReceiptFiles, useWindowFileDrag } from "./components/file-drop";
+import { receiptRank, receiptType } from "./expense-receipt";
 
 const ALL = "all";
 const RIGHT = new Set(["netCents", "taxCents", "grossCents"]);
@@ -89,7 +91,8 @@ const COLUMNS = col.columns([
             <span className="truncate">
               {e.supplierName || <span className="text-muted-foreground">{e.attachmentName || "Ohne Lieferant"}</span>}
             </span>
-            {e.incomplete && <IncompleteBadge className="shrink-0" />}
+            {e.incomplete ? <IncompleteBadge className="shrink-0" /> : e.euroMissing && <EuroMissingBadge className="shrink-0" />}
+            {e.invoiceMissing && <InvoiceMissingBadge className="shrink-0" />}
           </div>
           {(e.description || e.vatTreatment !== "domestic" || e.minBusinessShareBp < 10000) && (
             <div className="truncate text-xs text-muted-foreground">
@@ -123,14 +126,27 @@ const COLUMNS = col.columns([
   }),
   col.accessor("netCents", { header: "Netto", sortFn: "basic", cell: (info) => money(info.getValue()) }),
   col.accessor("taxCents", { header: "USt.", sortFn: "basic", cell: (info) => money(info.getValue()) }),
-  col.accessor("grossCents", { header: "Brutto", sortFn: "basic", cell: (info) => money(info.getValue()) }),
+  col.accessor("grossCents", {
+    header: "Brutto",
+    sortFn: "basic",
+    cell: ({ row }) => {
+      const original = originalAmountOf(row.original);
+      if (!original) return money(row.original.grossCents);
+      return (
+        <div className="tabular">
+          {!row.original.euroMissing && formatCents(row.original.grossCents)}
+          <div className="text-xs whitespace-nowrap text-muted-foreground">{formatOriginal(original)}</div>
+        </div>
+      );
+    },
+  }),
   col.accessor((e) => e.paidAt ?? "", {
     id: "paid",
     header: "Bezahlt",
     sortFn: "text",
     cell: ({ row }) => <PaidToggle expense={row.original} />,
   }),
-  col.accessor((e) => (e.attachmentPath ? 1 : 0), {
+  col.accessor(receiptRank, {
     id: "attachment",
     header: "Beleg",
     sortFn: "basic",
@@ -178,6 +194,14 @@ function PaidToggle({ expense }: { expense: ExpenseListItem }) {
 }
 
 function ReceiptLink({ expense }: { expense: ExpenseListItem }) {
+  if (receiptType(expense) === "mail") {
+    // no link: the list doesn't know which mail, a click opens the expense
+    return (
+      <span title="Beleg: E-Mail" className="inline-flex size-6 items-center justify-center text-muted-foreground">
+        <Mail className="size-4" role="img" aria-label="Beleg: E-Mail" />
+      </span>
+    );
+  }
   const url = receiptUrl(expense);
   if (!url) return <span className="text-muted-foreground/50">–</span>;
   const Icon = expense.attachmentPath?.endsWith(".pdf") ? FileText : Image;
@@ -333,6 +357,8 @@ export function ExpensesPage({
             <SelectItem value="open">Offen</SelectItem>
             <SelectItem value="paid">Bezahlt</SelectItem>
             <SelectItem value="incomplete">Unvollständig</SelectItem>
+            <SelectItem value="euro_missing">Euro-Betrag fehlt</SelectItem>
+            <SelectItem value="invoice_missing">Rechnung fehlt</SelectItem>
           </SelectContent>
         </Select>
         <Select

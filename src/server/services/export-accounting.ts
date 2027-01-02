@@ -1,5 +1,5 @@
 import { extname, isAbsolute, relative, resolve } from "node:path";
-import { and, asc, between, eq, inArray, isNotNull, ne } from "drizzle-orm";
+import { and, asc, between, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { Zip, ZipDeflate, ZipPassThrough } from "fflate";
 import {
   type AccountingExportSettings,
@@ -8,6 +8,7 @@ import {
   resolveAccountingExportSettings,
   revenueAccountKey,
 } from "../../shared/accounting-export";
+import { formatOriginal, isEuroMissing, originalAmountOf } from "../../shared/currency";
 import { formatDate } from "../../shared/dates";
 import { DOCUMENT_TYPE_LABELS } from "../../shared/documents";
 import { categoryLabel, deductibleTaxCents, type ExpenseCategoryKey, expensePrivateCents, getExpenseCategory, isCapitalized, VAT_TREATMENT_SHORT_LABELS, type VatTreatment } from "../../shared/expenses";
@@ -16,10 +17,11 @@ import { formatClientNumber } from "../../shared/schemas/client";
 import { isEuCountry, TAX_MODE_LABELS, type TaxMode } from "../../shared/tax";
 import { calcTotals } from "../../shared/totals";
 import type { DbOrTx } from "../db/client";
-import { bankMatches, bankTransactions, clients, documentItems, documents, expenseLines, expenses, settings } from "../db/schema";
+import { bankMatches, bankTransactions, clients, documentItems, documents, expenseLines, expenses, mailLinks, mails, settings } from "../db/schema";
 import { DATA_DIR } from "../lib/paths";
 import { csvAmount, csvRate, type ExportRange, listExportDocuments, neutralizeFormula, rangeLabel, toCsv } from "./export";
 import { type AssetSale, loadAssetSales } from "./asset-sales";
+import { invoiceMissingSql } from "./mails";
 import { documentPdfFileName, ImportedPdfMissingError, renderDocumentPdfWith } from "./pdf";
 import { getSettings } from "./settings";
 import { loadTaxStatus } from "./tax-status";
@@ -99,9 +101,10 @@ interface ExpenseRow {
     /** Privatanteil (Privatentnahme): expensePrivateCents (for anlagen lines: the private part of the VAT) */
     privateCents: number;
   }[];
-  /** file name inside belege/, null without receipt */
+  /** the receipt named in the CSVs: file name inside belege/, null without receipt */
   fileName: string | null;
-  attachmentPath: string | null;
+  /** the attachment, or without one all linked mails (.eml): `path` in the data dir → `fileName` inside belege/ */
+  files: { path: string; fileName: string }[];
 }
 
 interface PaymentRow {
@@ -151,19 +154,38 @@ function loadDocs(db: DbOrTx, range: ExportRange): DocRow[] {
   });
 }
 
+/** Paths of the stored mails per expense, the oldest first. */
+function loadMailPaths(db: DbOrTx, expenseIds: number[]): Map<number, string[]> {
+  const paths = new Map<number, string[]>();
+  const rows = db
+    .select({ expenseId: mailLinks.expenseId, path: mails.storedPath })
+    .from(mailLinks)
+    .innerJoin(mails, eq(mails.id, mailLinks.mailId))
+    .where(inArray(mailLinks.expenseId, expenseIds))
+    .orderBy(asc(mails.id))
+    .all();
+  for (const { expenseId, path } of rows) paths.set(expenseId!, [...(paths.get(expenseId!) ?? []), path]);
+  return paths;
+}
+
 function loadExpenses(db: DbOrTx, range: ExportRange, status: TaxStatusTimeline): ExpenseRow[] {
   const rows = db.select().from(expenses).where(between(expenses.issueDate, range.from, range.to)).orderBy(asc(expenses.issueDate), asc(expenses.id)).all();
   if (rows.length === 0) return [];
   const lines = db.select().from(expenseLines).where(inArray(expenseLines.expenseId, rows.map((r) => r.id))).all();
   const byExpense = new Map<number, typeof lines>();
   for (const l of lines) byExpense.set(l.expenseId, [...(byExpense.get(l.expenseId) ?? []), l]);
+  const mailPaths = loadMailPaths(db, rows.filter((r) => !r.attachmentPath).map((r) => r.id));
   const out: ExpenseRow[] = [];
   for (const e of rows) {
     const ls = (byExpense.get(e.id) ?? []).sort((a, b) => a.position - b.position);
-    if (ls.length === 0) continue; // incomplete draft receipt
+    if (ls.length === 0 || isEuroMissing(e)) continue; // incomplete draft receipt, or no euro amount yet
     const treatment = e.vatTreatment as VatTreatment;
     const number = e.number || `ER-${e.id}`;
     const smallBusiness = status.smallBusinessAt(e.issueDate);
+    const stem = safeFileName(number);
+    const files = e.attachmentPath
+      ? [{ path: e.attachmentPath, fileName: `${stem}${extname(e.attachmentPath).toLowerCase() || ".pdf"}` }]
+      : (mailPaths.get(e.id) ?? []).map((path, i) => ({ path, fileName: `${stem}${i ? `_${i + 1}` : ""}.eml` }));
     out.push({
       id: e.id,
       number,
@@ -188,8 +210,8 @@ function loadExpenses(db: DbOrTx, range: ExportRange, status: TaxStatusTimeline)
           privateCents: expensePrivateCents({ ...l, taxCents }, treatment, smallBusiness),
         };
       }),
-      fileName: e.attachmentPath ? `${safeFileName(number)}${extname(e.attachmentPath).toLowerCase() || ".pdf"}` : null,
-      attachmentPath: e.attachmentPath,
+      fileName: files[0]?.fileName ?? null,
+      files,
     });
   }
   return out;
@@ -688,7 +710,7 @@ export interface AccountingExportSummary {
   expenses: number;
   payments: number;
   bookings: number;
-  /** expenses without an attached receipt */
+  /** expenses without a receipt (attachment or linked mail) */
   missingReceipts: string[];
   warnings: string[];
 }
@@ -711,13 +733,24 @@ function assetSaleWarnings(db: DbOrTx, sales: AssetSale[]): string[] {
 export function accountingExportSummary(db: DbOrTx, range: ExportRange, options: AccountingExportOptions): AccountingExportSummary {
   const l = load(db, range, options);
   const warnings: string[] = [];
-  const incomplete = db
-    .select({ id: expenses.id })
+  const left = db
+    .select()
     .from(expenses)
     .where(between(expenses.issueDate, range.from, range.to))
     .all()
-    .filter((e) => !l.expenses.some((x) => x.id === e.id)).length;
+    .filter((e) => !l.expenses.some((x) => x.id === e.id));
+  const euroMissing = left.filter(isEuroMissing);
+  const incomplete = left.length - euroMissing.length;
+  if (euroMissing.length)
+    warnings.push(`Euro-Betrag fehlt, nicht enthalten: ${euroMissing.map((e) => `${e.number || e.supplierName} (${formatOriginal(originalAmountOf(e)!)})`).join(", ")}.`);
   if (incomplete) warnings.push(`${incomplete} unvollständige ${incomplete === 1 ? "Ausgabe" : "Ausgaben"} (ohne Positionen) nicht enthalten.`);
+  const invoiceMissing = db
+    .select({ id: expenses.id })
+    .from(expenses)
+    .where(and(between(expenses.issueDate, range.from, range.to), sql`${invoiceMissingSql}`))
+    .all();
+  const withoutInvoice = l.expenses.filter((e) => invoiceMissing.some((x) => x.id === e.id));
+  if (withoutInvoice.length) warnings.push(`Rechnung fehlt, als Beleg gibt es nur eine Bestätigung per Mail: ${withoutInvoice.map((e) => e.number).join(", ")}.`);
   for (const d of l.docs) {
     if (d.taxMode === "EU_REVERSE_CHARGE" && !d.clientUid.trim()) warnings.push(`${d.number}: Reverse Charge ohne UID des Kunden.`);
   }
@@ -747,6 +780,8 @@ Inhalt:
   belege.csv          Dieselben Belege ohne Kontonummern (z.B. für RZL oder Excel), UTF-8.
   belege/             PDFs der Rechnungen/Gutschriften und die Belege der Ausgaben, benannt nach der
                       Belegnummer (Spalte „extbelegnr“ bzw. „Belegnr“, Spalte „dokument“ in der BMD-Datei).
+                      Kam ein Beleg nur als E-Mail, liegt die unveränderte Mail bei (.eml, öffnet jedes
+                      Mailprogramm); weitere Mails zum selben Beleg enden auf _2, _3 usw.
 
 Hinweise:
   - Das BMD-Format ist nach öffentlichen Beschreibungen der BMD-Schnittstelle umgesetzt und nicht gegen
@@ -780,7 +815,7 @@ function safeFileName(s: string): string {
 }
 
 /**
- * ZIP stream: buchungen-bmd.csv, belege.csv, LIESMICH.txt and belege/<Belegnr>.<ext>. Files are added one by one,
+ * ZIP stream: buchungen-bmd.csv, belege.csv, LIESMICH.txt and belege/<Belegnr>.<ext> (a receipt that is a mail: .eml). Files are added one by one,
  * so memory stays at about one receipt at a time. Missing invoice PDFs are rendered on the fly.
  */
 export function accountingZipStream(
@@ -820,9 +855,10 @@ export function accountingZipStream(
           if (bytes) add(`belege/${d.fileName}`, bytes, false);
         }
         for (const e of l.expenses) {
-          if (!e.fileName) continue;
-          const bytes = await readFile(e.attachmentPath);
-          if (bytes) add(`belege/${e.fileName}`, bytes, false);
+          for (const f of e.files) {
+            const bytes = await readFile(f.path);
+            if (bytes) add(`belege/${f.fileName}`, bytes, false);
+          }
         }
         zip.end();
       } catch (err) {

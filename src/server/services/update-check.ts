@@ -1,10 +1,11 @@
 import { compareVersions, isCompiled, VERSION } from "../../cli/version";
 import { readConfig, writeConfig } from "../lib/data-location";
 
-// "Is there a newer nesev?" – the only request nesev makes on its own. On by default, switchable in the setup and in
-// Einstellungen → Export & Backup ("updateCheck" in the per-user config file), off with NESEV_UPDATE_CHECK=0. It reads
-// the latest published GitHub release (tag, link, notes) at most once a day, only when the web app asks, and sends
-// nothing but the request itself. Errors (offline, rate limit) just mean "no information".
+// "Is there a newer nesev?" – the only request nesev makes on its own, unless the user has set up fetching mails
+// (services/mail-inbox.ts). On by default, switchable in the setup and in Einstellungen → Export & Backup ("updateCheck"
+// in the per-user config file), off with NESEV_UPDATE_CHECK=0. It reads the latest published GitHub release (tag, link,
+// notes) at most once a day, only when the web app asks, and sends nothing but the request itself. Errors (offline, rate
+// limit) just mean "no information".
 
 export const LATEST_RELEASE_API = "https://api.github.com/repos/nesevapp/nesev/releases/latest";
 const DAY_MS = 24 * 60 * 60 * 1000;

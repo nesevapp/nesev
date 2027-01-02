@@ -42,6 +42,14 @@ export const expenseFormSchema = z.object({
   /** date fully paid, null = open */
   paidAt: isoDate().nullable(),
   vatTreatment: z.enum(VAT_TREATMENTS),
+  /** receipt in a foreign currency: ISO 4217 code and the amount payable as printed (hundredths); null = euros */
+  originalCurrency: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z]{3}$/, "Währungscode (3 Buchstaben)")
+    .nullable(),
+  originalCents: z.number().int().nullable(),
   description: text(500),
   notes: z.string().max(5000),
   lines: z.array(expenseLineSchema).max(200),
@@ -70,7 +78,7 @@ export const receiptCropSchema = z.object({
   enhance: z.boolean().default(false),
 });
 
-export const EXPENSE_STATUS_FILTERS = ["open", "paid", "incomplete"] as const;
+export const EXPENSE_STATUS_FILTERS = ["open", "paid", "incomplete", "euro_missing", "invoice_missing"] as const;
 export const EXPENSE_ATTACHMENT_FILTERS = ["with", "without"] as const;
 
 export const expenseListQuerySchema = z.object({

@@ -23,12 +23,27 @@ To keep that safe:
 - Every response carries `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and same-origin framing
   only; HTML pages (the built SPA) get a Content Security Policy (scripts only from nesev itself, no plugins, no
   foreign frames or form targets). Files from the data folder (logos, receipts) are served with nosniff, and SVG/XML/HTML
-  files additionally in a CSP sandbox, so an uploaded file can't run script in nesev's origin.
+  files and mails additionally in a CSP sandbox, so an uploaded file can't run script in nesev's origin.
 - Logo uploads are typed by their content, not the browser's MIME type. SVG logos must be plain vector graphics:
   scripts, event handlers, `javascript:` links, HTML content and references to outside files are refused.
 - Imported files (bank statements, e-invoices, receipts) are untrusted input: upload sizes are capped before
   parsing, embedded PDF files are inflated with a size cap, and CSV exports neutralize cell values that a
   spreadsheet would run as a formula (`=`, `+`, `-`, `@` at the start get a leading `'`).
+- **Receipts by e-mail** are off until you set them up. nesev then connects to your IMAP server, only with TLS on port
+  993 and a valid certificate. It only reads the mailbox (`EXAMINE`, `BODY.PEEK`): nothing is marked as read, moved or
+  deleted.
+  - Use an app password if your provider offers one, not your main password. nesev keeps it in the password store of
+    your system (macOS: keychain), never in the database, backups, logs or API answers, and sends a saved password only
+    to the server it was saved for. Other programs running under your user account may still be able to get at it: on
+    macOS, nesev reads it with `/usr/bin/security`, and so can they.
+  - Whoever can mail you can put files into the Belege-Eingang, if the mail ends up in the folder nesev reads. Files are
+    checked by content and limited in size and number; nothing is analysed or booked without you. Look at a receipt
+    before you turn it into an expense or pay it.
+  - The backup ZIP contains the stored mail copies. Its database, like the daily snapshots, holds the server, user name,
+    folder, the list of mails to check (also those you are done with), and sender and subject of these and the stored
+    mails, but not the password.
+  - Stored mails are shown as plain text or in a sandboxed frame with its own Content Security Policy: no scripts, no
+    requests (images from the internet stay off), no links. The `.eml` download is the unchanged original.
 - The in-app assistant is a small local model that reads untrusted text (receipts, client data). It can't do anything
   the API can't, and every tool that changes existing records (finalize, payments, bank matching, record and draft
   updates) runs only after a click on a confirmation card that names the change. It has no access to local files.

@@ -3,6 +3,7 @@ import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, sep } from "node:path";
 import { z } from "zod";
+import { sniffReceiptType } from "../../server/lib/receipt-type";
 import {
   defaultVatTreatment,
   EXPENSE_CATEGORY_KEYS,
@@ -17,7 +18,7 @@ import {
 } from "../../shared/expenses";
 import { ApiError, call, idParam } from "../api";
 import { euroAmount, isoDate } from "../format";
-import { CATEGORY_HINT, taxRateBp, taxRateInput } from "../inputs";
+import { CATEGORY_HINT, originalAmountInput, originalCurrencyInput, taxRateBp, taxRateInput } from "../inputs";
 import { CREATES, defineTool, type ToolContext, ToolError } from "../tool";
 import { expenseDetail, ExpenseDetail } from "./expenses";
 
@@ -25,16 +26,6 @@ import { expenseDetail, ExpenseDetail } from "./expenses";
 // and the link to a scheduled Fixkosten payment.
 
 const MIME_BY_EXT: Record<string, string> = Object.fromEntries(Object.entries(RECEIPT_MIME_TYPES).map(([mime, ext]) => [ext, mime]));
-
-/** first bytes of the accepted receipt types */
-function sniff(bytes: Uint8Array): string | null {
-  const ascii = (from: number, to: number) => String.fromCharCode(...bytes.slice(from, to));
-  if (ascii(0, 4) === "%PDF") return "pdf";
-  if (bytes[0] === 0x89 && ascii(1, 4) === "PNG") return "png";
-  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpg";
-  if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "webp";
-  return null;
-}
 
 /**
  * Reads and checks a local receipt file like the UI does (PDF/JPG/PNG/WebP by content, ≤ 20 MB, not empty). Only
@@ -56,7 +47,7 @@ export async function readReceiptFile(path: string, home = homedir()): Promise<F
   const ext = extRaw === "jpeg" ? "jpg" : extRaw;
   if (!MIME_BY_EXT[ext]) throw new ToolError("Nur PDF, JPG, PNG oder WebP erlaubt");
   const bytes = new Uint8Array(await Bun.file(real).arrayBuffer());
-  const actual = sniff(bytes);
+  const actual = sniffReceiptType(bytes);
   if (actual !== ext) throw new ToolError(`Der Inhalt von ${basename(full)} ist kein gültiges ${ext.toUpperCase()}`);
   return new File([bytes], basename(full), { type: MIME_BY_EXT[ext] });
 }
@@ -87,12 +78,14 @@ export function registerExpenseWriteTools(server: McpServer, ctx: ToolContext) {
     vatTreatment: z.enum(VAT_TREATMENTS).optional().describe("default from country/UID"),
     description: z.string().trim().max(500).optional().describe("short, e.g. 'Internet Oktober'"),
     notes: z.string().max(5000).optional(),
+    originalCurrency: originalCurrencyInput.optional(),
+    originalAmount: originalAmountInput.optional(),
     lines: z
       .array(
         z.object({
           category: z.enum(EXPENSE_CATEGORY_KEYS).describe(`EAR category key. ${CATEGORY_HINT}`),
           description: z.string().trim().max(500).optional(),
-          net: euroAmount.optional().describe("net amount in euros (give net or gross)"),
+          net: euroAmount.optional().describe("net amount in euros (give net or gross; neither if only originalAmount is known)"),
           gross: euroAmount.optional().describe("gross amount in euros incl. VAT (give net or gross)"),
           taxRate: taxRateInput.default(20),
           tax: euroAmount.optional().describe("VAT in euros as printed on the receipt; default computed"),
@@ -124,7 +117,7 @@ export function registerExpenseWriteTools(server: McpServer, ctx: ToolContext) {
         "net = amount payable) and the " +
         "deductible share in % (default by category: 100, cars 0) and the business share in % (businessPercent, default 100; the private " +
         "part is no Betriebsausgabe and its VAT isn't deductible). VAT treatment defaults from supplier country and UID like in the UI " +
-        "(AT → domestic, EU with UID → reverse_charge, non-EU → reverse_charge). paidAt marks it paid. Optional: " +
+        "(AT → domestic, EU with UID → reverse_charge, non-EU → reverse_charge). paidAt marks it paid. Receipt in a foreign currency: originalCurrency + originalAmount, never as euros; leave net/gross out while the euro amount is unknown. Optional: " +
         (ctx.inServer ? "" : "receiptPath = absolute path of a local PDF/JPG/PNG/WebP (≤ 20 MB, inside the user's home folder) that is attached as the receipt; ") +
         "fixedCostId + fixedCostSlot link it to a scheduled Fixkosten payment (see list_fixed_costs). Receipt analysis " +
         "(OCR) is never started automatically; use queue_receipt_analysis for that.",
@@ -132,7 +125,7 @@ export function registerExpenseWriteTools(server: McpServer, ctx: ToolContext) {
       output: ExpenseDetail,
       annotations: CREATES,
     },
-    async ({ lines, receiptPath, fixedCostId, fixedCostSlot, ...fields }) => {
+    async ({ lines, receiptPath, fixedCostId, fixedCostSlot, originalAmount: originalCents, ...fields }) => {
       if (!!fixedCostId !== !!fixedCostSlot) throw new ToolError("fixedCostId und fixedCostSlot nur gemeinsam angeben");
       // validate everything before anything is created
       if (receiptPath && ctx.inServer) throw new ToolError("Belege bitte in der App an die Ausgabe hängen (der Assistent liest keine lokalen Dateien)");
@@ -141,9 +134,9 @@ export function registerExpenseWriteTools(server: McpServer, ctx: ToolContext) {
       const vatTreatment = fields.vatTreatment ?? defaultVatTreatment(fields.supplierCountry, fields.supplierUid);
       const apiLines = lines.map((l, i) => {
         const where = `Zeile ${i + 1}`;
-        if ((l.net === undefined) === (l.gross === undefined)) throw new ToolError(`${where}: net oder gross angeben (genau eines)`);
+        if ((l.net === undefined) === (l.gross === undefined) && !(originalCents && l.net === undefined)) throw new ToolError(`${where}: net oder gross angeben (genau eines)`);
         const rate = vatTreatment === "none" ? 0 : taxRateBp(l.taxRate, where);
-        const { netCents, taxCents: computed } = lineAmounts(l.net, l.gross, rate, vatTreatment);
+        const { netCents, taxCents: computed } = lineAmounts(l.net, l.gross ?? (l.net === undefined ? 0 : undefined), rate, vatTreatment);
         const taxCents = l.tax ?? computed;
         return {
           category: l.category,
@@ -156,7 +149,7 @@ export function registerExpenseWriteTools(server: McpServer, ctx: ToolContext) {
         };
       });
 
-      const e = await call(ctx.api.expenses.index.$post({ json: { ...fields, vatTreatment, lines: apiLines } }));
+      const e = await call(ctx.api.expenses.index.$post({ json: { ...fields, originalCents, vatTreatment, lines: apiLines } }));
       const label = `Ausgabe ${e.number} (expense id ${e.id})`;
       const notes: string[] = [];
       try {

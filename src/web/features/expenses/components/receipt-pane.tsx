@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Crop, ExternalLink, FileUp, Loader2, Replace, Trash2 } from "lucide-react";
+import { Crop, ExternalLink, FileUp, Loader2, Mail, Replace, Trash2 } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -11,7 +11,11 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { formatTimestamp } from "@/features/expenses/inbox/inbox-files";
+import { originLabel, senderLabel, subjectLabel } from "@/features/mails/mail-labels";
+import { ShowMailButton } from "@/features/mails/show-mail-button";
 import { cn } from "@/lib/utils";
+import type { MailRef } from "@/sdk";
 import { DropOverlay, pickReceiptFiles, useWindowFileDrag } from "./file-drop";
 
 export interface ReceiptSource {
@@ -36,10 +40,15 @@ export interface ReceiptCropActions {
 
 /**
  * Receipt preview (PDF in an iframe, images inline) that doubles as a drop zone.
- * Without a receipt it renders a large drop zone; dropping or picking a file calls onFile.
+ * Without a receipt it renders a large drop zone; dropping or picking a file calls onFile. `mails`: the mails the
+ * expense came with; without a file they are the receipt.
  */
 export function ReceiptPane({
   receipt,
+  mails = [],
+  invoiceMissing = false,
+  deductsVat = false,
+  onMailOk,
   onFile,
   onRemove,
   crop,
@@ -47,6 +56,13 @@ export function ReceiptPane({
   className,
 }: {
   receipt: ReceiptSource | null;
+  mails?: MailRef[];
+  /** the mail merely confirms the payment */
+  invoiceMissing?: boolean;
+  /** the input VAT comes from the supplier's invoice: Inland with VAT, no Kleinunternehmer */
+  deductsVat?: boolean;
+  /** "Mail reicht als Beleg" */
+  onMailOk?: () => void;
   onFile: (file: File) => void;
   onRemove?: () => void;
   crop?: ReceiptCropActions;
@@ -62,16 +78,48 @@ export function ReceiptPane({
 
   if (!receipt) {
     return (
-      <div className={cn("relative", className)}>
+      // a mail is the receipt: the drop zone only takes the room it needs, the rest is for the Belegerkennung
+      <div className={cn("relative flex flex-col gap-3", className, mails.length > 0 && "flex-none")}>
+        {mails[0] && (
+          <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-lg border bg-muted/30 px-4 py-3 text-sm">
+            <Mail className="size-5 shrink-0 text-muted-foreground" />
+            <div className="min-w-40 flex-1">
+              <div className="font-medium">Beleg: E-Mail</div>
+              <div className="truncate" title={mails[0].subject}>
+                {subjectLabel(mails[0].subject)}
+              </div>
+              <div className="truncate text-xs text-muted-foreground" title={mails[0].sender}>
+                {senderLabel(mails[0].sender)}
+                {mails[0].sentAt && ` · ${formatTimestamp(mails[0].sentAt)}`}
+              </div>
+            </div>
+            <ShowMailButton mails={mails} />
+          </div>
+        )}
+        {invoiceMissing && (
+          <div className="grid shrink-0 justify-items-start gap-2 rounded-lg border border-warning-border bg-warning-muted px-4 py-3 text-xs text-warning">
+            <p>
+              <span className="font-medium">Rechnung fehlt.</span> Die Mail ist nur eine Bestätigung. Hol dir die Rechnung beim Lieferanten, meist im
+              Kundenkonto, und lade sie hier hoch.{" "}
+              {deductsVat ? "Ohne Rechnung darfst du keine Vorsteuer abziehen." : "Du brauchst sie als Beleg für die Ausgabe."}
+            </p>
+            <Button type="button" variant="outline" size="xs" className="text-foreground" onClick={onMailOk} disabled={busy}>
+              Mail reicht als Beleg
+            </Button>
+          </div>
+        )}
         <button
           type="button"
           onClick={pick}
           disabled={busy}
-          className="flex h-full min-h-80 w-full flex-col items-center justify-center gap-3 rounded-lg border-2 border-dashed border-muted-foreground/25 bg-muted/30 p-8 text-center text-sm text-muted-foreground transition-colors hover:border-muted-foreground/50 hover:bg-muted/50 focus-visible:border-ring focus-visible:outline-none"
+          className={cn(
+            "flex w-full flex-col items-center justify-center rounded-lg border-2 border-dashed border-muted-foreground/25 bg-muted/30 text-center text-sm text-muted-foreground transition-colors hover:border-muted-foreground/50 hover:bg-muted/50 focus-visible:border-ring focus-visible:outline-none",
+            mails.length ? "gap-1 p-4" : "min-h-80 flex-1 gap-3 p-8",
+          )}
         >
-          {busy ? <Loader2 className="size-8 animate-spin" /> : <FileUp className="size-8 opacity-60" />}
-          <span className="font-medium text-foreground">Beleg hierher ziehen</span>
-          <span>oder klicken zum Auswählen · PDF, JPG, PNG, WebP · max. 20 MB</span>
+          {busy ? <Loader2 className={cn("animate-spin", mails.length ? "size-5" : "size-8")} /> : <FileUp className={cn("opacity-60", mails.length ? "size-5" : "size-8")} />}
+          <span className="font-medium text-foreground">{invoiceMissing ? "Rechnung hochladen" : mails.length ? "Datei als Beleg hinzufügen (optional)" : "Beleg hierher ziehen"}</span>
+          <span>{mails.length ? "Hierher ziehen oder klicken" : "oder klicken zum Auswählen"} · PDF, JPG, PNG, WebP · max. 20 MB</span>
         </button>
         <DropOverlay active={dragging} onFiles={onFiles} label="Beleg ablegen" />
       </div>
@@ -145,6 +193,14 @@ export function ReceiptPane({
           >
             Original wiederherstellen
           </button>
+        </div>
+      )}
+      {mails.length > 0 && (
+        <div className="flex items-center gap-2 border-b bg-background px-3 py-1 text-xs text-muted-foreground">
+          <span className="min-w-0 flex-1 truncate" title={mails[0]!.sender}>
+            Kam {originLabel({ sourcePath: "", mails })}
+          </span>
+          <ShowMailButton mails={mails} variant="ghost" size="xs" />
         </div>
       )}
       <div className="min-h-0 flex-1">

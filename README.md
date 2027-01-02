@@ -15,8 +15,8 @@ nesev is a lightweight, local alternative to hosted invoicing tools, built for a
 (Einzelunternehmer). You write offers, invoices and credit notes, record expenses, import bank statements and get UVA, ZM
 and EAR figures. Everything runs on your own machine: no cloud, no account, no telemetry. All data stays in one folder
 that you choose, and the optional AI features (receipt recognition, assistant, voice input) use local models only.
-The only request nesev makes on its own is a daily check for a newer release on GitHub (shown in the app, can be
-switched off in the setup or under Einstellungen → Export & Backup).
+On its own, nesev only checks GitHub once a day for a newer release (shown in the app, can be switched off in the setup
+or under Einstellungen → Export & Backup). If you set up the optional mail import, it also connects to your IMAP server.
 
 The user interface is **German**. The code, comments and docs are in English.
 
@@ -48,8 +48,13 @@ The user interface is **German**. The code, comments and docs are in English.
   deductible input VAT, Privatanteil (business share) for mixed-use costs and assets, fixed costs, fixed asset
   register with AfA.
 - Belege-Eingang: watches a folder (e.g. a scanner folder) and collects new receipts.
+- **Receipts by e-mail** (optional): reads one folder of your mailbox over IMAP and puts attached receipts into the
+  Belege-Eingang. The mailbox is only read, never changed. The mail is kept with the receipt, and a mail without an
+  attachment can be the receipt itself.
 - Receipt recognition **only on request**, fully local: embedded e-invoice XML, PDF text, Apple Vision OCR (Tesseract
   elsewhere) and a local llama.cpp model. Suggestions never overwrite saved data.
+- Receipts in a foreign currency: the euro amount and payment date come from the matching bank transaction once you
+  confirm it.
 - Crop and straighten photographed receipts (macOS).
 
 **Bank**
@@ -355,6 +360,7 @@ nesev is built on [Bun](https://bun.sh), [Hono](https://hono.dev), [SQLite](http
 [Tailwind CSS](https://tailwindcss.com), [shadcn/ui](https://ui.shadcn.com) and [Radix UI](https://www.radix-ui.com),
 [TanStack Router, Query and Table](https://tanstack.com), [react-hook-form](https://react-hook-form.com),
 [Zod](https://zod.dev), [pdfme](https://pdfme.com), [fflate](https://github.com/101arrowz/fflate),
+[ImapFlow](https://github.com/postalsys/imapflow), [postal-mime](https://github.com/postalsys/postal-mime),
 [Lucide](https://lucide.dev) icons and the [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk).
 Local AI runs on [llama.cpp](https://github.com/ggml-org/llama.cpp) and [whisper.cpp](https://github.com/ggml-org/whisper.cpp).
 
@@ -364,7 +370,8 @@ outlined to paths. PDFs use [Inter](https://rsms.me/inter/) (SIL Open Font Licen
 
 ### Third-party licenses
 
-All production dependencies use permissive licenses compatible with the AGPL-3.0: MIT (most), Apache-2.0
-(MCP SDK, Drizzle ORM, class-variance-authority), ISC (Lucide), BSD-3-Clause, 0BSD, Unlicense, MIT AND Zlib (pako) and
-MPL-2.0 OR Apache-2.0 (DOMPurify, used under Apache-2.0). llama.cpp (MIT) and whisper.cpp (MIT) are external programs
+All production dependencies use permissive licenses compatible with the AGPL-3.0: MIT (most), MIT-0 (postal-mime),
+Apache-2.0 (MCP SDK, Drizzle ORM, class-variance-authority), ISC (Lucide), BSD-3-Clause, 0BSD, Unlicense, MIT AND Zlib
+(pako), MIT OR EUPL-1.1+ (mailsplit, a dependency of ImapFlow, used under MIT) and MPL-2.0 OR Apache-2.0 (DOMPurify, used
+under Apache-2.0). llama.cpp (MIT) and whisper.cpp (MIT) are external programs
 that you install yourself; models have their own licenses.

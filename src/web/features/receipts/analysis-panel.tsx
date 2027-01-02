@@ -1,8 +1,10 @@
+import { useEffect, useRef } from "react";
 import { useWatch, type UseFormReturn } from "react-hook-form";
 import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronRight, Loader2, ScanText, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { countryName } from "@shared/countries";
+import { formatOriginal, type OriginalAmount, withoutAmounts } from "@shared/currency";
 import { formatDate } from "@shared/dates";
 import {
   calcExpenseTotals,
@@ -20,6 +22,7 @@ import {
   FIELD_SOURCE_LABELS,
   type FieldSuggestion,
   modelLabel,
+  payableWithoutVat,
   type ReceiptFields,
   suggestedLines,
   TEXT_SOURCE_LABELS,
@@ -51,6 +54,7 @@ export type ApplyKey =
   | "category"
   | "description"
   | "amountBasis"
+  | "originalAmount"
   | "lines";
 
 export interface ApplyTarget {
@@ -79,6 +83,7 @@ const LABELS: Record<ApplyKey, string> = {
   category: "Kategorie",
   description: "Beschreibung",
   amountBasis: "Eingabe",
+  originalAmount: "Betrag",
   lines: "Positionen",
 };
 
@@ -93,6 +98,7 @@ const ORDER: ApplyKey[] = [
   "category",
   "description",
   "amountBasis",
+  "originalAmount",
   "lines",
 ];
 
@@ -106,7 +112,8 @@ function linesSummary(lines: readonly { netCents: number; taxRateBp: number; tax
   return lines.map((l) => `${formatBp(l.taxRateBp)}: ${formatCents(l.netCents)} + ${formatCents(l.taxCents)}`).join(" · ");
 }
 
-function suggestionFor(key: ApplyKey, fields: ReceiptFields): FieldSuggestion<unknown> | undefined {
+function suggestionFor(key: ApplyKey, fields: ReceiptFields, treatment: VatTreatment): FieldSuggestion<unknown> | undefined {
+  if (key === "lines" && treatment === "none" && fields.taxLines) return payableWithoutVat(fields);
   if (key === "lines") return fields.taxLines ?? (fields.grossCents && { ...fields.grossCents, confidence: Math.min(fields.grossCents.confidence, 0.5) });
   return fields[key];
 }
@@ -124,6 +131,8 @@ function display(key: ApplyKey, value: unknown, fields: ReceiptFields, treatment
       return categoryLabel(value as string);
     case "amountBasis":
       return AMOUNT_BASIS_LABELS[value as AmountBasis];
+    case "originalAmount":
+      return formatOriginal(value as OriginalAmount);
     case "lines":
       return linesSummary(suggestedLines(fields, treatment));
     default:
@@ -147,22 +156,31 @@ function ConfidenceDot({ s }: { s: FieldSuggestion<unknown> }) {
 /**
  * "Erkennung" panel next to the receipt preview: queue/run state, suggested fields with confidence, apply
  * all (empty fields only) or single fields, and the raw text. Nothing is saved here — applied values are
- * plain form changes until the user saves the expense.
+ * plain form changes until the user saves the expense. `autoFill`: does "Alle übernehmen" once by itself.
  */
 export function AnalysisPanel({
   expenseId,
   hasReceipt,
+  autoFill = false,
   target,
   className,
 }: {
   expenseId: number;
   hasReceipt: boolean;
+  autoFill?: boolean;
   target: ApplyTarget;
   className?: string;
 }) {
   const { data: analysis, isPending } = useQuery(receiptAnalysisQuery(expenseId));
   const analyze = useAnalyzeReceipts();
   const cancel = useCancelAnalysis();
+  /** only once: running the analysis again must not fill in what the user has emptied */
+  const filled = useRef(false);
+  const takeAutoFill = () => {
+    const now = autoFill && !filled.current;
+    filled.current = true;
+    return now;
+  };
 
   const start = () =>
     analyze.mutate([expenseId], {
@@ -217,7 +235,7 @@ export function AnalysisPanel({
             {analysis.result && " – Vorschläge unten stammen nur aus der Regel-Erkennung."}
           </p>
         )}
-        {usable && <Suggestions analysis={analysis} target={target} />}
+        {usable && <Suggestions analysis={analysis} target={target} takeAutoFill={takeAutoFill} />}
       </div>
     </section>
   );
@@ -254,14 +272,23 @@ function StatusText({ analysis }: { analysis: ReceiptAnalysis | null }) {
   }
 }
 
-function Suggestions({ analysis, target }: { analysis: ReceiptAnalysis; target: ApplyTarget }) {
+function Suggestions({
+  analysis,
+  target,
+  takeAutoFill,
+}: {
+  analysis: ReceiptAnalysis;
+  target: ApplyTarget;
+  /** true for the first caller if the fields are to be filled without a click */
+  takeAutoFill: () => boolean;
+}) {
   const { form } = target;
   const result = analysis.result!;
   const fields = result.fields;
   // re-render on every relevant form change so conflicts stay current
   const watched = useWatch({
     control: form.control,
-    name: ["supplierName", "supplierUid", "supplierCountry", "supplierInvoiceNumber", "issueDate", "dueDate", "vatTreatment", "description", "lines"],
+    name: ["supplierName", "supplierUid", "supplierCountry", "supplierInvoiceNumber", "issueDate", "dueDate", "vatTreatment", "description", "lines", "originalCurrency", "originalCents"],
   });
   const treatment = (watched[6] ?? "domestic") as VatTreatment;
   const lines = (watched[8] ?? []) as FormLine[];
@@ -270,6 +297,7 @@ function Suggestions({ analysis, target }: { analysis: ReceiptAnalysis; target: 
     if (key === "lines") return lines;
     if (key === "category") return lines.map((l) => l.category);
     if (key === "amountBasis") return target.grossMode ? "gross" : "net";
+    if (key === "originalAmount") return { currency: form.getValues("originalCurrency") ?? "EUR", cents: form.getValues("originalCents") ?? 0 } satisfies OriginalAmount;
     return form.getValues(key);
   };
 
@@ -278,6 +306,7 @@ function Suggestions({ analysis, target }: { analysis: ReceiptAnalysis; target: 
     if (key === "amountBasis") return true;
     if (key === "lines") return untouchedLines(lines);
     if (key === "category") return untouchedLines(lines) || lines.every((l) => l.category === DEFAULT_EXPENSE_CATEGORY);
+    if (key === "originalAmount") return !form.getValues("originalCurrency");
     const v = form.getValues(key);
     if (key === "issueDate" || key === "supplierCountry" || key === "vatTreatment") {
       return !v || (target.draft && !form.getFieldState(key).isDirty);
@@ -295,6 +324,10 @@ function Suggestions({ analysis, target }: { analysis: ReceiptAnalysis; target: 
     }
     if (key === "category") return lines.length > 0 && lines.every((l) => l.category === value);
     if (key === "amountBasis") return target.grossMode === (value === "gross");
+    if (key === "originalAmount") {
+      const o = value as OriginalAmount;
+      return form.getValues("originalCurrency") === o.currency && form.getValues("originalCents") === o.cents;
+    }
     const cur = form.getValues(key);
     if (typeof cur === "string" && typeof value === "string") {
       return cur.replace(/\s+/g, "").toUpperCase() === value.replace(/\s+/g, "").toUpperCase();
@@ -303,7 +336,7 @@ function Suggestions({ analysis, target }: { analysis: ReceiptAnalysis; target: 
   };
 
   const apply = (key: ApplyKey) => {
-    const s = suggestionFor(key, fields);
+    const s = suggestionFor(key, fields, form.getValues("vatTreatment"));
     if (!s) return;
     const opts = { shouldDirty: true, shouldValidate: true };
     switch (key) {
@@ -321,6 +354,18 @@ function Suggestions({ analysis, target }: { analysis: ReceiptAnalysis; target: 
       case "amountBasis":
         target.setGrossMode(s.value === "gross");
         break;
+      case "originalAmount": {
+        const o = s.value as OriginalAmount;
+        form.setValue("originalCurrency", o.currency, opts);
+        form.setValue("originalCents", o.cents, opts);
+        // category, description and rate are known, only the euros aren't
+        const entered = form.getValues("lines");
+        if (untouchedLines(entered)) form.setValue("lines", suggestedLines(fields, form.getValues("vatTreatment")), opts);
+        // the foreign amount was entered as euros
+        else if (calcExpenseTotals(entered as ExpenseFormData["lines"], form.getValues("vatTreatment")).grossCents === o.cents)
+          form.setValue("lines", withoutAmounts(entered), opts);
+        break;
+      }
       case "lines": {
         const next = suggestedLines(fields, form.getValues("vatTreatment"));
         if (next.length) form.setValue("lines", next, opts);
@@ -332,7 +377,7 @@ function Suggestions({ analysis, target }: { analysis: ReceiptAnalysis; target: 
   };
 
   const applicable = (key: ApplyKey) => {
-    const s = suggestionFor(key, fields);
+    const s = suggestionFor(key, fields, treatment);
     return !!s && (key !== "lines" || suggestedLines(fields, treatment).length > 0);
   };
 
@@ -342,12 +387,14 @@ function Suggestions({ analysis, target }: { analysis: ReceiptAnalysis; target: 
   };
 
   // red suggestions (a failed check, a wild guess) are never applied in bulk, only one by one
-  const unsure = (k: ApplyKey) => confidenceLevel(suggestionFor(k, fields)!.confidence) === "low";
+  const unsure = (k: ApplyKey, t = treatment) => confidenceLevel(suggestionFor(k, fields, t)!.confidence) === "low";
 
-  const applyAll = () => {
-    const open = APPLY_ORDER.filter((k) => applicable(k) && isEmpty(k) && !isSame(k, suggestionFor(k, fields)!.value));
-    const keys = open.filter((k) => !unsure(k));
-    const skipped = open.filter(unsure).map((k) => LABELS[k]);
+  const applyAll = (auto = false) => {
+    const open = APPLY_ORDER.filter((k) => applicable(k) && isEmpty(k) && !isSame(k, suggestionFor(k, fields, treatment)!.value));
+    // the lines follow the treatment, which is applied first
+    const next = open.includes("vatTreatment") && !unsure("vatTreatment") ? fields.vatTreatment!.value : treatment;
+    const keys = open.filter((k) => !unsure(k, next));
+    const skipped = open.filter((k) => unsure(k, next)).map((k) => LABELS[k]);
     const skippedText = skipped.length ? `Unsicher, bitte einzeln prüfen: ${skipped.join(", ")}.` : "";
     for (const k of keys) apply(k);
     if (keys.length) {
@@ -355,9 +402,18 @@ function Suggestions({ analysis, target }: { analysis: ReceiptAnalysis; target: 
       toast.success(keys.length === 1 ? "1 Feld übernommen" : `${keys.length} Felder übernommen`, {
         description: `Wird erst beim Speichern übernommen.${skippedText ? ` ${skippedText}` : ""}`,
       });
-    } else if (skipped.length) toast.info("Nichts übernommen", { description: skippedText });
-    else toast.info("Keine leeren Felder zum Ausfüllen");
+    }
+    if (auto && !applicable("lines") && !applicable("originalAmount")) toast.info("Kein Betrag erkannt", { description: "Bitte die Position selbst eintragen." });
+    if (keys.length) return;
+    if (skipped.length) toast.info("Nichts übernommen", { description: skippedText });
+    else if (!auto) toast.info("Keine leeren Felder zum Ausfüllen");
   };
+
+  useEffect(() => {
+    if (!analysis.appliedAt && takeAutoFill()) applyAll(true);
+    // once, when the suggestions first appear
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const rows = ORDER.filter(applicable);
   const formTotal = calcExpenseTotals(lines, treatment).grossCents;
@@ -377,7 +433,7 @@ function Suggestions({ analysis, target }: { analysis: ReceiptAnalysis; target: 
       ) : (
         <div className="divide-y">
           {rows.map((key) => {
-            const s = suggestionFor(key, fields)!;
+            const s = suggestionFor(key, fields, treatment)!;
             const same = isSame(key, s.value);
             const empty = isEmpty(key);
             const cur = current(key);
@@ -435,7 +491,7 @@ function Suggestions({ analysis, target }: { analysis: ReceiptAnalysis; target: 
       )}
 
       <div className="flex items-center gap-2">
-        <Button type="button" size="sm" onClick={applyAll} disabled={rows.length === 0}>
+        <Button type="button" size="sm" onClick={() => applyAll()} disabled={rows.length === 0}>
           <Sparkles />
           Alle übernehmen
         </Button>
@@ -478,7 +534,7 @@ function InfoRows({ fields, formTotal }: { fields: ReceiptFields; formTotal: num
     });
   }
   if (fields.iban) items.push({ label: "IBAN", s: fields.iban, text: <span className="font-mono text-xs">{fields.iban.value}</span> });
-  if (fields.currency && fields.currency.value !== "EUR") items.push({ label: "Währung", s: fields.currency, text: fields.currency.value });
+  if (fields.currency && fields.currency.value !== "EUR" && !fields.originalAmount) items.push({ label: "Währung", s: fields.currency, text: fields.currency.value });
   if (!items.length) return null;
   return (
     <div className="grid gap-1 rounded-md bg-muted/40 px-2 py-1.5">

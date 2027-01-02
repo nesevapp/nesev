@@ -14,6 +14,7 @@ import {
 import { todayIso } from "../../shared/dates";
 import {
   categoryLabel,
+  changeTreatment,
   defaultVatTreatment,
   EXPENSE_CATEGORY_KEYS,
   type ExpenseCategoryKey,
@@ -27,11 +28,12 @@ import { suggestedLines, type ReceiptFields } from "../../shared/receipts";
 import { containedTaxCents, slotLabel } from "../../shared/recurring-expenses";
 import { INTERVAL_UNITS, intervalLabel } from "../../shared/recurring";
 import { CLIENT_TYPES } from "../../shared/schemas/client";
+import { formatOriginal, originalAmountOf } from "../../shared/currency";
 import type { ExpenseLineInput } from "../../shared/schemas/expense";
 import { TAX_MODE_LABELS, TAX_MODES } from "../../shared/tax";
 import { call, idParam } from "../api";
 import { bullets, deDate, eur, euroAmount, isoDate, join, Money, money, percent } from "../format";
-import { CATEGORY_HINT, taxRateBp, taxRateInput } from "../inputs";
+import { CATEGORY_HINT, originalAmountInput, originalCurrencyInput, taxRateBp, taxRateInput } from "../inputs";
 import { CHANGES_STATE, CREATES, defineTool, type ToolContext, ToolError } from "../tool";
 import { ClientDetail, clientDetail } from "./clients";
 import { ExpenseDetail, expenseDetail } from "./expenses";
@@ -116,9 +118,13 @@ function keptShare(previous: readonly ApiLine[], category: string, index?: numbe
   return previous.find((p) => p.category === category)?.businessShareBp;
 }
 
-/** Rates after a treatment switch, like the expense editor: "none" → 0 %, leaving "none" → 20 % on the net. */
-function adaptLines(lines: ApiLine[], prev: VatTreatment, next: VatTreatment): ApiLine[] {
+/**
+ * Rates after a treatment switch, like the expense editor: "none" → 0 %, leaving "none" → 20 % on the net. `foreign`
+ * (receipt in a foreign currency): the amount payable is known and stays, see changeTreatment.
+ */
+function adaptLines(lines: ApiLine[], prev: VatTreatment, next: VatTreatment, foreign: boolean): ApiLine[] {
   if (prev === next) return lines;
+  if (foreign) return changeTreatment(lines, prev, next);
   if (next === "none") return lines.map((l) => ({ ...l, taxRateBp: 0, taxCents: 0 }));
   if (prev !== "none") return lines;
   return lines.map((l) => {
@@ -145,6 +151,8 @@ type ExpenseRowLike = {
   description: string;
   notes: string;
   grossCents: number;
+  originalCurrency: string | null;
+  originalCents: number | null;
   lines: { category: string; description: string; netCents: number; taxRateBp: number; taxCents: number; deductibleBp: number; businessShareBp: number }[];
 };
 
@@ -183,6 +191,8 @@ function expenseChanges(before: ExpenseRowLike, after: ExpenseRowLike): Change[]
   for (const field of Object.keys(EXPENSE_LABELS) as ExpenseField[]) {
     if (before[field] !== after[field]) out.push({ field, label: EXPENSE_LABELS[field], before: expenseShow(field, before[field]), after: expenseShow(field, after[field]) });
   }
+  const [ob, oa] = [before, after].map((e) => show(originalAmountOf(e) && formatOriginal(originalAmountOf(e)!)));
+  if (ob !== oa) out.push({ field: "originalAmount", label: "Betrag laut Beleg", before: ob!, after: oa! });
   const [lb, la] = [JSON.stringify(toApiLines(before)), JSON.stringify(toApiLines(after))];
   if (lb !== la) out.push({ field: "lines", label: "Positionen", before: linesText(before.lines), after: linesText(after.lines) });
   if (before.grossCents !== after.grossCents) out.push({ field: "gross", label: "Brutto (zahlbar)", before: eur(before.grossCents), after: eur(after.grossCents) });
@@ -190,7 +200,7 @@ function expenseChanges(before: ExpenseRowLike, after: ExpenseRowLike): Change[]
 }
 
 /** Fields of a receipt analysis that can be applied (as in the editor's "Erkennung" panel). */
-const APPLY_FIELDS = ["supplierName", "supplierUid", "supplierCountry", "supplierInvoiceNumber", "issueDate", "dueDate", "vatTreatment", "category", "description", "lines"] as const;
+const APPLY_FIELDS = ["supplierName", "supplierUid", "supplierCountry", "supplierInvoiceNumber", "issueDate", "dueDate", "vatTreatment", "category", "description", "originalAmount", "lines"] as const;
 type ApplyField = (typeof APPLY_FIELDS)[number];
 
 // ── fixed costs, assets ─────────────────────────────────────────────────────────
@@ -286,7 +296,7 @@ export function registerRecordWriteTools(server: McpServer, ctx: ToolContext) {
         "Change an existing expense; omitted fields stay unchanged. `lines` replaces all lines (net or gross per line; " +
         "for reverse_charge/ig_acquisition gross = net, the VAT is self-assessed; businessPercent = betrieblicher Anteil, " +
         "omitted keeps the current line's). `category` sets the category of all " +
-        "lines. Changing vatTreatment adapts the line rates like the editor. Payment: mark_expense_paid. Returns the " +
+        "lines. Changing vatTreatment adapts the line rates like the editor; a receipt in a foreign currency keeps its euro amount payable. Payment: mark_expense_paid. Returns the " +
         "expense and the changes.",
       input: z.object({
         id: z.number().int().positive().describe("expense id"),
@@ -299,18 +309,21 @@ export function registerRecordWriteTools(server: McpServer, ctx: ToolContext) {
         vatTreatment: z.enum(VAT_TREATMENTS).optional(),
         description: z.string().trim().max(500).optional(),
         notes: z.string().max(5000).optional(),
+        originalCurrency: originalCurrencyInput.nullable().optional(),
+        originalAmount: originalAmountInput.optional(),
         category: z.enum(EXPENSE_CATEGORY_KEYS).optional().describe(`EAR category for all lines. ${CATEGORY_HINT}`),
         lines: z.array(lineInput).min(1).max(200).optional(),
       }),
       output: ExpenseDetail.extend({ changes: z.array(Change) }),
       annotations: CHANGES_STATE,
     },
-    async ({ id, category, lines, ...fields }) => {
-      const given = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+    async ({ id, category, lines, originalAmount: originalCents, ...fields }) => {
+      const given = Object.fromEntries(Object.entries({ ...fields, originalCents }).filter(([, v]) => v !== undefined));
       if (!Object.keys(given).length && !category && !lines) throw new ToolError("Keine Felder zum Ändern angegeben");
       const before = await call(ctx.api.expenses[":id"].$get({ param: idParam(id) }));
       const treatment = fields.vatTreatment ?? before.vatTreatment;
-      let next: ApiLine[] | undefined = lines ? buildLines(lines, treatment, toApiLines(before)) : treatment !== before.vatTreatment ? adaptLines(toApiLines(before), before.vatTreatment, treatment) : undefined;
+      const foreign = originalAmountOf({ ...before, ...given }) !== null;
+      let next: ApiLine[] | undefined = lines ? buildLines(lines, treatment, toApiLines(before)) : treatment !== before.vatTreatment ? adaptLines(toApiLines(before), before.vatTreatment, treatment, foreign) : undefined;
       if (category) {
         const given = next;
         // a share given for a line stays
@@ -359,7 +372,7 @@ export function registerRecordWriteTools(server: McpServer, ctx: ToolContext) {
       description:
         "Save suggestions of the latest receipt analysis (see get_receipt_analysis) into the expense: only the listed " +
         "`fields`, which the user approved; existing values are replaced. lines = the receipt's tax breakdown as " +
-        "expense lines. Pass analysisId from get_receipt_analysis so a newer analysis is not applied unseen.",
+        "expense lines, originalAmount = the total of a receipt in a foreign currency (instead of lines). Pass analysisId from get_receipt_analysis so a newer analysis is not applied unseen.",
       input: z.object({
         expenseId: z.number().int().positive(),
         fields: z.array(z.enum(APPLY_FIELDS)).min(1),
@@ -398,7 +411,15 @@ export function registerRecordWriteTools(server: McpServer, ctx: ToolContext) {
         const prev = toApiLines(before);
         lines = suggestedLines(f, treatment).map((l, i) => ({ ...l, businessShareBp: keptShare(prev, l.category, i) }));
         if (!lines.length) throw new ToolError("Aus der Erkennung lassen sich keine Positionen ableiten");
-      } else if (treatment !== before.vatTreatment) lines = adaptLines(toApiLines(before), before.vatTreatment, treatment);
+      } else if (treatment !== before.vatTreatment) lines = adaptLines(toApiLines(before), before.vatTreatment, treatment, has("originalAmount") || originalAmountOf(before) !== null);
+      if (has("originalAmount")) {
+        json.originalCurrency = f.originalAmount!.value.currency;
+        json.originalCents = f.originalAmount!.value.cents;
+        // like the editor: a line with the category and rate, the euros come later
+        if (!before.lines.length) lines ??= suggestedLines(f, treatment);
+        // the foreign amount was entered as euros
+        else if (before.grossCents === json.originalCents) lines = (lines ?? toApiLines(before)).map((l) => ({ ...l, netCents: 0, taxCents: 0 }));
+      }
       if (has("category")) lines = withCategory(lines ?? toApiLines(before), f.category!.value);
       if (lines) json.lines = lines;
 

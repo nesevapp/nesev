@@ -121,8 +121,15 @@ export const keys = {
     all: ["receipt-inbox"] as const,
     list: (status: string) => ["receipt-inbox", "list", status] as const,
     count: ["receipt-inbox", "count"] as const,
+    history: ["receipt-inbox", "history"] as const,
     status: ["receipt-inbox", "status"] as const,
   },
+  mailInbox: {
+    all: ["mail-inbox"] as const,
+    status: ["mail-inbox", "status"] as const,
+  },
+  /** stored mail copies never change */
+  mail: (id: number) => ["mail", id] as const,
   bank: {
     all: ["bank"] as const,
     accounts: ["bank", "accounts"] as const,

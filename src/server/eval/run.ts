@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { resultCards } from "../../shared/chat";
 import { PROJECT_ROOT } from "../lib/paths";
-import { CASES } from "./chat-eval.cases";
+import * as advanced from "./chat-eval.advanced.cases";
+import { CASES as STANDARD_CASES } from "./chat-eval.cases";
 import {
   type CaseResult,
   type EvalCase,
@@ -21,13 +22,15 @@ import {
 } from "./chat-eval";
 
 // bun run eval:chat – runs the assistant against the real local model on demo data and scores each case
-// (chat-eval.cases.ts). Its own temp data dir (seeded once, restored from that copy whenever a case changed data),
+// (chat-eval.cases.ts; --set advanced: chat-eval.advanced.cases.ts with its extra seed). Its own temp data dir (seeded once, restored from that copy whenever a case changed data),
 // its own API on a free port with NESEV_API_URL pointing nowhere, its own llama-server (a child of that API).
 // Everything it starts is stopped by PID, also on Ctrl-C and errors. Never touches data/ or ports 3998/5174.
 
 const { values: flags } = parseArgs({
   options: {
+    set: { type: "string", default: "standard" },
     model: { type: "string", default: "auto" },
+    "llama-server": { type: "string" },
     runs: { type: "string", default: "1" },
     filter: { type: "string" },
     reasoning: { type: "boolean", default: false },
@@ -41,13 +44,22 @@ const { values: flags } = parseArgs({
 });
 
 if (flags.help) {
-  console.log(`bun run eval:chat [--model <gguf>|auto] [--runs N] [--filter <id|tag>[,…]] [--reasoning] [--context N] [--temperature T] [--json <file>] [--min <pass %>] [--timeout <s per turn>]`);
+  console.log(`bun run eval:chat [--set standard|advanced] [--model <gguf>|auto] [--llama-server <path>] [--runs N] [--filter <id|tag>[,…]] [--reasoning] [--context N] [--temperature T] [--json <file>] [--min <pass %>] [--timeout <s per turn>]`);
   process.exit(0);
 }
 
 const RESERVED_PORTS = new Set([3998, 5174, 3001, 5173]);
 /** tools whose successful call changes the demo data: the next case gets a fresh copy */
 const WRITES = /^(create_|update_|mark_|finalize_|convert_|match_|unmatch_|set_|generate_|apply_|link_|queue_)/;
+
+if (flags.set !== "standard" && flags.set !== "advanced") {
+  console.error(`Unknown --set ${flags.set} (standard or advanced)`);
+  process.exit(2);
+}
+const isAdvanced = flags.set === "advanced";
+const CASES: EvalCase[] = isAdvanced ? advanced.CASES : STANDARD_CASES;
+const judgeCase: typeof judge = isAdvanced ? advanced.judgeAdvanced : judge;
+const SEEDS = ["src/mcp/test/seed.ts", ...(isAdvanced ? ["src/server/eval/chat-eval.advanced.seed.ts"] : [])];
 
 const cases = CASES.filter((c) => matchesFilter(c, flags.filter));
 if (!cases.length) {
@@ -116,15 +128,17 @@ async function freePort(): Promise<number> {
   }
 }
 
-/** seeds a template data dir once (src/mcp/test/seed.ts refuses the real data dir) */
+/** seeds a template data dir once (the seed scripts refuse the default data dir) */
 function seedTemplate(): string {
   const dir = mkdtempSync(join(tmpdir(), "nesev-eval-seed-"));
   tempDirs.push(dir);
-  const res = Bun.spawnSync([process.execPath, "src/mcp/test/seed.ts"], {
-    cwd: PROJECT_ROOT,
-    env: { ...process.env, NESEV_DATA_DIR: dir, NESEV_API_URL: "http://127.0.0.1:9" },
-  });
-  if (res.exitCode !== 0) throw new Error(`seed failed: ${res.stderr.toString()}`);
+  for (const seed of SEEDS) {
+    const res = Bun.spawnSync([process.execPath, seed], {
+      cwd: PROJECT_ROOT,
+      env: { ...process.env, NESEV_DATA_DIR: dir, NESEV_CONFIG_DIR: join(dir, "cfg"), NESEV_API_URL: "http://127.0.0.1:9" },
+    });
+    if (res.exitCode !== 0) throw new Error(`seed failed (${seed}): ${res.stderr.toString()}`);
+  }
   return dir;
 }
 
@@ -140,6 +154,7 @@ async function startApi(template: string, attempt = 1): Promise<{ base: string; 
     env: {
       ...process.env,
       NESEV_DATA_DIR: dir,
+      NESEV_CONFIG_DIR: join(dir, "cfg"),
       NESEV_API_URL: "http://127.0.0.1:9",
       PORT: String(port),
       NODE_ENV: "development",
@@ -157,6 +172,12 @@ async function startApi(template: string, attempt = 1): Promise<{ base: string; 
     if (i > 100) throw new Error("API did not start");
     if (await fetch(`${base}/status`).then((r) => r.ok, () => false)) break;
     await Bun.sleep(100);
+  }
+  if (flags["llama-server"]) {
+    const url = `http://127.0.0.1:${port}/api/receipts/settings`;
+    const ocr = { ...(await (await fetch(url)).json()), llamaServerPath: flags["llama-server"] };
+    const res = await fetch(url, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(ocr) });
+    if (!res.ok) throw new Error(`receipt settings: ${await res.text()}`);
   }
   const current = await (await fetch(`${base}/settings`)).json();
   const settings = {
@@ -189,10 +210,15 @@ function newLogLines(): string[] {
   return lines;
 }
 
-async function runCase(base: string, c: EvalCase, run: number): Promise<{ result: CaseResult; dirty: boolean }> {
+/** every turn of a case as it ran, for reading the answers (--json) */
+type TurnLog = { text: string; turnMs: number; calls: TurnRecord["calls"]; confirm: TurnRecord["confirm"]; error: string | null; answer: string };
+type RunResult = CaseResult & { transcript: TurnLog[] };
+
+async function runCase(base: string, c: EvalCase, run: number): Promise<{ result: RunResult; dirty: boolean }> {
   const conv = (await (await fetch(`${base}/conversations`, { method: "POST" })).json()).id as number;
   const earlierCalls: string[] = [];
   const earlierResults: string[] = [];
+  const transcript: TurnLog[] = [];
   let turn: TurnRecord | null = null;
   let lines: string[] = [];
   let turnMs = 0;
@@ -228,6 +254,7 @@ async function runCase(base: string, c: EvalCase, run: number): Promise<{ result
       error: error ?? events.find((e) => e.type === "error")?.message ?? null,
     };
     if (record.results.some((r) => r.status === "done" && WRITES.test(r.name))) dirty = true;
+    transcript.push({ text: t.text, turnMs, calls: record.calls, confirm: record.confirm, error: record.error, answer: record.answer });
     lines = newLogLines();
     if (detail.pending) {
       await post(`${base}/conversations/${conv}/confirm`, { messageId: detail.pending.messageId, approve: false }).catch(() => []);
@@ -241,7 +268,7 @@ async function runCase(base: string, c: EvalCase, run: number): Promise<{ result
   }
   const t = turn!;
   const steps = lines.map(parseStepLine).filter((s) => s !== null);
-  const j = judge(c, t, earlierCalls, earlierResults);
+  const j = judgeCase(c, t, earlierCalls, earlierResults);
   const prompts = steps.flatMap((s) => (s.promptTokens === null ? [] : [s.promptTokens]));
   return {
     dirty,
@@ -259,13 +286,14 @@ async function runCase(base: string, c: EvalCase, run: number): Promise<{ result
       turnMs,
       answer: t.answer,
       confirm: t.confirm,
+      transcript,
     },
   };
 }
 
 // --- main -----------------------------------------------------------------------------------------------------------
 
-const results: CaseResult[] = [];
+const results: RunResult[] = [];
 let exitCode = 0;
 try {
   console.log(`Seeding demo data …`);
@@ -294,7 +322,7 @@ if (results.length) {
   const t = totals(results);
   console.log(`\n${formatTable(results)}\n\n${formatTotals(t)}\n\n${formatFailures(results)}`);
   if (flags.json) {
-    await Bun.write(flags.json, JSON.stringify({ model: flags.model, reasoning: flags.reasoning, context: flags.context ?? null, temperature: flags.temperature ?? null, date: new Date().toISOString(), totals: t, results }, null, 2));
+    await Bun.write(flags.json, JSON.stringify({ set: flags.set, model: flags.model, llamaServer: flags["llama-server"] ?? null, reasoning: flags.reasoning, context: flags.context ?? null, temperature: flags.temperature ?? null, date: new Date().toISOString(), totals: t, results }, null, 2));
     console.log(`\nJSON: ${flags.json}`);
   }
   if (flags.min && t.passRate < Number(flags.min)) {

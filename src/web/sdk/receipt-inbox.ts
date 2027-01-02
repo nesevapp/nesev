@@ -9,6 +9,7 @@ import { keys } from "./keys";
 export const receiptInboxApi = {
   list: (status: "new" | "all" = "new") => parseResponse(receiptInbox.index.$get({ query: { status } })),
   count: () => parseResponse(receiptInbox.count.$get()),
+  history: () => parseResponse(receiptInbox.history.$get()),
   status: () => parseResponse(receiptInbox.status.$get()),
   /** "Jetzt prüfen" */
   scan: () => parseResponse(receiptInbox.scan.$post()),
@@ -20,6 +21,7 @@ export const receiptInboxApi = {
 };
 
 export type InboxItem = Awaited<ReturnType<typeof receiptInboxApi.list>>[number];
+export type InboxHistoryEntry = Awaited<ReturnType<typeof receiptInboxApi.history>>["entries"][number];
 export type InboxStatus = Awaited<ReturnType<typeof receiptInboxApi.status>>;
 export type InboxUploadResult = Awaited<ReturnType<typeof receiptInboxApi.upload>>;
 export type InboxFolderSettingInput = InboxFolderInput;
@@ -32,6 +34,13 @@ export const inboxCountQuery = queryOptions({
   queryKey: keys.receiptInbox.count,
   queryFn: () => receiptInboxApi.count(),
   refetchInterval: 60_000,
+});
+
+/** Not kept fresh: expenses are renamed and deleted elsewhere, so it is loaded each time it is opened. */
+export const inboxHistoryQuery = queryOptions({
+  queryKey: keys.receiptInbox.history,
+  queryFn: () => receiptInboxApi.history(),
+  refetchOnMount: "always",
 });
 
 export const inboxStatusQuery = queryOptions({

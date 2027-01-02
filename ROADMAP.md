@@ -10,10 +10,15 @@ you start so we can agree on the approach. What already exists is listed in the 
    kept for 7 years, § 132 BAO).
 2. **Audit trail:** an append-only log of changes (before/after) to expenses, bank allocations and status changes
    (§ 131 BAO). The lock for filed periods (UVA, ZM, year) exists.
-3. **Email sending (SMTP):** PDF attachment, text templates per document type, mark as sent automatically, send log.
+3. **Sending to FinanzOnline:** transmit the UVA and ZM, later U 1 and E 1, through the BMF webservices (session and file
+   upload) instead of uploading the file by hand. Only on a click, first as a Testübermittlung; the webservice user's PIN
+   goes into the system's password store, and the answer is kept with the filing. To settle: the login asks for the VAT
+   number of the software's manufacturer (`herstellerid`), which one applies to an open-source app? Possible later:
+   checking UIDs and reading the Databox.
+4. **Email sending (SMTP):** PDF attachment, text templates per document type, mark as sent automatically, send log.
    The MCP server gets an email tool once this exists.
-4. **Down payment and final invoices** (Anzahlungs- & Schlussrechnung) from accepted offers.
-5. **Packaging:** the desktop app for Windows and Linux; notarized macOS builds only if there is demand (needs a paid
+5. **Down payment and final invoices** (Anzahlungs- & Schlussrechnung) from accepted offers.
+6. **Packaging:** the desktop app for Windows and Linux; notarized macOS builds only if there is demand (needs a paid
    Apple Developer ID); Windows support; a Docker image.
 
 ## Year-end work (Jahresabschluss)
@@ -33,6 +38,9 @@ Done: checklist, Beilage E 1a, U 1 and E 1 with files for FinanzOnline. Left:
 - **Bank presets** (George, ELBA, BAWAG, Revolut Business) are not yet verified against real exports. camt and the
   N26, Revolut and Wise CSV formats are tested.
 - **BMD export** has not been tested against a real BMD import (see [docs/tax-notes.md](docs/tax-notes.md)).
+- **Receipts by e-mail** in the desktop app and on Linux, and with more mail providers.
+- **Receipts in a foreign currency:** tried with one real invoice in USD and made-up bank transactions so far; feedback on
+  real statements is welcome. A credit card that debits one sum per month needs the card's own statement as CSV.
 - **Windows** is untested.
 
 ## Assistant
@@ -43,5 +51,5 @@ Done: checklist, Beilage E 1a, U 1 and E 1 with files for FinanzOnline. Left:
 
 ## Ideas, not planned
 
-Multi-currency, time tracking, using the balance of the last bank import as the forecast's starting balance,
-sending e-invoices via USP/Peppol.
+Outgoing invoices in other currencies, time tracking, using the balance of the last bank import as the forecast's starting balance,
+sending e-invoices via USP/Peppol, a PDF made from an invoice in the mail text (today the mail itself is the receipt).

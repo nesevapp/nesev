@@ -5,6 +5,7 @@ import { Ban, History, Landmark, Link2, Link2Off, MoreHorizontal, RotateCcw, Sea
 import { toast } from "sonner";
 import { BANK_TX_STATUS_LABELS, type BankTxStatus, formatIban } from "@shared/bank";
 import { formatDate } from "@shared/dates";
+import { formatOriginal } from "@shared/currency";
 import { formatCents } from "@shared/money";
 import { Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
@@ -35,6 +36,7 @@ import {
   useUnmatch,
 } from "@/sdk";
 import { AccountForm, AccountsDialog } from "./components/account-form";
+import { euroSetText, RateConfirm, rateWarnings, useMatchHints } from "./components/euro-amount";
 import { ImportDialog } from "./components/import-dialog";
 import { ImportsDialog } from "./components/imports-dialog";
 import { MatchDialog } from "./components/match-dialog";
@@ -291,17 +293,26 @@ function Transactions({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const applySuggestion = (tx: BankTransaction, s: MatchSuggestion) =>
+  const showHints = useMatchHints();
+  const [unusual, setUnusual] = useState<{ tx: BankTransaction; s: MatchSuggestion; warnings: string[] } | null>(null);
+  const applySuggestion = (tx: BankTransaction, s: MatchSuggestion, confirmed = false) => {
+    const warnings = confirmed ? [] : rateWarnings([{ s, amountCents: s.amountCents }]);
+    setUnusual(warnings.length ? { tx, s, warnings } : null);
+    if (warnings.length) return;
     apply.mutate(
       {
         transactionId: tx.id,
         json: { allocations: [s.kind === "document" ? { documentId: s.id, amountCents: s.amountCents } : { expenseId: s.id, amountCents: s.amountCents }] },
       },
       {
-        onSuccess: () => toast.success(`${tx.counterpartyName || "Buchung"} → ${s.number || s.name}`),
+        onSuccess: () => {
+          toast.success(`${tx.counterpartyName || "Buchung"} → ${s.number || s.name}`, { description: euroSetText({ s, amountCents: s.amountCents }) ?? undefined });
+          showHints([{ s, amountCents: s.amountCents }]);
+        },
         onError: (err) => toast.error(apiErrorMessage(err)),
       },
     );
+  };
   const toggleIgnore = (tx: BankTransaction) =>
     ignore.mutate(
       { id: tx.id, ignored: tx.status !== "ignored" },
@@ -448,6 +459,11 @@ function Transactions({
       </p>
 
       <MatchDialog tx={matching} onClose={() => setMatching(null)} />
+      <RateConfirm
+        warnings={unusual?.warnings ?? []}
+        onConfirm={() => unusual && applySuggestion(unusual.tx, unusual.s, true)}
+        onClose={() => setUnusual(null)}
+      />
     </>
   );
 }
@@ -541,9 +557,11 @@ function Suggestion({
   onApply: (s: MatchSuggestion) => void;
   onMore: () => void;
 }) {
-  const reasons = s.reasons.filter((r) => r.code !== "overpaid" && r.code !== "partial").map((r) => r.label);
-  const note =
-    s.dueCents === 0
+  // the note below already shows the original amount
+  const reasons = s.reasons.filter((r) => r.code !== "overpaid" && r.code !== "partial" && r.code !== "euro_missing").map((r) => r.label);
+  const note = s.original
+    ? `${formatOriginal(s.original)}, übernimmt ${formatCents(s.amountCents)}`
+    : s.dueCents === 0
       ? null
       : s.amountCents < remaining
       ? `Teilbetrag ${formatCents(s.amountCents)}`
@@ -576,7 +594,7 @@ function Suggestion({
         </div>
         {(note || more > 0) && (
           <div className="text-muted-foreground">
-            {note && <span className="text-warning">{note}</span>}
+            {note && <span className={cn(!s.original && "text-warning")}>{note}</span>}
             {note && more > 0 && " · "}
             {more > 0 && (
               <button type="button" className="hover:text-foreground hover:underline" onClick={onMore}>

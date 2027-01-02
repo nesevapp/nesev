@@ -60,6 +60,8 @@ export function expenseFromFixedCost(
     dueDate: slot,
     paidAt: null,
     vatTreatment: "domestic",
+    originalCurrency: null,
+    originalCents: null,
     description: `${r.name} ${slotLabel(slot)}`,
     notes: "",
     lines: [

@@ -20,6 +20,14 @@ export function money(cents: number): Money {
 export const eur = formatCents;
 
 /**
+ * Open amount to report. The API's `openCents` counts only credit notes and bank payments; an invoice or expense the
+ * user marked as paid by hand owes nothing either (the web app and the dashboard check the status for that). What is
+ * left once paid is an overpayment, negative; a supplier's credit (negative gross) is settled without one.
+ */
+export const stillOpen = (openCents: number, grossCents: number, paid: boolean) =>
+  paid ? Math.min(openCents - Math.min(grossCents, 0), 0) : openCents;
+
+/**
  * Euro amount from the model → cents. Numbers are euros (12.5 → 1250); strings accept German and English
  * decimals ("1.234,56", "1234.56", "1,234.56", "€ 12,50"). Returns null for anything unparsable.
  */
@@ -84,3 +92,15 @@ export function bullets(rows: string[], empty = "(keine Einträge)"): string {
 
 /** Joins the non-empty parts with " · ". */
 export const join = (...parts: (string | null | undefined | false)[]) => parts.filter(Boolean).join(" · ");
+
+const FOREIGN_TEXT_MAX = 80;
+
+/** Text from strangers (mail sender, subject, file name): one short line without quotation marks, so it can't end the „…“ around it. */
+export function foreignText(text: string): string {
+  const line = text
+    .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
+    .replace(/["„“”«»]/g, "'")
+    .trim();
+  const chars = [...line];
+  return chars.length > FOREIGN_TEXT_MAX ? `${chars.slice(0, FOREIGN_TEXT_MAX - 1).join("").trim()}…` : line;
+}

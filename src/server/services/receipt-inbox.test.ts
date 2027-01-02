@@ -6,9 +6,10 @@ import { eq } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { createTestDb } from "../db/client";
 import { receiptInboxItems } from "../db/schema";
-import { getExpense, listExpenses, setExpenseAttachment, createExpense } from "./expenses";
+import { getExpense, listExpenses, setExpenseAttachment, createExpense, deleteExpense } from "./expenses";
 import {
   addInboxFile,
+  addUploadedFiles,
   checkInboxFolder,
   convertInboxItems,
   dismissInboxItems,
@@ -306,6 +307,81 @@ describe("inbox items", () => {
     await setExpenseAttachment(db, e.id, new File([pdf("att")], "r.pdf", { type: "application/pdf" }), dataDir);
     const r = await addInboxFile(db, { name: "r.pdf", bytes: pdf("att") }, { dataDir });
     expect(r).toMatchObject({ kind: "duplicate", reason: `bereits bei Ausgabe ${getExpense(db, e.id)!.number} hinterlegt` });
+  });
+
+  test("duplicates say where the file already is", async () => {
+    const { db, dataDir } = setup();
+    const add = (reviveDismissed?: boolean) => addInboxFile(db, { name: "a.pdf", bytes: pdf("cause") }, { dataDir, reviveDismissed });
+    const first = await add();
+    if (first.kind !== "added") throw new Error("not added");
+    const { id } = first.item;
+    expect(await add()).toMatchObject({ kind: "duplicate", cause: "open", reason: "bereits im Eingang", item: { id } });
+
+    db.update(receiptInboxItems).set({ status: "converting" }).run();
+    expect(await add()).toMatchObject({ kind: "duplicate", cause: "converting", reason: "wird gerade übernommen" });
+    db.update(receiptInboxItems).set({ status: "new" }).run();
+
+    const [expense] = await convertInboxItems(db, [id], dataDir);
+    const converted = { kind: "duplicate", cause: "converted", reason: "bereits als Ausgabe übernommen" };
+    expect(await add()).toMatchObject({ ...converted, expenseId: expense!.id });
+    await deleteExpense(db, expense!.id, dataDir);
+    const deleted = { kind: "duplicate", cause: "converted", reason: "war schon übernommen, die Ausgabe dazu wurde aber gelöscht" };
+    expect(await add(false)).toMatchObject({ ...deleted, expenseId: null });
+  });
+
+  test("the expense made from it was deleted: the same file uploaded or dropped again comes back, a mail doesn't bring it", async () => {
+    const { db, dataDir } = setup();
+    const file = () => new File([pdf("weg")], "a.pdf");
+    const { added } = await addUploadedFiles(db, [file()], { dataDir });
+    const [expense] = await convertInboxItems(db, [added[0]!.id], dataDir);
+    expect(await addUploadedFiles(db, [file()], { dataDir })).toMatchObject({ added: [], duplicates: [{ reason: "bereits als Ausgabe übernommen" }] });
+    await deleteExpense(db, expense!.id, dataDir);
+
+    expect(await addInboxFile(db, { name: "a.pdf", bytes: pdf("weg") }, { dataDir, reviveDismissed: false })).toMatchObject({ kind: "duplicate", cause: "converted" });
+    expect(listInboxItems(db)).toEqual([]);
+
+    const again = await addUploadedFiles(db, [file()], { dataDir });
+    expect(again).toMatchObject({ added: [{ id: added[0]!.id, status: "new", expenseId: null }], duplicates: [] });
+    expect(existsSync(join(dataDir, again.added[0]!.storedPath!))).toBe(true);
+    expect(await convertInboxItems(db, [added[0]!.id], dataDir)).toHaveLength(1);
+  });
+
+  test("reviveDismissed: false leaves a dismissed item dismissed; an expense with the file is named first", async () => {
+    const { db, dataDir } = setup();
+    const add = (reviveDismissed?: boolean) => addInboxFile(db, { name: "a.pdf", bytes: pdf("mail") }, { dataDir, reviveDismissed });
+    const first = await add(false);
+    if (first.kind !== "added") throw new Error("not added");
+    await dismissInboxItems(db, [first.item.id], dataDir);
+
+    expect(await add(false)).toMatchObject({ kind: "duplicate", cause: "dismissed", reason: "bereits verworfen", item: { status: "dismissed" } });
+    expect(listInboxItems(db)).toEqual([]);
+    expect(readdirSync(join(dataDir, "receipts", "inbox"))).toEqual([]);
+
+    const e = createExpense(db, {});
+    await setExpenseAttachment(db, e.id, new File([pdf("mail")], "r.pdf", { type: "application/pdf" }), dataDir);
+    expect(await add(false)).toMatchObject({ kind: "duplicate", cause: "expense", expenseId: e.id });
+    await deleteExpense(db, e.id, dataDir);
+
+    expect(await add(true)).toMatchObject({ kind: "added", item: { id: first.item.id, status: "new" } });
+  });
+
+  test("the item another import added meanwhile was already dismissed: it stays dismissed, no file left", async () => {
+    const { db, dataDir } = setup();
+    const heic = { name: "IMG_1.HEIC", bytes: new Uint8Array([1, 2, 3]) };
+    const r = await addInboxFile(db, heic, {
+      dataDir,
+      reviveDismissed: false,
+      // runs between the duplicate check and the insert
+      convertHeic: async (_src, dest) => {
+        const other = await addInboxFile(db, heic, { dataDir, convertHeic: async (_s, d) => writeFileSync(d, "jpeg") });
+        if (other.kind !== "added") throw new Error("not added");
+        await dismissInboxItems(db, [other.item.id], dataDir);
+        writeFileSync(dest, "jpeg");
+      },
+    });
+    expect(r).toMatchObject({ kind: "duplicate", cause: "dismissed" });
+    expect(listInboxItems(db, "all")).toMatchObject([{ status: "dismissed", storedPath: null }]);
+    expect(readdirSync(join(dataDir, "receipts", "inbox"))).toEqual([]);
   });
 
   test("rejects unsupported and empty files", async () => {

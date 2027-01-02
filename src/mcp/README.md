@@ -81,19 +81,19 @@ returns the tools in registration order (`TOOL_MODULES` in `server.ts`): the rea
 | Tool | What |
 |---|---|
 | `search` | global search (names, numbers in any spelling, amounts) → ids and links. Start here. |
-| `get_dashboard` | year KPIs, monthly revenue/expenses/result, overdue invoices |
+| `get_dashboard` | year KPIs, monthly revenue/expenses/result. Open and overdue invoices and open offers are always as of today, from all years; for another year the text and `overdueInvoices` leave them out |
 | `list_documents` | offers, invoices and credit notes. Filters: type, status (incl. `open` and `overdue`), client, dates, query, limit |
 | `get_document` | one document: items, tax groups, payment state, credit notes, PDF path, links |
 | `list_reminders_due` | overdue invoices with their dunning state and the suggested level and fee |
 | `list_clients` / `get_client` | clients; the detail includes open invoices |
 | `list_articles` | article catalog |
-| `list_expenses` / `get_expense` | expenses. Filters: period, query/supplier, status (`open` = unpaid and complete, `paid`, `incomplete`), category, receipt. The detail has lines, bank payments and the receipt path |
+| `list_expenses` / `get_expense` | expenses. Filters: period, query/supplier, status (`open` = unpaid and complete, `paid`, `incomplete`), category, receipt. The detail has lines, bank payments, the receipt path and the stored e-mails it came with; without a file, those are the receipt |
 | `list_fixed_costs` | Fixkosten with interval, next payment and monthly equivalent |
 | `get_forecast` | cash-flow forecast: KPIs, in/out and balance per month, largest entries |
 | `get_tax_report` | `uva` / `zm` / `ear` with Kennzahlen, warnings and a disclaimer (a helper, not tax advice) |
 | `list_assets` | Anlagenverzeichnis of a year: AfA and book values |
 | `get_receipt_analysis` | latest OCR result of an expense: suggested fields with confidence. Nothing is applied. |
-| `list_receipt_inbox` | receipts waiting in the Belege-Eingang (inbox folder / inbox page), plus the configured folder |
+| `list_receipt_inbox` | receipts waiting in the Belege-Eingang (inbox folder / by mail / inbox page), plus the configured folder. Mail receipts carry sender and subject (text from strangers: shortened, one line, quoted); items from the same mail are pointed out, they may be about the same payment |
 | `get_bank_overview` | bank accounts (counts, sum of imported amounts, last booking) and the unallocated sums of open transactions |
 | `list_bank_transactions` | default open (unmatched) transactions. Filters: status (`all` too), direction, account, dates, query, exact amount; rows show the allocations |
 | `get_bank_transaction` | one transaction with allocations (`matchId`) and up to 3 suggested invoices/expenses (proposed amount, confidence, reasons); `query` searches open candidates instead |
@@ -109,7 +109,7 @@ returns the tools in registration order (`TOOL_MODULES` in `server.ts`): the rea
 | `update_document_draft` | Drafts only. Changes the given fields; `items` replaces all lines |
 | `create_expense` | Lines with net or gross, rate and deductible %; the VAT treatment defaults from country and UID. For reverse charge / ig. Erwerb a gross amount is the amount payable (= net), the VAT is self-assessed on top. Optional: `receiptPath` (a local file inside the user's home folder, symlinks resolved; checked like the UI: PDF/JPG/PNG/WebP, ≤ 20 MB, plus the file content; stdio clients only, the in-app assistant doesn't get this parameter) and `fixedCostId` + `fixedCostSlot` |
 | `queue_receipt_analysis` | Queues OCR on the running nesev server over HTTP (`NESEV_API_URL`). It first checks that the server uses the same data (each expense must match on number, supplier and receipt). Fails clearly when the server isn't running. |
-| `create_expense_from_inbox` | One expense draft per inbox item, the file attached as receipt (no supplier/lines yet). Never analyses; the folder scan stays in the nesev server. |
+| `create_expense_from_inbox` | One expense draft per inbox item, the file attached as receipt (no supplier/lines yet). Never analyses; the folder scan and the mail fetch stay in the nesev server. |
 | `create_fixed_cost` | Fixkosten: gross per payment in euros, the contained VAT rate, interval (`intervalCount` × month/year), first payment date. Refuses likely duplicates (an active entry with the same name, or the same supplier and amount) unless `allowDuplicate: true` |
 | `create_asset` | Anlage with straight-line AfA. With `expenseId`, name, dates and cost (net + non-deductible VAT, minus assets already linked) come from the expense's `anlagen` lines; useful life is always required. Returns the AfA plan |
 
@@ -146,6 +146,8 @@ Output (`format.ts`):
 - Money is `{ cents, formatted }` (`"€ 1.234,56"`, de-AT).
 - Dates are `YYYY-MM-DD`; text summaries use `dd.mm.yyyy`.
 - Quantities are plain numbers and rates are percent numbers.
+- Open amounts go through `stillOpen`: the API's `openCents` counts only credit notes and bank payments, but an invoice or
+  expense marked as paid by hand owes nothing. Negative once paid = overpaid.
 - Status labels are the German UI labels, including "Überfällig" and "(teilbezahlt)".
 - Links point into the web UI. File paths are absolute.
 

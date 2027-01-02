@@ -35,6 +35,16 @@ describe("cards", () => {
     });
   });
 
+  test("list_receipt_inbox → where each receipt came from", () => {
+    const item = (id: number, source: string, mails: unknown[] = []) => ({ id, fileName: `${id}.pdf`, receivedAt: "2026-10-05T10:00:00.000Z", sizeKb: 2, source, mails });
+    const card = buildCard("list_receipt_inbox", {
+      total: 4,
+      items: [item(1, "folder"), item(2, "upload"), item(3, "mail", [{ id: 1, sender: "Muster Cloud", subject: "Your invoice" }]), item(4, "mail", [{ id: 2, sender: "", subject: "" }])],
+    });
+    if (card?.kind !== "table") throw new Error("table");
+    expect(card.rows.map((r) => r.cells.source)).toEqual(["Ordner", "hochgeladen", "Mail von Muster Cloud", "Mail"]);
+  });
+
   test("get_dashboard: months after today without bookings are null (no bar, the line ends)", () => {
     const month = (k: string, r: number, e: number) => ({ month: k, revenue: m(r), expenses: m(e), result: m(r - e) });
     const card = buildCard("get_dashboard", { year: 2026, today: "2026-10-14", monthly: [month("2026-09", 100, 40), month("2026-10", 0, 0), month("2026-11", 0, 0), month("2026-12", 500, 0)] });
@@ -71,9 +81,13 @@ describe("cards", () => {
         { label: "Umsatz netto", cents: 500000, hint: `Vorjahr ${formatCents(400000)}`, tone: "revenue" },
         { label: "Ausgaben netto", cents: 120000, hint: `Vorjahr ${formatCents(100000)}`, tone: "expenses" },
         { label: "Ergebnis", cents: 380000, tone: "result" },
-        { label: "Offene Rechnungen", cents: 150000, hint: "2 offen, 1 überfällig", tone: "negative" },
+        { label: "Offene Rechnungen", cents: 150000, hint: "Stand heute: 2 offen, 1 überfällig", tone: "negative" },
       ],
     });
+    // open invoices are as of today: not among the figures of another year
+    const labels = (d: Record<string, unknown>) => buildCards("get_dashboard", d).flatMap((c) => (c.kind === "kpis" ? c.items.map((i) => i.label) : []));
+    expect(labels({ ...data, today: "2026-10-14" })).toContain("Offene Rechnungen");
+    expect(labels({ ...data, today: "2027-01-02" })).toEqual(["Umsatz netto", "Ausgaben netto", "Ergebnis"]);
     // without kpis (older shape) only the chart
     expect(buildCards("get_dashboard", { ...data, kpis: undefined }).map((c) => c.kind)).toEqual(["chart"]);
     expect(buildCards("list_clients", { total: 1, clients: [{ name: "Alpen", link: "/clients/1" }] }).map((c) => c.kind)).toEqual(["table"]);

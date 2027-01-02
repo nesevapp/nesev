@@ -15,6 +15,7 @@ import {
   type HelperTextResult,
   runHelper,
 } from "../lib/ocr/helper";
+import { mailReceiptText } from "../lib/mail-text";
 import { observationsToText } from "../lib/ocr/layout";
 import { AbortedError, runCommand } from "../lib/ocr/run";
 import { tesseractImage, tesseractStatus } from "../lib/ocr/tesseract";
@@ -27,7 +28,7 @@ import { extractFields, type FetchFn, LlmError, type PromptContext } from "./rec
 import { normalizeSupplierName, normalizeUid } from "./receipt-parse";
 import { mergeFields, validateFields } from "./receipt-validate";
 
-// One receipt → text (XML / PDF text layer / OCR) → fields (model + rules) → supplier history → validation.
+// One receipt → text (mail / XML / PDF text layer / OCR) → fields (model + rules) → supplier history → validation.
 
 /** Text extraction backends; injectable for tests. */
 export interface ReceiptTools {
@@ -40,12 +41,14 @@ export interface ReceiptTools {
 }
 
 export interface AnalyzeInput {
-  /** absolute path of the receipt */
+  /** absolute path of the receipt; ".eml" = the mail itself is the receipt */
   file: string;
   settings: OcrSettings;
   context: RulesContext & PromptContext;
   signal?: AbortSignal;
   db: DbOrTx;
+  /** the expense the receipt belongs to: not its own "earlier expense" */
+  expenseId?: number;
   tools?: ReceiptTools;
   fetchFn?: FetchFn;
   /** access to the shared llama-server (default: the process-wide lease) */
@@ -142,13 +145,23 @@ export async function analyzeReceipt(input: AnalyzeInput): Promise<AnalyzeOutput
   };
 
   const bytes = new Uint8Array(await Bun.file(input.file).arrayBuffer());
-  const pdf = isPdf(input.file, bytes);
+  const mail = input.file.toLowerCase().endsWith(".eml");
+  const pdf = !mail && isPdf(input.file, bytes);
   let text = "";
   let textSource: TextSource | null = null;
   let pageCount: number | undefined;
 
-  // 1. embedded e-invoice
   let t = performance.now();
+  let sender = "";
+  if (mail) {
+    ({ text, supplier: sender } = await mailReceiptText(bytes).catch(() => {
+      throw new Error("Die Mail konnte nicht gelesen werden");
+    }));
+    textSource = "mail";
+    timings.text = elapsed(t);
+  }
+
+  // 1. embedded e-invoice
   if (pdf) {
     const xml = await extractEmbeddedInvoiceXml(bytes);
     const parsed = xml ? parseEInvoiceXml(xml) : null;
@@ -157,7 +170,7 @@ export async function analyzeReceipt(input: AnalyzeInput): Promise<AnalyzeOutput
       text = `${parsed.summary}\n\n${layer?.pages.join("\n\n") ?? ""}`.trim();
       // the XML has no expense category: take the keyword guess from the text
       const category = extractWithRules(text, input.context).fields.category;
-      const history = supplierHistory(input.db, category ? { ...parsed.fields, category } : parsed.fields, input.context.smallBusiness);
+      const history = supplierHistory(input.db, category ? { ...parsed.fields, category } : parsed.fields, input.context.smallBusiness, input.expenseId);
       const v = validateFields(history.fields, input.today);
       timings.text = elapsed(t);
       timings.total = elapsed(started);
@@ -224,6 +237,8 @@ export async function analyzeReceipt(input: AnalyzeInput): Promise<AnalyzeOutput
   // 4. rules (always) + local model
   const rules = extractWithRules(text, input.context);
   warnings.push(...rules.warnings);
+  // who sent the mail is a better guess than its first lines
+  if (sender) rules.fields.supplierName = { value: sender, confidence: 0.7, source: "rules" };
   let fields = rules.fields;
   let error = "";
   let llmSkipped = true;
@@ -246,9 +261,10 @@ export async function analyzeReceipt(input: AnalyzeInput): Promise<AnalyzeOutput
   }
 
   // 5. supplier history + validation
-  const history = supplierHistory(input.db, fields, input.context.smallBusiness);
+  const history = supplierHistory(input.db, fields, input.context.smallBusiness, input.expenseId);
   let v = validateFields(history.fields, input.today);
-  const amountBasis = detectAmountBasis(text, v.fields);
+  // how euro amounts are entered; an amount in another currency isn't
+  const amountBasis = v.fields.originalAmount ? undefined : detectAmountBasis(text, v.fields);
   if (amountBasis?.value === "gross") {
     const repaired = repairGrossTaxLines(text, v.fields);
     if (repaired) {
@@ -292,7 +308,8 @@ async function runModel(input: AnalyzeInput, text: string, tools: ReceiptTools, 
   const { settings, signal } = input;
   const config = llamaConfigFor(settings);
   step.model = modelAlias(config.model);
-  const images = settings.mode === "vision" ? await tools.pageImages(input.file, signal) : undefined;
+  // a mail has no page images
+  const images = settings.mode === "vision" && !input.file.toLowerCase().endsWith(".eml") ? await tools.pageImages(input.file, signal) : undefined;
   // the lease keeps the assistant from restarting the server while this receipt is extracted
   let started = false;
   try {
@@ -331,6 +348,7 @@ export function supplierHistory(
   db: DbOrTx,
   input: ReceiptFields,
   smallBusiness = false,
+  expenseId = 0,
 ): { fields: ReceiptFields; matched?: ReceiptExtraction["matchedSupplier"] } {
   const fields = { ...input };
   let name: string | undefined;
@@ -340,7 +358,7 @@ export function supplierHistory(
     const row = db
       .select({ name: expenses.supplierName })
       .from(expenses)
-      .where(sql`replace(replace(upper(${expenses.supplierUid}), ' ', ''), '-', '') = ${uid} and ${expenses.supplierName} <> ''`)
+      .where(sql`replace(replace(upper(${expenses.supplierUid}), ' ', ''), '-', '') = ${uid} and ${expenses.supplierName} <> '' and ${expenses.id} <> ${expenseId}`)
       .orderBy(desc(expenses.issueDate), desc(expenses.id))
       .limit(1)
       .get();
@@ -354,7 +372,7 @@ export function supplierHistory(
   const wanted = normalizeSupplierName(candidateName);
   if (wanted.length < 3) return { fields };
   const term = candidateName.trim().split(/\s+/)[0]!;
-  const suggestion = supplierSuggestions(db, term, 50).find((s) => {
+  const suggestion = supplierSuggestions(db, term, 50, expenseId).find((s) => {
     const n = normalizeSupplierName(s.name);
     return by === "uid" ? s.name === name : n === wanted || (n.length >= 4 && (n.startsWith(wanted) || wanted.startsWith(n)));
   });
