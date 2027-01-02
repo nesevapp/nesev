@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type FetchFn, extractFields, jsonBody, strictSchema } from "./receipt-llm";
+import { type FetchFn, extractFields, jsonBody, type LlmOutput, mapLlmOutput, strictSchema } from "./receipt-llm";
 
 const BASE = "http://127.0.0.1:40001/v1";
 const KEY = "per-process-key";
@@ -126,5 +126,46 @@ describe("llama-server client", () => {
     await expect(extractFields({ baseUrl: BASE, apiKey: KEY, model: "m", text: TEXT, fetchFn: garbage })).rejects.toThrow(
       "Modell lieferte kein gültiges JSON (Antwort abgeschnitten",
     );
+  });
+});
+
+describe("tax rows with the same rate", () => {
+  const row = (ratePercent: number, net: number, tax: number) => ({ ratePercent, net, tax, gross: Math.round((net + tax) * 100) / 100 });
+  const rows = (grossTotal: number | null, ...taxLines: NonNullable<LlmOutput["taxLines"]>) =>
+    mapLlmOutput({ grossTotal, taxLines }).taxLines?.value.map((r) => [r.taxRateBp, r.netCents, r.taxCents, r.grossCents]);
+
+  test("added up when that makes the total", () => {
+    expect(rows(312.4, row(0, 300, 0), row(0, 12.4, 0))).toEqual([[0, 31240, 0, 31240]]);
+    expect(rows(174, row(20, 100, 20), row(10, 40, 4), row(20, 8.33, 1.67))).toEqual([
+      [1000, 4000, 400, 4400],
+      [2000, 10833, 2167, 13000],
+    ]);
+    // a discount, a credit note, two equal rows
+    expect(rows(108, row(20, 100, 20), row(20, -10, -2))).toEqual([[2000, 9000, 1800, 10800]]);
+    expect(rows(-36, row(20, -20, -4), row(20, -10, -2))).toEqual([[2000, -3000, -600, -3600]]);
+    expect(rows(24, row(20, 10, 2), row(20, 10, 2))).toEqual([[2000, 2000, 400, 2400]]);
+  });
+
+  test("a repeated row or a total row is not added", () => {
+    expect(rows(120, row(20, 100, 20), row(20, 100, 20))).toEqual([[2000, 10000, 2000, 12000]]);
+    // repeated, next to a second real row
+    expect(rows(180, row(20, 100, 20), row(20, 100, 20), row(20, 50, 10))).toEqual([[2000, 15000, 3000, 18000]]);
+    // total of the rate, at the end or in front
+    expect(rows(180, row(20, 100, 20), row(20, 50, 10), row(20, 150, 30))).toEqual([[2000, 15000, 3000, 18000]]);
+    expect(rows(180, row(20, 150, 30), row(20, 100, 20), row(20, 50, 10))).toEqual([[2000, 15000, 3000, 18000]]);
+    expect(rows(224, row(20, 100, 20), row(20, 50, 10), row(20, 150, 30), row(10, 40, 4))).toEqual([
+      [1000, 4000, 400, 4400],
+      [2000, 15000, 3000, 18000],
+    ]);
+    // total of all rates, listed before the row it repeats the rate of
+    expect(rows(164, row(20, 140, 24), row(10, 40, 4), row(20, 100, 20))).toEqual([
+      [1000, 4000, 400, 4400],
+      [2000, 10000, 2000, 12000],
+    ]);
+  });
+
+  test("unclear: the first row of a rate, as before", () => {
+    expect(rows(null, row(0, 300, 0), row(0, 12.4, 0))).toEqual([[0, 30000, 0, 30000]]);
+    expect(rows(500, row(0, 300, 0), row(0, 12.4, 0))).toEqual([[0, 30000, 0, 30000]]);
   });
 });
