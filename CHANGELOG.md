@@ -31,6 +31,11 @@ Database migrations 0017 and 0018 run automatically on start (a snapshot is writ
 - **After updating, restart Claude Desktop and other MCP clients.** With an MCP server still running the old version,
   an expense created from the Belege-Eingang loses the link to its mail.
 
+### Fixed
+
+- Belege-Eingang: a receipt whose expense you deleted can be uploaded or dropped into the folder again. Until now it was
+  refused as „bereits als Ausgabe übernommen“.
+
 ## [0.2.0] – 2026-12-24
 
 Year-end tax returns and a lock for filed periods. **Some figures of past periods change** (see Changed and Fixed): make

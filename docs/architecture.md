@@ -370,8 +370,8 @@ start, optional end, active, notes). They only feed the forecast; nothing is boo
   gives a German status (`GET /status`), no crash.
 - Import: copy to `<data dir>/receipts/inbox/<sha12>-<name>`, a row in `receipt_inbox_items`, the source moved to
   `<folder>/Importiert/` (name collisions → „x (2).pdf“; nothing is deleted). Dedupe by sha256 against open items and
-  existing expense receipts (still moved). A dismissed file dropped again comes back. If the move fails, the file is
-  remembered by path/size/mtime so it isn't re-read.
+  existing expense receipts (still moved). A dismissed file dropped or uploaded again comes back, and so does one whose
+  expense was deleted. If the move fails, the file is remembered by path/size/mtime so it isn't re-read.
 - Page: list with preview and multi-select; „Als Ausgabe anlegen“ (one draft per item), „Anlegen + analysieren“ (then
   the web calls `POST /api/receipts/analyze` – explicit), „Verwerfen“, drop zone / „Dateien hinzufügen“, „Jetzt
   prüfen“ (folder and mailbox). A badge on „Ausgaben“ in the sidebar counts new receipts and mails to check.
@@ -424,7 +424,8 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
   file is, not its name or MIME type. Forwarded mails are read too. Pictures shown in the mail text, calendar entries,
   contacts and signatures are ignored; anything else that isn't taken gives a reason for the review list (encrypted,
   unsupported type, too large, mail possibly incomplete). A receipt nesev already has isn't added again, only linked to
-  the mail. A dismissed one doesn't come back (unlike a file dropped again); the mail goes to the review list.
+  the mail. One that was dismissed, or whose expense was deleted, doesn't come back (unlike a file dropped again); the
+  mail goes to the review list.
 - **Limits:** mail 50 MB (larger ones go to `review` without a download), receipt 20 MB, 20 receipts per mail, forwarded
   mails 3 levels deep and 50 per mail.
 - **Mail copies** (`services/mails.ts`): the unchanged mail in `<data dir>/receipts/mails/<year>/<sha12>.eml`, one file

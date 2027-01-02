@@ -9,6 +9,7 @@ import { receiptInboxItems } from "../db/schema";
 import { getExpense, listExpenses, setExpenseAttachment, createExpense, deleteExpense } from "./expenses";
 import {
   addInboxFile,
+  addUploadedFiles,
   checkInboxFolder,
   convertInboxItems,
   dismissInboxItems,
@@ -324,7 +325,25 @@ describe("inbox items", () => {
     const converted = { kind: "duplicate", cause: "converted", reason: "bereits als Ausgabe übernommen" };
     expect(await add()).toMatchObject({ ...converted, expenseId: expense!.id });
     await deleteExpense(db, expense!.id, dataDir);
-    expect(await add()).toMatchObject({ ...converted, expenseId: null });
+    const deleted = { kind: "duplicate", cause: "converted", reason: "war schon übernommen, die Ausgabe dazu wurde aber gelöscht" };
+    expect(await add(false)).toMatchObject({ ...deleted, expenseId: null });
+  });
+
+  test("the expense made from it was deleted: the same file uploaded or dropped again comes back, a mail doesn't bring it", async () => {
+    const { db, dataDir } = setup();
+    const file = () => new File([pdf("weg")], "a.pdf");
+    const { added } = await addUploadedFiles(db, [file()], { dataDir });
+    const [expense] = await convertInboxItems(db, [added[0]!.id], dataDir);
+    expect(await addUploadedFiles(db, [file()], { dataDir })).toMatchObject({ added: [], duplicates: [{ reason: "bereits als Ausgabe übernommen" }] });
+    await deleteExpense(db, expense!.id, dataDir);
+
+    expect(await addInboxFile(db, { name: "a.pdf", bytes: pdf("weg") }, { dataDir, reviveDismissed: false })).toMatchObject({ kind: "duplicate", cause: "converted" });
+    expect(listInboxItems(db)).toEqual([]);
+
+    const again = await addUploadedFiles(db, [file()], { dataDir });
+    expect(again).toMatchObject({ added: [{ id: added[0]!.id, status: "new", expenseId: null }], duplicates: [] });
+    expect(existsSync(join(dataDir, again.added[0]!.storedPath!))).toBe(true);
+    expect(await convertInboxItems(db, [added[0]!.id], dataDir)).toHaveLength(1);
   });
 
   test("reviveDismissed: false leaves a dismissed item dismissed; an expense with the file is named first", async () => {
