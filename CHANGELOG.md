@@ -7,7 +7,10 @@ they are called out here, and database migrations always run automatically on st
 
 ## [Unreleased]
 
-Database migrations 0017 to 0020 run automatically on start (a snapshot is written first).
+## [0.3.0] – 2027-01-02
+
+Receipts by e-mail, receipts in a foreign currency, and a more reliable Belegerkennung. Database migrations 0017 to 0020
+run automatically on start (a snapshot is written first).
 
 ### Added
 
@@ -37,7 +40,7 @@ Database migrations 0017 to 0020 run automatically on start (a snapshot is writt
 ### Changed
 
 - Belegerkennung: amounts in a foreign currency can no longer be taken over as euros. For suppliers outside the EU that
-  charge no VAT it suggests Reverse Charge.
+  charge no VAT it suggests Reverse Charge, but not for travel, food, fuel and insurance.
 - More countries to choose from for suppliers and clients (e.g. Kanada, Panama, Singapur).
 - Reverse Charge with 0 % VAT: the expense and the UVA point out that the recipient owes the tax, with a button that
   enters 20 %, and when „ohne USt“ fits instead (e.g. a hotel abroad).
@@ -59,6 +62,7 @@ Database migrations 0017 to 0020 run automatically on start (a snapshot is writt
 - Assistant and MCP: asked about a past year, today's open and overdue invoices are no longer listed among its figures.
 - Belege-Eingang: a receipt whose expense you deleted can be uploaded or dropped into the folder again. Until now it was
   refused as „bereits als Ausgabe übernommen“.
+- Belege-Eingang: a double click on „Verwerfen“ or „Als Ausgabe anlegen“ no longer hits the next receipt too.
 
 ## [0.2.0] – 2026-12-24
 
@@ -276,7 +280,8 @@ user interface is German.
   security headers and a Content Security Policy for the web app; uploaded files typed by content. See
   [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/nesevapp/nesev/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/nesevapp/nesev/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/nesevapp/nesev/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/nesevapp/nesev/compare/v0.1.5...v0.2.0
 [0.1.5]: https://github.com/nesevapp/nesev/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/nesevapp/nesev/compare/v0.1.3...v0.1.4
