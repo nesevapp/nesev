@@ -7,6 +7,10 @@ they are called out here, and database migrations always run automatically on st
 
 ## [Unreleased]
 
+## [0.3.1] – 2027-01-02
+
+A fix for entering last year's receipts. No database migration.
+
 ### Fixed
 
 - **Expense numbers of last year's receipts:** a receipt from the Belege-Eingang, a mail or a dropped file got its number
@@ -288,7 +292,8 @@ user interface is German.
   security headers and a Content Security Policy for the web app; uploaded files typed by content. See
   [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/nesevapp/nesev/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/nesevapp/nesev/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/nesevapp/nesev/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/nesevapp/nesev/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/nesevapp/nesev/compare/v0.1.5...v0.2.0
 [0.1.5]: https://github.com/nesevapp/nesev/compare/v0.1.4...v0.1.5
