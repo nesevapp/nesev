@@ -413,7 +413,8 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
 - **Start date:** a calendar day in Vienna. It only counts when the folder is taken in (first fetch, another account,
   folder, start date or UIDVALIDITY), which needs a complete list. A new start date only reconsiders `skipped` mails.
 - **UIDVALIDITY changed:** all mails from the start date on are read again. Receipts nesev already has are recognised by
-  sha256, and the new result replaces an old review entry of the same mail.
+  sha256, and the new result replaces an old review entry of the same mail. A mail still waiting without a copy is
+  dropped if one with the same time and size is about to be read.
 - **Gone mails:** a mail waiting for another attempt that is no longer in the folder goes to `review`. If the folder
   changes or a UID now belongs to another mail, open entries are set aside (`uid_validity` = `gone-<id>`) and stay with
   their copy, and so do finished ones, for the history.

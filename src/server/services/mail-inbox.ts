@@ -577,10 +577,31 @@ export class MailInbox {
   /** Mails to be tried again that are no longer in the (completely listed) folder would otherwise wait forever. */
   private settleGoneMails(run: Run, uidValidity: string, list: ImapMessageInfo[]): void {
     const uids = new Set(list.map((m) => m.uid));
-    const waiting = this.db.select().from(mailInboxMessages).where(eq(mailInboxMessages.status, "retry")).all();
-    for (const row of waiting) {
-      if (row.uidValidity !== uidValidity || !uids.has(row.uid)) this.settleGone(run, row.id);
+    const gone = this.db
+      .select()
+      .from(mailInboxMessages)
+      .where(eq(mailInboxMessages.status, "retry"))
+      .all()
+      .filter((row) => row.uidValidity !== uidValidity || !uids.has(row.uid));
+    if (!gone.length) return;
+    // After a new UIDVALIDITY most are still there under another UID: this fetch reads them as new mails. Not so if they
+    // are skipped for the start date now, hence only mails without a row.
+    const known = this.rowsByUid(this.db, uidValidity);
+    const unread = list.filter((m) => m.internalDate !== "" && !known.has(m.uid));
+    for (const row of gone) {
+      const same = row.uidValidity === uidValidity ? -1 : unread.findIndex((m) => m.internalDate === row.internalDate && m.size === row.size);
+      if (same !== -1 && this.dropWithoutCopy(run, row.id)) unread.splice(same, 1);
+      else this.settleGone(run, row.id);
     }
+  }
+
+  /** false if there is a copy: that one stays on the review list until the mail has been read again (dropOldReviews) */
+  private dropWithoutCopy(run: Run, id: number): boolean {
+    return this.write(run, (tx) => {
+      if (tx.select({ id: mailLinks.id }).from(mailLinks).where(eq(mailLinks.messageId, id)).get()) return false;
+      tx.delete(mailInboxMessages).where(eq(mailInboxMessages.id, id)).run();
+      return true;
+    });
   }
 
   /** Seen before but never read completely: the user has to know, whether or not there is a copy. */

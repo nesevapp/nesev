@@ -854,6 +854,33 @@ describe("attempts", () => {
     expect(row(db, 1)).toMatchObject({ status: "review", reason: "Mail ist nicht mehr im Ordner" });
   });
 
+  test("new UIDVALIDITY while mails wait without a copy: the same mail is simply read again, one that is gone goes to review", async () => {
+    const { db, inbox, server } = await ready();
+    const brokenOff = () => {
+      throw new ImapError("network", "weg");
+    };
+    server.add(1, invoice("a"));
+    server.onFetch = brokenOff;
+    await inbox.fetchNow();
+    server.add(2, invoice("bb"));
+    await inbox.fetchNow();
+    // arrived before the start date, moved in later: it will be skipped under the new numbering, so the user has to know
+    server.add(3, invoice("ccc"), { internalDate: "2026-08-05T10:00:00.000Z" });
+    await inbox.fetchNow();
+    expect(rows(db).map((r) => r.status)).toEqual(["retry", "retry", "retry"]);
+
+    server.onFetch = () => {};
+    server.folder.uidValidity = "3";
+    server.folder.mails = server.folder.mails.filter((m) => m.uid !== 2).map((m) => ({ ...m, uid: m.uid + 10 }));
+    expect(await inbox.fetchNow()).toMatchObject({ added: 1, reviews: 2, error: null });
+    expect(rows(db).map((r) => [r.uid, r.status])).toEqual([
+      [2, "review"],
+      [3, "review"],
+      [11, "done"],
+      [13, "skipped"],
+    ]);
+  });
+
   test("a mail with a refused receipt that leaves the folder: review with sender, subject and copy", async () => {
     const { db, dataDir, inbox, server } = await ready((s) => s.add(1, invoice("a")), {
       addFile: async () => {
