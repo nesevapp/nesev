@@ -123,7 +123,7 @@ takes it per receipt, chat per model call, so neither restarts the server under 
 - **Receipts uploaded in the chat** (`chat-uploads.ts`, `recordUploads` in `chat.ts`,
   `POST /api/chat/conversations/:id/uploads`): stored as a `user` message whose `tool_result` JSON is
   `{kind: "uploads", uploads: [...], failures}` and whose content is one German line per receipt („Hochgeladener
-  Beleg: Ausgabe ER-2026-0014 (id 14), Entwurf ohne Lieferant und Positionen, Datei „kassenbon.png“.“). No model call.
+  Beleg: Ausgabe id 14, Entwurf ohne Lieferant und Positionen, Datei „kassenbon.png“.“). No model call.
   `buildHistory` puts these lines in front of the next user message, plus a hint generated at request time: change
   exactly that expense by its id; the amount is unknown, so `lines`/`category` only with an amount from the user or
   `get_receipt_analysis`, else ask. While at most 3 user messages followed the last upload, the expenses group is

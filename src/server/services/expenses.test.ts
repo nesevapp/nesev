@@ -108,12 +108,33 @@ describe("expenses service", () => {
     const db = createTestDb();
     const a = createExpense(db, { supplierName: "A1", issueDate: "2026-03-01", lines: [line()] });
     const b = createExpense(db, { supplierName: "B", issueDate: "2026-03-02", lines: [] });
-    const c = createExpense(db, { supplierName: "C", issueDate: "2025-12-31", lines: [] });
+    const c = createExpense(db, { supplierName: "C", issueDate: "2025-12-31", lines: [line()] });
     expect(a.number).toBe("ER-2026-0001");
-    expect(b.number).toBe("ER-2026-0002");
+    expect(b.number).toBeNull();
     expect(c.number).toBe("ER-2025-0001");
     expect(a).toMatchObject({ netCents: 1000, taxCents: 200, grossCents: 1200, incomplete: false });
     expect(b.incomplete).toBe(true);
+  });
+
+  test("a draft gets its number with its first lines, in the year of its real date", () => {
+    const db = createTestDb();
+    const numbers = (id: number, ...updates: Parameters<typeof updateExpense>[2][]) => updates.map((u) => updateExpense(db, id, u).number);
+    const draft = () => createExpense(db, {}).id; // dropped receipt: dated today
+    // filling in last year's receipts takes nothing from this year's sequence, in whatever order they are done
+    const [a, b] = [draft(), draft()];
+    expect(numbers(b, { issueDate: "2024-03-05", lines: [line()] })).toEqual(["ER-2024-0001"]);
+    expect(numbers(a, { supplierName: "A" }, { issueDate: "2024-02-01" }, { lines: [line()] })).toEqual([null, null, "ER-2024-0002"]);
+    expect(createExpense(db, { issueDate: "2025-01-01", lines: [line()] }).number).toBe("ER-2025-0001");
+    // from then on it stays, whatever changes
+    expect(numbers(a, { issueDate: "2025-02-01" }, { lines: [line({ netCents: 5 })] }, { lines: [] }, { lines: [line()] })).toEqual(Array(4).fill("ER-2024-0002"));
+  });
+
+  test("a draft numbered on creation by an older version: a date in another year gives it a number there", () => {
+    const db = createTestDb();
+    const { id } = createExpense(db, { issueDate: "2027-01-02" });
+    db.update(expenses).set({ number: "ER-2027-0001" }).where(eq(expenses.id, id)).run();
+    expect(updateExpense(db, id, { issueDate: "2027-02-01", supplierName: "X" }).number).toBe("ER-2027-0001");
+    expect(updateExpense(db, id, { issueDate: "2026-12-30", lines: [line()] }).number).toBe("ER-2026-0001");
   });
 
   test("update keeps totals consistent with lines and treatment", () => {
@@ -328,7 +349,7 @@ describe("expenses service", () => {
     const drafts = await createDraftsFromFiles(db, [pdf("a.pdf"), pdf("b-rechnung.pdf")], dataDir);
     expect(drafts).toHaveLength(2);
     expect(drafts.map((d) => d.attachmentName)).toEqual(["a.pdf", "b-rechnung.pdf"]);
-    expect(drafts.every((d) => d.incomplete && d.attachmentPath && d.number?.startsWith("ER-"))).toBe(true);
+    expect(drafts.every((d) => d.incomplete && d.attachmentPath && d.number === null)).toBe(true);
     // invalid files reject the whole batch before anything is created
     await expect(
       createDraftsFromFiles(db, [pdf(), new File(["x"], "x.exe", { type: "application/x-msdownload" })], dataDir),

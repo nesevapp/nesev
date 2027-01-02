@@ -7,6 +7,18 @@ they are called out here, and database migrations always run automatically on st
 
 ## [Unreleased]
 
+## [0.3.1] – 2027-01-02
+
+A fix for entering last year's receipts. No database migration.
+
+### Fixed
+
+- **Expense numbers of last year's receipts:** a receipt from the Belege-Eingang, a mail or a dropped file got its number
+  (`ER-…`) on creation, in the current year, so receipts of 2026 entered in January 2027 became `ER-2027-…` and kept that
+  after the date was corrected. An expense now gets its number when its first Position is saved, in the year of its
+  Belegdatum; until then the list shows „Entwurf“. Drafts without Positionen that already have a number get a new one if
+  you move them to another year; completed expenses keep theirs.
+
 ## [0.3.0] – 2027-01-02
 
 Receipts by e-mail, receipts in a foreign currency, and a more reliable Belegerkennung. Database migrations 0017 to 0020
@@ -280,7 +292,8 @@ user interface is German.
   security headers and a Content Security Policy for the web app; uploaded files typed by content. See
   [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/nesevapp/nesev/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/nesevapp/nesev/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/nesevapp/nesev/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/nesevapp/nesev/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/nesevapp/nesev/compare/v0.1.5...v0.2.0
 [0.1.5]: https://github.com/nesevapp/nesev/compare/v0.1.4...v0.1.5
