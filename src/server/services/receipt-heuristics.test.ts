@@ -132,6 +132,7 @@ describe("parsing helpers", () => {
     expect(amountsIn("2 x 12.10 24.20")).toEqual([1210, 2420]);
     expect(amountsIn("Guthaben -3.20, Rest 1.234,56. Danke")).toEqual([-320, 123456]);
     expect(amountsIn("Preise ab 20.10 EUR")).toEqual([2010]);
+    expect(amountsIn("Betrag: 12.10. 1234 Wien")).toEqual([1210]);
   });
 
   test("dates", () => {
@@ -259,6 +260,9 @@ describe("periods for exchange, return and guarantee are no payment term", () =>
     "Exchange within 30 days",
     "Umtausch bis 31.10.2026",
     "Garantie bis 01.10.2028",
+    "Umtausch nur mit Kassenbon\ninnerhalb von 14 Tagen",
+    "Rückgabe nur mit Kassenbon, innerhalb von 14 Tagen",
+    "Full refund policy. Within 15 days of purchase",
   ])
     test(line, () => expect(due(line)).toBeUndefined());
 
@@ -269,6 +273,24 @@ describe("periods for exchange, return and guarantee are no payment term", () =>
     expect(due("Zahlbar innerhalb von 30 Tagen, 24 Monate Garantie")).toBe("2026-10-31");
     expect(due("Fällig am 15.10.2026, Rückgabe bis 31.10.2026")).toBe("2026-10-15");
   });
+
+  for (const [line, date] of [
+    ["Zahlung innerhalb von 14 Tagen, Beanstandungen innerhalb von 8 Tagen", "2026-10-15"],
+    ["Netto innerhalb 30 Tagen. Garantie 24 Monate.", "2026-10-31"],
+    ["Garantie 24 Monate, innerhalb 30 Tagen netto", "2026-10-31"],
+    ["Bitte begleichen Sie den Betrag innerhalb von 14 Tagen. Einwendungen sind schriftlich zu erheben.", "2026-10-15"],
+    ["Zahlungsfrist: innerhalb 14 Tagen, Gewährleistung 2 Jahre", "2026-10-15"],
+    ["Bitte bezahlen Sie bis 15.10.2026, Garantie 2 Jahre", "2026-10-15"],
+    ["Bitte bezahlen Sie bis 15.10.26. Garantie 2 Jahre", "2026-10-15"],
+    ["Bis 15.10.2026 ohne Abzug, Reklamationen innerhalb 8 Tagen", "2026-10-15"],
+    ["Umtausch bis 31.10.2026, Zahlung bis 15.10.2026", "2026-10-15"],
+    ["Payment within 30 days. Warranty 12 months.", "2026-10-31"],
+    ["Umtausch innerhalb 14 Tagen • zahlbar innerhalb 30 Tagen", "2026-10-31"],
+    ["Fällig 15.10.2026 (Garantie bis 01.10.2028)", "2026-10-15"],
+    ["Payment due October 15, 2026 (refunds until October 31, 2026)", "2026-10-15"],
+    ["Keine Rückgabe.\nInnerhalb von 14 Tagen auf unser Konto", "2026-10-15"],
+  ] as const)
+    test(`${line} → ${date}`, () => expect(due(line)).toBe(date));
 });
 
 describe("supplier UID below a reverse-charge note", () => {
@@ -295,6 +317,15 @@ describe("supplier UID below a reverse-charge note", () => {
     expect(uid("UID des Leistungsempfängers: DE246813573")).toBeUndefined();
     expect(uid("Steuerschuldnerschaft des Leistungsempfängers, UID des Kunden: DE246813573")).toBeUndefined();
     expect(uid("Übergang der Steuerschuld", "Kunde: Berta Beispiel", own)).toBeUndefined();
+    expect(uid("Übergang der Steuerschuld. Umsatzsteuer-ID des Leistungsempfängers DE246813573")).toBeUndefined();
+    expect(uid("Übergang der Steuerschuld, Steuernummer des Kunden DE246813573")).toBeUndefined();
+    expect(uid("Übergang der Steuerschuld nach § 19 UStG. Unternehmen des Kunden DE246813573")).toBeUndefined();
+  });
+
+  test("a UID right after the customer in the note is the customer's", () => {
+    const note = "Übergang der Steuerschuld auf den Kunden ATU24681351";
+    expect(uid(note)).toBeUndefined();
+    expect(uid(note, own)).toBe("DE246813573");
   });
 });
 
@@ -306,9 +337,26 @@ describe("supplier name", () => {
   });
 
   test("contact lines are still no name", () => {
-    for (const l of ["Tel. 01 234 56", "Tel 01/234 56 78", "Telefon 01 234 56", "TELEFAX 01 234 57", "Telefonnr. 01 23", "Fax 01 234 57", "UID ATU 246", "IBAN AT48"])
+    for (const l of ["Tel. 01 234 56", "Tel 01/234 56 78", "Telefon 01 234 56", "TELEFAX 01 234 57", "Telefonnr. 01 23", "Fax 01 234 57", "UID ATU 246", "IBAN AT48", "IBANAT48", "Telephone 01 234 56", "Telefonisch erreichbar Mo-Fr", "Telekopie 01 234", "Telef. 01 234"])
       expect(name(l, "Muster Handel")).toBe("Muster Handel");
   });
+});
+
+// receipt text comes from strangers: no pattern may take quadratic time (limits are generous, the real time is some ms)
+describe("long hostile text", () => {
+  const cases: Record<string, string> = {
+    dates: `Summe ${"20.10. ".repeat(30_000)}`,
+    customers: "kunde".repeat(40_000),
+    notes: "steuerschuld den kunde ".repeat(9_000),
+    periods: "Umtausch, innerhalb ( • ".repeat(9_000),
+    own: "Mustermann ".repeat(18_000),
+  };
+  for (const [name, text] of Object.entries(cases))
+    test(name, () => {
+      const start = performance.now();
+      extractWithRules(text, OWN);
+      expect(performance.now() - start).toBeLessThan(1_000);
+    });
 });
 
 describe("observationsToText", () => {
@@ -359,6 +407,10 @@ describe("category rules", () => {
     expect(category("Berta Muster", "Softwareentwicklung")).toBeUndefined();
     // the receipt's own words still count
     expect(category("Berta Muster Softwareentwicklung", "Hosting Oktober")).toBe("software_abos");
+    // printed without the legal form; a single word is too general for that
+    expect(findCategory("Berta Muster Softwareentwicklung", "Berta Muster Softwareentwicklung e.U.")).toBeUndefined();
+    expect(findCategory("Muster Software", "Muster Software GmbH")).toBeUndefined();
+    expect(findCategory("Hotel Beispiel", "Hotel GmbH")?.value).toBe("reise");
     expect(findCategory("Mustermann Softwareentwicklung", "Mustermann")?.value).toBe("software_abos");
     expect(findCategory("Hosting", "")?.value).toBe("software_abos");
   });

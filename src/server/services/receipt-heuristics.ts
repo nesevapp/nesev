@@ -43,7 +43,7 @@ function isDatePart(before: string, match: string, after: string): boolean {
   if (/^\.\d/.test(after)) return true;
   if (!after.startsWith(".") || !DAY_MONTH_RE.test(match)) return false;
   return (
-    /^\.\s\d{4}(?!\d|[.,]\d)/.test(after) ||
+    /^\.\s(?:19|20)\d{2}(?!\d|[.,]\d)/.test(after) ||
     /^\.\s?(?:[-–—]|bis|und)\s?\d{1,2}\.\d{1,2}\./.test(after) ||
     /(?:\b(?:am|ab|vom|bis|seit)\s|\d\.\s?[-–—]\s?)$/i.test(before)
   );
@@ -53,7 +53,9 @@ export function amountsIn(line: string): number[] {
   const out: number[] = [];
   for (const m of line.matchAll(AMOUNT_RE)) {
     const after = line.slice(m.index! + m[0].length);
-    if (after.trimStart().startsWith("%") || isDatePart(line.slice(0, m.index!), m[0], after)) continue;
+    // a few characters are enough, and a long line stays linear
+    const before = line.slice(Math.max(0, m.index! - 10), m.index!);
+    if (after.trimStart().startsWith("%") || isDatePart(before, m[0], after)) continue;
     const cents = parseAmountCents(m[0]);
     if (cents != null) out.push(cents);
   }
@@ -166,14 +168,28 @@ const DUE_LABEL = /(fällig|faellig|zahlbar bis|due date|payment due|due on|zahl
 /** a period for something else than paying: exchange, return, guarantee, complaints, … */
 const NOT_DUE =
   /refund|return|exchange|cancel|withdraw|warrant|guarantee|erstattung|umtausch|umgetauscht|retour|(?:rück|rueck|zurück|zurueck)(?:gabe|geb|gegeben|nahme|send|gesendet|tritt)|widerruf|widerspr|einspruch|garantie|gew(?:ä|ae)hrleist|kündig|storn|reklam|beanstand|mängel|einwend/i;
-const PAYABLE = /zahlbar|zu (?:be)?zahlen|zahlungsziel|(?<!\p{L})(?:fällig|faellig|überweis|payable|due)/iu;
+/** names the payment: decides where a part mentions both */
+const PAYABLE =
+  /zahlbar|zu (?:be)?zahlen|zahlungs(?:ziel|frist|kondition|bedingung|termin)|ohne abzug|(?<!\p{L})(?:netto|fällig|faellig|überweis|begleich|payable|due)/iu;
+/** sentences, clauses, brackets; not at the "." or "," of a date ("3. Oktober 2026", "October 3, 2026") */
+const PARTS = /(?<=\.\d{1,2}\.\d{2})[.,;]\s|(?<!\b\d{1,2})[.,;!?]\s|\s[-–—|/·]\s|\s?[•()]\s?/;
+const PERIOD_START = /^(?:innerhalb|binnen|within|bis)\b/i;
 
-/** The line without a period that isn't for paying; next to such a period, only what names the payment. */
-function paymentTerms(line: string): string {
-  if (!NOT_DUE.test(line)) return line;
-  // not at the "." or "," of a date ("3. Oktober 2026", "October 3, 2026")
-  const parts = line.split(/(?<!\b\d{1,2})[.,;!?]\s|\s[-–—|/]\s/);
-  return parts.filter((p) => PAYABLE.test(p)).join("\n");
+/**
+ * The lines without periods that aren't for paying. A part that starts with a period belongs to the one before, also on
+ * the previous line ("Umtausch nur mit Kassenbon⏎innerhalb von 14 Tagen"), unless that ended the sentence.
+ */
+function paymentTerms(lines: string[]): string[] {
+  let other = false;
+  return lines.map((line) => {
+    const parts = line.split(PARTS);
+    const kept = parts.filter((part) => {
+      other = !PAYABLE.test(part) && (NOT_DUE.test(part) || (other && PERIOD_START.test(part)));
+      return !other;
+    });
+    if (/[.!?]$/.test(line)) other = false;
+    return kept.length === parts.length ? line : kept.join("\n");
+  });
 }
 const NOT_ISSUE = /(fällig|faellig|due|leistung|liefer|zeitraum|period|zahlbar|gültig|valid|geburts|seit)/i;
 
@@ -184,11 +200,11 @@ function datesIn(line: string): string[] {
 function findDates(lines: string[]) {
   let issueDate: FieldSuggestion<string> | undefined;
   let dueDate: FieldSuggestion<string> | undefined;
-  for (const line of lines) {
+  const terms = paymentTerms(lines);
+  for (const [i, line] of lines.entries()) {
     const dates = datesIn(line);
     if (!dates.length) continue;
-    const terms = paymentTerms(line);
-    const due = DUE_LABEL.test(terms) ? datesIn(terms).at(-1) : undefined;
+    const due = DUE_LABEL.test(terms[i]!) ? datesIn(terms[i]!).at(-1) : undefined;
     if (!dueDate && due) dueDate = rules(due, 0.7);
     else if (!issueDate && ISSUE_LABEL.test(line) && !NOT_ISSUE.test(line)) issueDate = rules(dates[0]!, 0.75);
   }
@@ -197,7 +213,7 @@ function findDates(lines: string[]) {
     if (first) issueDate = rules(datesIn(first)[0]!, 0.55);
   }
   if (!dueDate && issueDate) {
-    const days = /(?:innerhalb|within|binnen)\s+(?:von\s+)?(\d{1,3})\s+(?:tagen|days)/i.exec(lines.map(paymentTerms).join("\n"));
+    const days = /(?:innerhalb|within|binnen)\s+(?:von\s+)?(\d{1,3})\s+(?:tagen|days)/i.exec(terms.join("\n"));
     if (days) dueDate = rules(addDays(issueDate.value, Number(days[1])), 0.5);
   }
   return { issueDate, dueDate };
@@ -223,14 +239,17 @@ const UID_LABEL = /(uid|ust-?id|ust\.?-?idnr|vat|mwst|tax\s?id|steuer)/i;
 /** "Übergang der Steuerschuld auf den Leistungsempfänger", "customer to account for VAT": a note, no customer block */
 const TAX_LIABILITY_NOTE = new RegExp(
   [
-    // up to the person, but not past a label ("…, UID des Kunden:")
-    String.raw`steuerschuld(?:(?!\buid|ust-?id)[^:]){0,100}?\b(?:de[nmrs]|beim|vom)\s+(?:leistungs|rechnungs)?(?:empfänger|kunde)\p{L}*`,
-    String.raw`(?:leistungs|rechnungs)?(?:empfänger|kunde)\p{L}*\s+(?:schuldet|geschuldet|abzuführen|zu\s+entrichten|ist\s+(?:der\s+)?steuerschuldner)`,
-    String.raw`(?:vat|tax|reverse[\s-]?charge)\b[^:]{0,60}?\bby\s+the\s+(?:customer|client)`,
-    String.raw`(?:customer|client)\s+(?:to|must|shall|is\s+liable\s+to)\s+(?:account|pay)`,
+    // up to the person in the same sentence (a "." after a short word is an abbreviation), not past the label of a number
+    String.raw`steuerschuld(?:(?!\buid|ust-?\s?id|steuer-?\s?(?:id|nr|nummer)|ident|\bvat)(?:[^:;!?.]|(?<!\p{L}{4})\.)){0,100}?\b(?:de[nmrs]|beim|vom)\s(?:leistungs|rechnungs)?(?:empfänger|kunde)\p{L}{0,3}`,
+    String.raw`(?:leistungs|rechnungs)?(?:empfänger|kunde)\p{L}{0,3}\s(?:schuldet|geschuldet|abzuführen|zu\sentrichten|ist\s(?:der\s)?steuerschuldner)`,
+    String.raw`(?:vat|tax|reverse[\s-]?charge)\b[^:;.]{0,60}?\bby\sthe\s(?:customer|client)`,
+    String.raw`(?:customer|client)\s(?:to|must|shall|is\sliable\sto)\s(?:account|pay)`,
   ].join("|"),
   "giu",
 );
+
+/** "… auf den Kunden ATU12345675": the customer's number even within such a note */
+const AFTER_CUSTOMER = /(?:empfänger|kunde)\p{L}{0,3}\W{0,3}$/iu;
 
 function findUid(lines: string[], ownUid: string) {
   // blanked over the joined lines, since the note may wrap
@@ -245,7 +264,8 @@ function findUid(lines: string[], ownUid: string) {
       if (uid === ownUid || checkUid(uid) === "invalid") continue;
       let score = 1 - i / Math.max(lines.length, 1) / 2;
       if (UID_LABEL.test(line)) score += 1;
-      if (CUSTOMER_CONTEXT.test(`${context[i - 1] ?? ""} ${context[i]}`)) score -= 2;
+      const before = line.slice(Math.max(0, m.index! - 20), m.index!);
+      if (CUSTOMER_CONTEXT.test(`${context[i - 1] ?? ""} ${context[i]}`) || AFTER_CUSTOMER.test(before)) score -= 2;
       candidates.push({ uid, score });
     }
   });
@@ -266,7 +286,8 @@ const LEGAL_FORM = /\b(gmbh|ges\.?m\.?b\.?h|ag|og|kg|e\.\s?u\.|eu|ltd\.?|limited
 const NOT_NAME = /^(rechnung|invoice|tax invoice|receipt|beleg|kassabon|kassenbon|quittung|bon|lieferschein|gutschrift|credit note|seite|page|original|kopie|copy)\b/i;
 
 /** contact and number lines; whole words only ("Hotel" and "Telekom" contain "tel") */
-const CONTACT_RE = /[:@]|www\.|(?<!\p{L})(?:tel(?:efon|efax)?|fax|uid|iban)(?:nr|nummer)?(?!\p{L})|\d{4,}/iu;
+const CONTACT_RE =
+  /[:@]|www\.|(?<!\p{L})(?:(?:tel(?:ef(?:on(?:isch)?|ax)?|ephone|ekopie)?|fax|uid|iban)(?:nr|nummer)?(?!\p{L})|(?:uid|iban)\p{L}{2,3}\d)|\d{4,}/iu;
 
 function findSupplierName(lines: string[], ownName: string): FieldSuggestion<string> | undefined {
   const head = lines.slice(0, 10).filter((l) => l.length >= 3 && l.length <= 80);
@@ -359,9 +380,14 @@ const CATEGORY_KEYWORDS: [ExpenseCategoryKey, RegExp][] = [
   ["wareneinkauf", /wareneinkauf|großhandel|metro|material|lieferung von waren/i],
 ];
 
+const LEGAL_FORM_END = /[\s,]+(?:e\.?\s?u\.?|gmbh(?: & co\.? kg)?|ges\.?\s?m\.?\s?b\.?\s?h\.?|flexco|og|kg|ag)$/i;
+
 /** The text without our own name: "… Softwareentwicklung" in the recipient block says nothing about the purchase. */
 function withoutOwnName(text: string, ownName: string): string {
-  const words = ownName.trim().split(/\s+/).map((w) => w.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"));
+  const name = ownName.trim();
+  const short = name.replace(LEGAL_FORM_END, "");
+  // often printed without the legal form; a single word ("Hotel GmbH") is too general for that
+  const words = (/\s/.test(short) ? short : name).split(/\s+/).map((w) => w.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"));
   return words[0] ? text.replace(new RegExp(`(?<!\\p{L})${words.join("\\s+")}(?!\\p{L})`, "giu"), " ") : text;
 }
 
