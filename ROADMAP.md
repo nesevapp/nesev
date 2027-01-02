@@ -10,10 +10,15 @@ you start so we can agree on the approach. What already exists is listed in the 
    kept for 7 years, § 132 BAO).
 2. **Audit trail:** an append-only log of changes (before/after) to expenses, bank allocations and status changes
    (§ 131 BAO). The lock for filed periods (UVA, ZM, year) exists.
-3. **Email sending (SMTP):** PDF attachment, text templates per document type, mark as sent automatically, send log.
+3. **Sending to FinanzOnline:** transmit the UVA and ZM, later U 1 and E 1, through the BMF webservices (session and file
+   upload) instead of uploading the file by hand. Only on a click, first as a Testübermittlung; the webservice user's PIN
+   goes into the system's password store, and the answer is kept with the filing. To settle: the login asks for the VAT
+   number of the software's manufacturer (`herstellerid`), which one applies to an open-source app? Possible later:
+   checking UIDs and reading the Databox.
+4. **Email sending (SMTP):** PDF attachment, text templates per document type, mark as sent automatically, send log.
    The MCP server gets an email tool once this exists.
-4. **Down payment and final invoices** (Anzahlungs- & Schlussrechnung) from accepted offers.
-5. **Packaging:** the desktop app for Windows and Linux; notarized macOS builds only if there is demand (needs a paid
+5. **Down payment and final invoices** (Anzahlungs- & Schlussrechnung) from accepted offers.
+6. **Packaging:** the desktop app for Windows and Linux; notarized macOS builds only if there is demand (needs a paid
    Apple Developer ID); Windows support; a Docker image.
 
 ## Year-end work (Jahresabschluss)
