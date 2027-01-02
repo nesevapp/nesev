@@ -30,6 +30,9 @@ const near = (a: number, b: number, tol = 2) => Math.abs(a - b) <= tol;
  */
 const NO_REVERSE_CHARGE: ReadonlySet<ExpenseCategoryKey> = new Set(["reise", "bewirtung", "bewirtung_voll", "versicherung", "kfz"]);
 
+/** Plain services (§ 3a Abs 6 UStG): "no VAT" on a receipt from outside the EU only says that the supplier charges none. */
+const SERVICES: ReadonlySet<ExpenseCategoryKey> = new Set(["software_abos", "telefon_internet", "fremdleistungen", "provisionen", "werbung", "beratung"]);
+
 export interface ValidationResult {
   fields: ReceiptFields;
   warnings: string[];
@@ -115,7 +118,9 @@ export function validateFields(input: ReceiptFields, today = todayIso()): Valida
     const exception = !!fields.category && NO_REVERSE_CHARGE.has(fields.category.value);
     // what the rules suggest for every supplier outside the EU (defaultVatTreatment), not read from the receipt
     const guessed = treatment === "reverse_charge" && fields.vatTreatment?.source === "rules" && fields.vatTreatment.confidence <= 0.5;
-    if (treatment === "none") {
+    if (treatment === "none" && fields.category && SERVICES.has(fields.category.value)) {
+      fields.vatTreatment = { value: "reverse_charge", confidence: 0.6, source: "rules", note: "Dienstleistung von außerhalb der EU ohne USt.: meist Reverse Charge" };
+    } else if (treatment === "none") {
       if (!exception) warnings.push("Lieferant außerhalb der EU ohne USt.: Bei Dienstleistungen gilt meist Reverse Charge, bitte prüfen");
     } else if (exception && (!treatment || treatment === "domestic" || guessed)) {
       fields.vatTreatment = { value: "none", confidence: 0.6, source: "rules", note: fields.category?.value === "kfz" ? "Tanken und Kurzzeitmiete im Ausland: kein Reverse Charge, bei Reparaturen „Reverse Charge“ wählen" : "Reise, Bewirtung und Versicherung im Ausland: meist kein Reverse Charge" };

@@ -91,11 +91,12 @@ describe("validateFields", () => {
     expect(treatment("US", f("domestic" as const), { taxLines: f(vat) })).toBe("domestic");
   });
 
-  test("outside the EU: \"none\" stays, with a warning where reverse charge is the rule", () => {
+  test("outside the EU: \"none\" is reverse charge for plain services, else it stays, with a warning unless it fits", () => {
     const none = (category: ExpenseCategoryKey) =>
       validateFields({ supplierCountry: f("US"), vatTreatment: f("none" as const), category: f(category) }, TODAY);
-    expect(none("software_abos").fields.vatTreatment?.value).toBe("none");
-    expect(none("software_abos").warnings.join()).toContain("Reverse Charge");
+    expect(none("software_abos").fields.vatTreatment).toMatchObject({ value: "reverse_charge", source: "rules" });
+    expect(none("sonstiges").fields.vatTreatment?.value).toBe("none");
+    expect(none("sonstiges").warnings.join()).toContain("Reverse Charge");
     expect(none("reise").fields.vatTreatment?.value).toBe("none");
     expect(none("reise").warnings).toEqual([]);
   });
