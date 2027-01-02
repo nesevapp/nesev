@@ -239,6 +239,40 @@ describe("login", () => {
     }
   });
 
+  const refused = async (loginRefusal: string) => {
+    const server = await serve({ loginRefusal });
+    const { kind, unclear } = await failure(connectTo(server, { password: "x" }));
+    expect(logins(server)).toBe(1);
+    return { kind, unclear };
+  };
+
+  test("a temporary problem told in other words: retried, but not without end", async () => {
+    for (const answer of [
+      "[SERVERBUG] Internal error occurred",
+      "[CONTACTADMIN] maintenance",
+      "[ALERT] Too many simultaneous connections. (Failure)",
+      "Too many open sessions for this user",
+      "Server error - Please try again later",
+      "Temporary authentication problem",
+    ]) {
+      expect({ answer, ...(await refused(answer)) }).toEqual({ answer, kind: "unavailable", unclear: true });
+    }
+    expect(await refused("[UNAVAILABLE] x")).toEqual({ kind: "unavailable", unclear: false });
+  });
+
+  test("everything else is the password, also an ALERT or a lock that more tries would prolong", async () => {
+    for (const answer of [
+      "[ALERT] Please log in via your web browser",
+      "[ALERT] Application-specific password required, try again later",
+      "[AUTHENTICATIONFAILED] Try again later",
+      "Too many failed login attempts, try again later",
+      "[ALERT] Account temporarily locked",
+      "LOGIN failed",
+    ]) {
+      expect({ answer, ...(await refused(answer)) }).toEqual({ answer, kind: "auth", unclear: false });
+    }
+  });
+
   test("a connection lost during the login says nothing about the password", async () => {
     const server = await serve({ intercept: ({ line, drop }) => line === "LOGIN" && (drop(), true) });
     expect(await kindOf(connectTo(server))).toBe("network");

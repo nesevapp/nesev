@@ -449,6 +449,8 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
 - **Errors** (`MailInboxErrorKind`, German texts of our own, never the server's):
   - `auth` (login refused): no automatic retry until the user acts, also after a restart, because repeated wrong
     logins can lock an account.
+  - `unavailable` at the login (the server is busy or has a problem): tried again on the next fetch. If only the text
+    or an ambiguous code (`SERVERBUG`, `CONTACTADMIN`) says so, five such answers in a row count as `auth`.
   - `password` (none stored), `secret-locked`, `secret-unavailable`: no automatic retry until the user acts or nesev
     restarts (every try could open another unlock dialog).
   - `folder`, `tls`, `network`, `timeout`, `unavailable`, `protocol`, `aborted`, `secret-failed`, `internal`: tried

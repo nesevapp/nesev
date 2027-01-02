@@ -36,6 +36,8 @@ const FIRST_FETCH_MS = 10_000;
 const FETCH_EVERY_MS = 15 * 60_000;
 const RUN_LIMIT_MS = 10 * 60_000;
 const REASON_MAX_LENGTH = 2000;
+/** logins in a row refused for now without a clear reason (ImapError.unclear); then it counts as a refused password */
+const MAX_UNCLEAR_LOGINS = 5;
 
 const NOT_STARTED = "Der Mail-Abruf ist nur in der laufenden nesev-App verfügbar";
 const NOT_CONFIGURED = "Es ist kein Postfach eingerichtet";
@@ -133,6 +135,7 @@ export class MailInbox {
   /** no automatic fetch until the user acts (a locked keychain would open another dialog on every try) */
   private blocked = false;
   private error: MailInboxError | null = null;
+  private unclearLogins = 0;
 
   constructor(
     private readonly db: DbOrTx,
@@ -297,6 +300,7 @@ export class MailInbox {
       this.#password = password;
       this.hasPassword = true;
       this.blocked = false;
+      this.unclearLogins = 0;
       this.error = null;
       if (!sameFolder) await tidyUpMails(this.db, this.dataDir);
     });
@@ -464,6 +468,9 @@ export class MailInbox {
   }
 
   private runError(err: unknown, run: Run): MailInboxError {
+    if (err instanceof ImapError && err.unclear && ++this.unclearLogins >= MAX_UNCLEAR_LOGINS) {
+      return this.runError(new ImapError("auth", AUTH_FAILED), run);
+    }
     if (err instanceof ImapError) {
       if (err.kind === "auth") {
         this.#password = undefined;
@@ -496,6 +503,7 @@ export class MailInbox {
     const password = await this.savedPassword(cfg);
     this.blocked = false;
     const session = await this.connect({ host: cfg.host, username: cfg.username, password }, { signal: run.signal });
+    this.unclearLogins = 0;
     try {
       if (cfg.authFailedAt) this.updateConfig(run, { authFailedAt: null });
       const folder = await session.openFolder(cfg.folder);

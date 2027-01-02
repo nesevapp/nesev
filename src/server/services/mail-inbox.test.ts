@@ -542,6 +542,35 @@ describe("password", () => {
     expect(await after.inbox.fetchNow("schedule")).toMatchObject({ ran: true, error: null });
   });
 
+  test("refused for now without a clear reason: five tries in a row, then it waits for the user", async () => {
+    const { inbox, server, create } = await ready();
+    const refuse = (unclear: boolean) => () => {
+      throw new ImapError("unavailable", "gerade nicht", unclear);
+    };
+    const kinds = async (times: number) => {
+      const seen: (string | undefined)[] = [];
+      for (let i = 0; i < times; i++) seen.push((await inbox.fetchNow("schedule")).error?.kind);
+      return seen;
+    };
+    server.onConnect = refuse(true);
+    expect(await kinds(4)).toEqual(Array(4).fill("unavailable"));
+    server.onConnect = () => {};
+    expect(await kinds(1)).toEqual([undefined]); // a login starts the count again
+    server.onConnect = refuse(true);
+    const connects = server.accounts.length;
+    expect(await kinds(7)).toEqual([...Array(4).fill("unavailable"), ...Array(3).fill("auth")]);
+    expect(server.accounts).toHaveLength(connects + 5);
+    const after = create();
+    after.inbox.start();
+    expect(await after.inbox.fetchNow("schedule")).toMatchObject({ ran: false, error: { kind: "auth" } });
+    server.onConnect = () => {};
+    expect((await inbox.fetchNow()).error).toBeNull();
+    expect((await inbox.fetchNow("schedule")).ran).toBe(true);
+
+    server.onConnect = refuse(false); // the server said so itself: no limit
+    expect(await kinds(8)).toEqual(Array(8).fill("unavailable"));
+  });
+
   test("a new password lifts the block", async () => {
     const { inbox, server } = await ready();
     server.password = "neu";
