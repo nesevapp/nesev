@@ -28,6 +28,7 @@ import {
 const { values: flags } = parseArgs({
   options: {
     model: { type: "string", default: "auto" },
+    "llama-server": { type: "string" },
     runs: { type: "string", default: "1" },
     filter: { type: "string" },
     reasoning: { type: "boolean", default: false },
@@ -41,7 +42,7 @@ const { values: flags } = parseArgs({
 });
 
 if (flags.help) {
-  console.log(`bun run eval:chat [--model <gguf>|auto] [--runs N] [--filter <id|tag>[,…]] [--reasoning] [--context N] [--temperature T] [--json <file>] [--min <pass %>] [--timeout <s per turn>]`);
+  console.log(`bun run eval:chat [--model <gguf>|auto] [--llama-server <path>] [--runs N] [--filter <id|tag>[,…]] [--reasoning] [--context N] [--temperature T] [--json <file>] [--min <pass %>] [--timeout <s per turn>]`);
   process.exit(0);
 }
 
@@ -122,7 +123,7 @@ function seedTemplate(): string {
   tempDirs.push(dir);
   const res = Bun.spawnSync([process.execPath, "src/mcp/test/seed.ts"], {
     cwd: PROJECT_ROOT,
-    env: { ...process.env, NESEV_DATA_DIR: dir, NESEV_API_URL: "http://127.0.0.1:9" },
+    env: { ...process.env, NESEV_DATA_DIR: dir, NESEV_CONFIG_DIR: join(dir, "cfg"), NESEV_API_URL: "http://127.0.0.1:9" },
   });
   if (res.exitCode !== 0) throw new Error(`seed failed: ${res.stderr.toString()}`);
   return dir;
@@ -140,6 +141,7 @@ async function startApi(template: string, attempt = 1): Promise<{ base: string; 
     env: {
       ...process.env,
       NESEV_DATA_DIR: dir,
+      NESEV_CONFIG_DIR: join(dir, "cfg"),
       NESEV_API_URL: "http://127.0.0.1:9",
       PORT: String(port),
       NODE_ENV: "development",
@@ -157,6 +159,12 @@ async function startApi(template: string, attempt = 1): Promise<{ base: string; 
     if (i > 100) throw new Error("API did not start");
     if (await fetch(`${base}/status`).then((r) => r.ok, () => false)) break;
     await Bun.sleep(100);
+  }
+  if (flags["llama-server"]) {
+    const url = `http://127.0.0.1:${port}/api/receipts/settings`;
+    const ocr = { ...(await (await fetch(url)).json()), llamaServerPath: flags["llama-server"] };
+    const res = await fetch(url, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(ocr) });
+    if (!res.ok) throw new Error(`receipt settings: ${await res.text()}`);
   }
   const current = await (await fetch(`${base}/settings`)).json();
   const settings = {
@@ -294,7 +302,7 @@ if (results.length) {
   const t = totals(results);
   console.log(`\n${formatTable(results)}\n\n${formatTotals(t)}\n\n${formatFailures(results)}`);
   if (flags.json) {
-    await Bun.write(flags.json, JSON.stringify({ model: flags.model, reasoning: flags.reasoning, context: flags.context ?? null, temperature: flags.temperature ?? null, date: new Date().toISOString(), totals: t, results }, null, 2));
+    await Bun.write(flags.json, JSON.stringify({ model: flags.model, llamaServer: flags["llama-server"] ?? null, reasoning: flags.reasoning, context: flags.context ?? null, temperature: flags.temperature ?? null, date: new Date().toISOString(), totals: t, results }, null, 2));
     console.log(`\nJSON: ${flags.json}`);
   }
   if (flags.min && t.passRate < Number(flags.min)) {

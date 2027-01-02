@@ -15,6 +15,7 @@ bun run eval:chat --min 80                         # exit code 1 if the pass rat
 | Flag | Default | |
 |---|---|---|
 | `--model <gguf>` / `auto` | `auto` | chat model; auto = the same pick as the app (Qwen3.5-4B preferred) |
+| `--llama-server <path>` | as in the app | llama-server binary, e.g. a newer build for a new model architecture |
 | `--runs N` | 1 | runs per case |
 | `--filter <id\|tag>` | all | e.g. `nav`, `bank`, `confirm`, `context`, `hard`, `facts`, `multi-turn`, `numbers` |
 | `--reasoning` | off | `chat_template_kwargs.enable_thinking` per request |
