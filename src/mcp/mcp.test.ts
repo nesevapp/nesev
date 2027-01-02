@@ -1043,7 +1043,7 @@ describe("Belege-Eingang", () => {
     expect(list.text).toContain("Keine neuen Belege");
     const bad = await callTool("create_expense_from_inbox", { ids: [999] });
     expect(bad.isError).toBe(true);
-    expect(bad.text).toContain("nicht gefunden");
+    expect(bad.text).toContain("Nicht (mehr) im Belege-Eingang: #999");
   });
 
   test("list_receipt_inbox: receipts by mail with quoted sender and subject; several from one mail are pointed out", async () => {
