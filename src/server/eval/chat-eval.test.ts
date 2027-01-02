@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CASES } from "./chat-eval.cases";
+import { CASES, monthRow, seedNumbers } from "./chat-eval.cases";
 import {
   type CaseResult,
   containsSubset,
@@ -144,6 +144,29 @@ describe("eval: output", () => {
     expect(table[4]).toBe("c     1    FAIL    2      –       –       –           –            10.0");
     expect(totals(rows)).toMatchObject({ runs: 3, pass: 1, partial: 1, fail: 1, passRate: 33.3, weighted: 50, turnMedianMs: 4000, turnP90Ms: 10000, guards: { nudge: 1 } });
     expect(formatFailures(rows)).toBe("PART b #1: answer lacks „432,00“\n  tools: search\n  answer: ok\nFAIL c #1: no confirm\n  tools: –\n  answer: Ich frage nach.");
+  });
+
+  test("seed-derived expectations: numbers by year of the issue date, month row with and without AfA", () => {
+    expect(seedNumbers("2026-10-15")).toEqual({ re1: "RE-2026-0001", re2: "RE-2026-0002" });
+    expect(seedNumbers("2027-01-02")).toEqual({ re1: "RE-2026-0001", re2: "RE-2026-0002" });
+    // issued on 2026-12-11 and 2027-01-05: the second starts the new year's sequence
+    expect(seedNumbers("2027-01-25")).toEqual({ re1: "RE-2026-0001", re2: "RE-2027-0001" });
+    expect(monthRow(0).exec("Jän -€ 120,00 / € 66,66 (davon AfA € 66,66) / -€ 186,66")?.slice(1)).toEqual(["-€ 120,00", "€ 66,66", "-€ 186,66"]);
+    expect(monthRow(9).exec("Okt € 760,00 / € 110,00 / € 650,00; Nov € 0,00 / € 1,00 / -€ 1,00")?.slice(1)).toEqual(["€ 760,00", "€ 110,00", "€ 650,00"]);
+  });
+
+  test("the month and ear cases: whole amounts of the asked period, sign ignored", () => {
+    const now = new Date();
+    const year = now.getFullYear();
+    const short = ["Jän", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"][now.getMonth()]!;
+    const facts = (id: string, t: TurnRecord) => judge(kase({ facts: CASES.find((c) => c.id === id)!.expect.facts }), t);
+    const dash = result("get_dashboard", { content: `Monate (Umsatz / Ausgaben / Ergebnis): ${short} -€ 120,00 / € 66,66 (davon AfA € 66,66) / -€ 186,66` });
+    expect(facts("month", turn({ results: [dash], answer: "Ausgaben € 66,66, Verlust von 186,66 €" })).verdict).toBe("pass");
+    expect(facts("month", turn({ results: [dash], answer: "Ausgaben € 166,66, Ergebnis € 1.186,66" })).notes).toHaveLength(2);
+    const ear = (y: number, text: string) => result("get_tax_report", { content: `EAR ${y} (Zuflussprinzip, netto):\nEinnahmen € 0,00 · ${text}` });
+    const both = [ear(year - 1, "Gewinn € 710,00"), ear(year, "Verlust -€ 800,00")];
+    expect(facts("ear", turn({ results: both, answer: "Verlust von € 800,00" })).verdict).toBe("pass");
+    expect(facts("ear", turn({ results: both, answer: "Gewinn € 710,00" })).verdict).toBe("partial");
   });
 
   test("the case set: unique ids, a filter by id or tag, every case has an expectation", () => {

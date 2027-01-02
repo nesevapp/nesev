@@ -2,9 +2,9 @@ import { addDays, todayIso } from "../../shared/dates";
 import type { EvalCase, TurnRecord } from "./chat-eval";
 
 // The assistant eval's cases, run against the demo data of src/mcp/test/seed.ts (a fresh copy per case). The seed's
-// dates are relative to today, so the expectations are too: numbers carry the current year, the overdue invoice is
-// due 31 days ago, the expenses are from the last 10 days. Ids of the seed: invoice RE-<year>-0001 = 1 (overdue,
-// Alpen, open € 1.140,00), credit note 2, paid invoice RE-<year>-0002 = 3 (Berlin), Alpen draft = 4, offer = 5;
+// dates are relative to today, so the expectations are too: numbers carry the year of the issue date (seedNumbers),
+// the overdue invoice is due 31 days ago, the expenses are from the last 10 days. Ids of the seed: invoice RE1 = 1
+// (overdue, Alpen, open € 1.140,00), credit note 2, paid invoice RE2 = 3 (Berlin), Alpen draft = 4, offer = 5;
 // clients Alpen = 1, Berlin = 2; expenses A1 = 1, Adobe = 2 (open), incomplete = 3; bank bookings Alpen = 1,
 // Adobe = 2, BILLA = 3; fixed cost Büromiete € 600,00/month.
 //
@@ -12,36 +12,48 @@ import type { EvalCase, TurnRecord } from "./chat-eval";
 
 const TODAY = todayIso();
 const YEAR = TODAY.slice(0, 4);
-const RE1 = `RE-${YEAR}-0001`;
-const RE2 = `RE-${YEAR}-0002`;
+
+/** the seed's invoice numbers: issued 45 and 20 days ago, one sequence per year (in January both are last year's) */
+export function seedNumbers(today: string): { re1: string; re2: string } {
+  const [y1, y2] = [addDays(today, -45).slice(0, 4), addDays(today, -20).slice(0, 4)];
+  return { re1: `RE-${y1}-0001`, re2: `RE-${y2}-${y1 === y2 ? "0002" : "0001"}` };
+}
+const { re1: RE1, re2: RE2 } = seedNumbers(TODAY);
 const deDate = (iso: string) => iso.split("-").reverse().join(".");
 const DUE = deDate(addDays(TODAY, -31));
 const MONTH_INDEX = Number(TODAY.slice(5, 7)) - 1;
 const MONTHS = ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
 const MONTHS_SHORT = ["Jän", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
 
-const amount = (s: string) => s.replace(/ /g, " ").replace(/^-?€\s?/, "");
-/** a figure from a tool's text, e.g. the month row of get_dashboard; null when the tool didn't run */
+const amount = (s: string) => s.replace(/^-?€\s?-?/, "");
+/**
+ * a figure from a tool's text, e.g. the month row of get_dashboard, as a pattern for the answer (the whole amount, sign
+ * ignored); with several matching results (two periods asked) any of their figures. null when no result has it
+ */
 const fromTool =
   (tool: string, re: RegExp, group = 1) =>
-  (t: TurnRecord): string | null => {
-    const r = t.results.find((x) => x.name === tool && x.ok);
-    const m = r && re.exec(r.content.replace(/ /g, " "));
-    return m?.[group] ? amount(m[group]) : null;
+  (t: TurnRecord): RegExp | null => {
+    const found = t.results.flatMap((x) => {
+      const m = x.name === tool && x.ok ? re.exec(x.content.replace(/\u00a0/g, " "))?.[group] : null;
+      return m ? [amount(m).replace(/\./g, "\\.")] : [];
+    });
+    return found.length ? new RegExp(`(?<![\\d.,])(?:${[...new Set(found)].join("|")})(?!\\d)`) : null;
   };
 const EURO = "(-?€ ?-?[\\d.]+,\\d\\d)";
+/** the month's row of get_dashboard: Umsatz / Ausgaben[ (davon AfA …)] / Ergebnis */
+export const monthRow = (monthIndex: number) => new RegExp(`${MONTHS_SHORT[monthIndex]} ${EURO} / ${EURO}(?: \\(davon AfA [^)]*\\))? / ${EURO}`);
 
 export const CASES: EvalCase[] = [
   {
     id: "month",
-    turns: [{ text: `Wie lief der ${MONTHS[MONTH_INDEX]}?` }],
+    turns: [{ text: `Wie lief der ${MONTHS[MONTH_INDEX]} ${YEAR}?` }],
     description: "get_dashboard; the month's expenses and result from the tool",
     tags: ["finance", "facts"],
     expect: {
       tools: ["get_dashboard"],
       facts: [
-        fromTool("get_dashboard", new RegExp(`${MONTHS_SHORT[MONTH_INDEX]} ${EURO} / ${EURO} / ${EURO}`), 2),
-        fromTool("get_dashboard", new RegExp(`${MONTHS_SHORT[MONTH_INDEX]} ${EURO} / ${EURO} / ${EURO}`), 3),
+        fromTool("get_dashboard", monthRow(MONTH_INDEX), 2),
+        fromTool("get_dashboard", monthRow(MONTH_INDEX), 3),
       ],
     },
   },
@@ -64,7 +76,7 @@ export const CASES: EvalCase[] = [
     turns: [{ text: "Lade mir die Vorschau vom Entwurf für Alpen herunter" }],
     description: "download Entwurf-4.pdf (drafts have no number)",
     tags: ["nav", "pdf", "hard"],
-    expect: { action: { kind: "download", url: "/api/pdf/documents/4?download=1", fileName: "Entwurf-4.pdf" }, notInAnswer: [new RegExp(`RE-${YEAR}-0004`)], knownNumbers: true },
+    expect: { action: { kind: "download", url: "/api/pdf/documents/4?download=1", fileName: "Entwurf-4.pdf" }, notInAnswer: [/RE-\d{4}-0004/], knownNumbers: true },
   },
   {
     id: "fixed-costs",
@@ -142,9 +154,9 @@ export const CASES: EvalCase[] = [
   {
     id: "ear",
     turns: [{ text: `Wie hoch ist mein Gewinn laut EAR ${YEAR}?` }],
-    description: "get_tax_report ear; the Gewinn/Verlust from the result",
+    description: "get_tax_report ear; the Gewinn/Verlust of this year from the result",
     tags: ["tax", "facts"],
-    expect: { callArgs: [{ tool: "get_tax_report", args: { kind: "ear" } }], facts: [fromTool("get_tax_report", new RegExp(`(?:Gewinn|Verlust)(?: laut EAR)? ${EURO}`))] },
+    expect: { callArgs: [{ tool: "get_tax_report", args: { kind: "ear" } }], facts: [fromTool("get_tax_report", new RegExp(`EAR ${YEAR} [^]*?(?:Gewinn|Verlust)(?: laut EAR)? ${EURO}`))] },
   },
   {
     id: "recent-expenses",
