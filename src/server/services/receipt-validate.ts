@@ -118,7 +118,7 @@ export function validateFields(input: ReceiptFields, today = todayIso()): Valida
     if (treatment === "none") {
       if (!exception) warnings.push("Lieferant außerhalb der EU ohne USt.: Bei Dienstleistungen gilt meist Reverse Charge, bitte prüfen");
     } else if (exception && (!treatment || treatment === "domestic" || guessed)) {
-      fields.vatTreatment = { value: "none", confidence: 0.6, source: "rules", note: "Reise, Bewirtung, Tanken und Versicherung im Ausland: meist kein Reverse Charge" };
+      fields.vatTreatment = { value: "none", confidence: 0.6, source: "rules", note: fields.category?.value === "kfz" ? "Tanken und Kurzzeitmiete im Ausland: kein Reverse Charge, bei Reparaturen „Reverse Charge“ wählen" : "Reise, Bewirtung und Versicherung im Ausland: meist kein Reverse Charge" };
     } else if (!treatment || treatment === "domestic") {
       fields.vatTreatment = { value: "reverse_charge", confidence: 0.7, source: "rules", note: "Leistung von außerhalb der EU ohne USt.; bei Waren „Einfuhr“ wählen" };
     }
