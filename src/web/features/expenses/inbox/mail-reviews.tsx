@@ -17,7 +17,7 @@ import { pickReceiptFiles } from "@/features/expenses/components/file-drop";
 import { senderLabel, subjectLabel } from "@/features/mails/mail-labels";
 import { ShowMailButton } from "@/features/mails/show-mail-button";
 import { apiErrorMessage, type MailReview, useAnalyzeReceipts, useMailReviewsDone, useMailReviewsRetry, useMailReviewToExpense, useUploadReceipt } from "@/sdk";
-import { formatTimestamp } from "./inbox-files";
+import { formatTimestamp, receiptFileError } from "./inbox-files";
 
 /** the most ids one request takes (mailReviewIdsSchema) */
 const MAX_IDS = 500;
@@ -68,6 +68,13 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
   };
 
   const start = (r: MailReview, invoice?: File) => (r.receiptTaken ? setAgain({ id: r.id, invoice }) : void onExpense(r.id, invoice));
+
+  /** Checked before anything is created: a refused file would use up the entry. */
+  const onInvoice = (r: MailReview, file: File) => {
+    const error = receiptFileError(file);
+    if (error) toast.error(error);
+    else start(r, file);
+  };
 
   return (
     <section className="mb-6" aria-labelledby="mail-reviews">
@@ -124,7 +131,7 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
                         size="xs"
                         disabled={busy}
                         title="Legt eine Ausgabe mit dieser Datei als Beleg an. Die Mail bleibt dabei."
-                        onClick={() => pickReceiptFiles(false, ([file]) => file && start(r, file))}
+                        onClick={() => pickReceiptFiles(false, ([file]) => file && onInvoice(r, file))}
                       >
                         {upload.isPending && toExpense.variables === r.id && <Loader2 className="animate-spin" />}
                         Rechnung hochladen
