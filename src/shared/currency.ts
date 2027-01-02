@@ -92,8 +92,8 @@ export function euroSetHints(e: { vatTreatment: VatTreatment; supplierUid: strin
   const out: string[] = [];
   if (e.vatTreatment === "domestic" && !hasAustrianUid(e.supplierUid))
     out.push(
-      `Umsatzsteuer prüfen: „${VAT_TREATMENT_SHORT_LABELS.domestic}“ passt nur, wenn österreichische USt. auf der Rechnung steht. Bei Leistungen aus dem Ausland ist es meist „${VAT_TREATMENT_SHORT_LABELS.reverse_charge}“.`,
+      `Umsatzsteuer prüfen: „${VAT_TREATMENT_SHORT_LABELS.domestic}“ passt nur mit österreichischer USt. auf der Rechnung, bei Leistungen aus dem Ausland ist es meist „${VAT_TREATMENT_SHORT_LABELS.reverse_charge}“.`,
     );
-  if (e.lineCount > 1) out.push(`Der ganze Betrag kommt in die erste von ${e.lineCount} Positionen. Bitte teile ihn in der Ausgabe selbst auf.`);
+  if (e.lineCount > 1) out.push(`Der ganze Betrag kommt in die erste von ${e.lineCount} Positionen, bitte teile ihn selbst auf.`);
   return out;
 }

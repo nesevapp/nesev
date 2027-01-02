@@ -6,9 +6,11 @@ import { useNavigate } from "@tanstack/react-router";
 import { CircleCheck, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { COUNTRY_OPTIONS } from "@shared/countries";
+import { isEuroMissing, originalAmountOf } from "@shared/currency";
 import { todayIso } from "@shared/dates";
 import {
   calcExpenseTotals,
+  changeTreatment,
   defaultVatTreatment,
   expenseTaxCents,
   getExpenseCategory,
@@ -242,12 +244,20 @@ export function ExpenseEditor({
 
   const busy = create.isPending || update.isPending || remove.isPending || upload.isPending;
 
-  /** Switch treatment and adapt line rates/taxes ("none" has no VAT; `keepTotal`: what was paid stays, the VAT becomes cost). */
+  /**
+   * Switch treatment and adapt line rates/taxes ("none" has no VAT; `keepTotal`: what was paid stays, the VAT becomes cost).
+   * For a receipt in a foreign currency the amount payable always stays: it is what the bank debited.
+   */
   const applyTreatment = (next: VatTreatment, keepTotal = grossMode) => {
     const prev = form.getValues("vatTreatment");
     if (prev === next) return;
     form.setValue("vatTreatment", next, { shouldDirty: true });
     const current = form.getValues("lines");
+    const [originalCurrency, originalCents] = form.getValues(["originalCurrency", "originalCents"]);
+    if (originalAmountOf({ originalCurrency, originalCents })) {
+      form.setValue("lines", changeTreatment(current, prev, next), { shouldDirty: true });
+      return;
+    }
     if (next === "none") {
       current.forEach((l, i) => {
         if (keepTotal && !isSelfAssessed(prev)) form.setValue(`lines.${i}.netCents`, (l.netCents || 0) + (l.taxCents || 0), { shouldDirty: true });
@@ -267,6 +277,8 @@ export function ExpenseEditor({
     }
   };
 
+  // VAT charged by the supplier that is deducted: needs an invoice
+  const deductsVat = treatment === "domestic" && !smallBusiness && (lines ?? []).some((l) => l.taxCents && (l.deductibleBp ?? 10000) && lineShare(l));
   const untaxed = (lines ?? []).some((l) => isReverseChargeWithoutTax(treatment, l));
   const taxReverseCharge = () =>
     form.getValues("lines").forEach((l, i) => {
@@ -309,6 +321,9 @@ export function ExpenseEditor({
               }
             }
             form.reset(toFormValues(saved));
+            // the expense was matched before its foreign amount was entered as such: the server took the debited amount
+            if (isEuroMissing({ ...values, grossCents: calcExpenseTotals(values.lines, values.vatTreatment).grossCents }) && !saved.euroMissing)
+              toast.info(`Euro-Betrag aus der zugeordneten Bankbuchung übernommen: ${formatCents(saved.grossCents)}`);
             if (applied) {
               markApplied.mutate(applied.analysisId);
               setApplied(null);
@@ -457,6 +472,7 @@ export function ExpenseEditor({
             receipt={receipt}
             mails={expense?.mails}
             invoiceMissing={expense?.invoiceMissing}
+            deductsVat={deductsVat}
             onMailOk={() => expense && acceptMail.mutate(expense.mails.map((m) => m.id), { onError: (err) => toast.error(apiErrorMessage(err)) })}
             onFile={onFile}
             onRemove={onRemoveReceipt}
@@ -634,7 +650,8 @@ export function ExpenseEditor({
                           Bei den Positionen fehlt die USt. Auf der Rechnung stehen zwar 0 %, bei Reverse Charge schuldest aber du die
                           österreichische Steuer, meist 20 %.
                           {!smallBusiness && " Du ziehst sie im selben Schritt als Vorsteuer wieder ab, soweit die Ausgabe abzugsfähig ist."} Ist
-                          die Leistung in Österreich steuerfrei, passt „{VAT_TREATMENT_LABELS.none}“.
+                          die Leistung in Österreich steuerfrei oder liegt ihr Leistungsort im Ausland (z. B. Hotel, Restaurant oder
+                          Taxi dort), passt „{VAT_TREATMENT_LABELS.none}“.
                         </p>
                         <Button type="button" variant="outline" size="sm" className="text-foreground" onClick={taxReverseCharge}>
                           20 % USt. einsetzen
