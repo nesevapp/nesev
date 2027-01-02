@@ -6,7 +6,7 @@ let lastClick = -Infinity;
 
 /**
  * Props for a button that takes its entry off a list (or leaves the page): the next entry moves under the cursor, and the
- * second click of a double click, or a held Enter key, would hit that one too.
+ * second click of a double click, or a held Enter key, would hit that one too. Not for submit buttons: the first click still submits.
  */
 export const singleClick = (action: () => void) => ({
   onClick: (e: MouseEvent) => {
@@ -17,6 +17,6 @@ export const singleClick = (action: () => void) => ({
     else action();
   },
   onKeyDown: (e: KeyboardEvent) => {
-    if (e.repeat) e.preventDefault();
+    if (e.repeat && e.key === "Enter") e.preventDefault(); // not Tab or the arrows
   },
 });

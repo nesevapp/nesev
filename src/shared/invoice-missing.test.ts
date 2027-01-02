@@ -87,6 +87,31 @@ test("the mail has what an invoice needs", () =>
     false,
   ));
 
+test("a complete invoice stays one, whatever its footer says about the account", () => {
+  const invoice = "Muster GmbH, Ring 1, 1010 Wien, ATU12345678\nRechnungsnummer: 2026-00412\nHosting  10,00 €\n20 % USt.  2,00 €\nGesamt  12,00 €\n";
+  return check(
+    [
+      "Ihre Rechnung können Sie in Ihrem Kundenkonto ansehen.",
+      "View your invoice online",
+      "Log in to your account to view your invoice or to update your payment details.",
+      "Fragen zu Ihrer Rechnung beantworten wir gern, Kontakt finden Sie auf unserer Website.",
+    ].map((footer) => ["Ihre Rechnung 2026-00412", invoice + footer]),
+    false,
+  );
+});
+
+test("a confirmation with the VAT shown is no invoice, least of all if it says so", () =>
+  check(
+    [
+      ["Bestellbestätigung 5512", "Artikel A  16,67 €\nMwSt.  3,33 €\nGesamt  20,00 €\nDies ist keine Rechnung."],
+      ["Bestellbestätigung 5512", "20 % MwSt.  3,33 €\nGesamt  20,00 €\nDie Rechnung senden wir Ihnen mit der Lieferung."],
+      ["Your order confirmation", "VAT: $2.00\nTotal $12.00"],
+      ["Payment confirmation", "Invoice number: 2026-0012\nAmount paid $20.00\nThis email is not an invoice."],
+      ["Ihr Einkauf", "Gesamt 20,00 €\nDiese E-Mail gilt nicht als Rechnung."],
+    ],
+    true,
+  ));
+
 test("no receipt at all: advertising, terms, money for the user, reminders", () =>
   check(
     [

@@ -184,8 +184,8 @@ other state. nesev can't see which country's VAT was charged: editor, UVA and ye
 with the treatment „Inland“ for a supplier abroad, or a receipt in a foreign currency, without an ATU number.
 
 **Reverse charge with 0 %** gets a warning (§ 19 Abs 1 UStG). „ohne USt“ is right if the service is exempt in Austria, or if
-its place of supply is abroad: real estate including hotels (§ 3a Abs 9), passenger transport (Abs 10), restaurants and
-admission to events (Abs 11). nesev can't tell, the user decides.
+its place of supply is abroad: real estate including hotels (§ 3a Abs 9), passenger transport (Abs 10), restaurants
+(Abs 11) and admission to events (Abs 11a). nesev can't tell, the user decides.
 
 **Foreign currency.** § 20 Abs 6 UStG allows the BMF's average rate, the last ECB rate, or the daily rate if bank notices
 prove it. nesev uses what the bank debited. Open points: a fee contained in the card's rate becomes part of the tax base

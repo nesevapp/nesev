@@ -44,10 +44,24 @@ const VAT_SHOWN = new RegExp(String.raw`(?:${RATE}|\d[.,]\d{2}\s?€?)\s?${VAT}\
 const UID = /\b(?:ATU\d{8}|(?:UID|USt-?Id|VAT\s(?:ID|No|number|reg))\b[^\n\d]{0,25}\d{6})/i;
 const SAYS_INVOICE = /\b(?:gilt|dient)\s(?:(?:auch|zugleich|gleichzeitig)\s)?als\srechnung\b|\b(?:serves\sas|this\sis)\s(?:your|an|the)\s(?:tax\s)?invoice\b/i;
 
-function isComplete(text: string, lines: string[]): boolean {
+/** a VAT line alone is enough, but not in the confirmation of an order: shops show the VAT there too */
+function isComplete(text: string, lines: string[], order: boolean): boolean {
   if (!hasAmount(text)) return false;
-  return INVOICE_NUMBER.test(text) || (VAT_SHOWN.test(text) && UID.test(text)) || lines.some((l) => VAT_LINE.test(l) && hasAmount(l.replace(ANY_RATE, " ")));
+  return INVOICE_NUMBER.test(text) || (VAT_SHOWN.test(text) && UID.test(text)) || (!order && hasVatLine(lines));
 }
+
+const hasVatLine = (lines: string[]) => lines.some((l) => VAT_LINE.test(l) && hasAmount(l.replace(ANY_RATE, " ")));
+
+/** number, VAT and the supplier's UID: the invoice itself, whatever its footer says about the account */
+const hasEverything = (text: string, lines: string[]) =>
+  hasAmount(text) && INVOICE_NUMBER.test(text) && UID.test(text) && (VAT_SHOWN.test(text) || hasVatLine(lines));
+
+/** "Dies ist keine Rechnung", "This is not a VAT invoice" */
+const NO_INVOICE =
+  /\b(?:das|dies|mail|bestätigung|beleg|schreiben|dokument)\s(?:ist|gilt|dient)\s(?:noch\s)?(?:keine\s(?:gültige\s)?|nicht\sals\s)rechnung\b|\b(?:is|as)\snot\s(?:an?|your|the)\s(?:\w{1,10}\s)?invoice\b/i;
+/** "Die Rechnung senden wir Ihnen mit der Lieferung", "Rechnung folgt", "the invoice will be sent separately" */
+const INVOICE_FOLLOWS =
+  /\brechnung\s(?:(?:senden|schicken|übermitteln)\swir|(?:erhalten|bekommen)\ssie|erhältst\sdu|bekommst\sdu|folgt)\b|\binvoice\s(?:will\s(?:follow|be\s(?:sent|emailed|issued))|follows)\b/i;
 
 // --- the invoice is somewhere else --------------------------------------------------------------------
 
@@ -72,11 +86,11 @@ const FETCH_IT = /\b(?:view|see|download|herunterladen|downloaden|abrufen|einseh
 /** "Ihre Rechnung ist da", "liegt im Kundenportal bereit": it isn't in the mail then */
 const READY =
   /\b(?:is|are)\s(?:now\s)?(?:available|ready|online)\b|\b(?:ist|sind)\s(?:(?:jetzt|ab\sjetzt|nun|schon)\s)?(?:da|online|verfügbar|bereit|abrufbar|eingelangt)\b|\b(?:steht|liegt)\s[^\n]{0,120}\b(?:bereit|verfügbar|online)\b|\bwurde\s[^\n]{0,80}\b(?:abgelegt|bereitgestellt|hinterlegt|hochgeladen)\b|\byou\shave\sa\snew\b/i;
-/** a further copy, next to this one */
-const COPY = /\b(?:auch|jederzeit|zusätzlich|also|any\s?time)\b/i;
-/** how it will be, how it works in general, or writing one's own invoices */
+/** a further copy, next to this one, or the attached one */
+const COPY = /\b(?:im\sanhang|anbei|attached|auch|jederzeit|zusätzlich|also|any\s?time)\b/i;
+/** how it will be, how it works in general, whom to ask, or writing one's own invoices */
 const GENERAL =
-  /\bab\ssofort\s(?:können|erhalten|finden|bekommen|gibt|stellen)\b|\b(?:künftig|zukünftig|in\szukunft|sobald|wenn|falls|from\snow\son|going\sforward|in\s(?:the\s)?future|once|when|if|as\ssoon\sas)\b|\b(?:die|der|zur|the)\se-?(?:rechnung|invoice)|(?<!\bwir\s)\b(?:erstellen|schreiben|ausstellen|versenden|verschicken)\b(?!\swir)|\b(?:create|issue|send|write)\s(?:(?:an|your|professional|unlimited|first)\s){0,2}invoices?\b/i;
+  /\bab\ssofort\s(?:können|erhalten|finden|bekommen|gibt|stellen)\b|\b(?:künftig|zukünftig|in\szukunft|sobald|wenn|falls|from\snow\son|going\sforward|in\s(?:the\s)?future|once|when|if|as\ssoon\sas)\b|\b(?:die|der|zur|the)\se-?(?:rechnung|invoice)|\b(?:fragen\szu[mr]?|questions\s(?:about|regarding))\b|(?<!\bwir\s)\b(?:erstellen|schreiben|ausstellen|versenden|verschicken)\b(?!\swir)|\b(?:create|issue|send|write)\s(?:(?:an|your|professional|unlimited|first)\s){0,2}invoices?\b/i;
 
 /** a payment or an order of this mail, not a price in an advertisement */
 const PAYMENT =
@@ -99,6 +113,7 @@ const CONFIRMATION = new RegExp(
   ].join("|"),
   "i",
 );
+const ORDER = /\border(?:ing)?\b|bestell|auftrag/i;
 /** Money for the user: then they wrote the invoice. */
 const INCOMING =
   /\bzahlungseingang\s(?:auf|von)\b|\b(?:sie\shaben|du\shast)\s(?:eine\s|[^\n]{0,20}€\s)?(?:zahlung\s|geld\s)?(?:erhalten|bekommen)\b|\bhat\s[^\n]{0,60}\s(?:überwiesen|gesendet|bezahlt)\b|\byou(?:'ve|’ve|\shave)?\s(?:just\s)?(?:received|got)\s(?:a\s(?:new\s)?)?(?:payment|paid|money)\b|\bpayment\sreceived\sfrom\b|\bpayout\b|\bauszahlung\b/i;
@@ -136,10 +151,13 @@ export function isInvoiceElsewhere(subject: string, text: string): boolean {
   const concrete = sentences.filter((s) => !GENERAL.test(s));
   const sentToAccount = (s: string) => PLACE.test(s) && FETCH.test(s);
 
+  const confirmation = CONFIRMATION.test(subject);
+  if (hasAmount(body) && (sentences.some((s) => NO_INVOICE.test(s)) || (confirmation && concrete.some((s) => INVOICE_FOLLOWS.test(s))))) return true;
+  if (hasEverything(body, lines)) return false;
   // "Invoice #12 over 24,00 € is available in your account"
   if (concrete.some((s) => ONE_INVOICE.test(s) && PLACE.test(s) && !COPY.test(s) && (READY.test(s) || (MY_INVOICE.test(s) && FETCH.test(s))))) return true;
-  if (isComplete(body, lines)) return false;
-  if (CONFIRMATION.test(subject)) return true;
+  if (isComplete(body, lines, confirmation && ORDER.test(subject))) return false;
+  if (confirmation) return true;
   const all = [subject, ...sentences];
   if (all.some((s) => ONE_INVOICE.test(s) && !GENERAL.test(s) && (READY.test(s) || sentToAccount(s)))) return true;
   // "Here is your invoice for October. Log in to your account to download it."

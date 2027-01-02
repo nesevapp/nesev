@@ -1,8 +1,8 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { call } from "../api";
+import { ApiError, call } from "../api";
 import { bullets, foreignText } from "../format";
-import { CREATES, defineTool, READ_ONLY, type ToolContext } from "../tool";
+import { CREATES, defineTool, READ_ONLY, type ToolContext, ToolError } from "../tool";
 
 // Belege-Eingang: receipts from the inbox folder, a mailbox or dropped on /expenses/inbox, waiting to become expenses.
 // Listing reads the items; create_expense_from_inbox turns them into expense drafts (receipt attached, no supplier
@@ -117,7 +117,14 @@ export function registerReceiptInboxTools(server: McpServer, ctx: ToolContext) {
       annotations: CREATES,
     },
     async ({ ids }) => {
-      const expenses = await call(ctx.api.receiptInbox.convert.$post({ json: { ids } }));
+      const waiting = new Set((await call(ctx.api.receiptInbox.index.$get({ query: { status: "new" } }))).map((r) => r.id));
+      const gone = ids.filter((id) => !waiting.has(id));
+      // told here with ids: the API's message quotes the file name, which may be text from strangers
+      if (gone.length) throw new ToolError(`Nicht (mehr) im Belege-Eingang: ${gone.map((id) => `#${id}`).join(", ")}. Es wurde nichts angelegt.`);
+      const expenses = await call(ctx.api.receiptInbox.convert.$post({ json: { ids } })).catch((err) => {
+        if (err instanceof ApiError && err.status === 410) throw new ToolError("Die Datei eines Belegs fehlt im Datenordner. Es wurde nichts angelegt.");
+        throw err;
+      });
       const created = expenses.map((e) => ({
         expenseId: e.id,
         number: e.number,

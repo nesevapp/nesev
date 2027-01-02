@@ -249,15 +249,19 @@ describe("login", () => {
   test("a temporary problem told in other words: retried, but not without end", async () => {
     for (const answer of [
       "[SERVERBUG] Internal error occurred",
-      "[CONTACTADMIN] maintenance",
+      "[SERVERBUG] LOGIN Server error - Please try again later",
       "[ALERT] Too many simultaneous connections. (Failure)",
       "Too many open sessions for this user",
+      "Maximum number of connections from user+IP exceeded",
       "Server error - Please try again later",
-      "Temporary authentication problem",
+      "Temporary authentication failure.",
+      "Service temporarily unavailable",
     ]) {
       expect({ answer, ...(await refused(answer)) }).toEqual({ answer, kind: "unavailable", unclear: true });
     }
-    expect(await refused("[UNAVAILABLE] x")).toEqual({ kind: "unavailable", unclear: false });
+    for (const answer of ["[UNAVAILABLE] Temporary authentication failure.", "[INUSE] Mailbox is locked", "[LIMIT] Too many connections"]) {
+      expect({ answer, ...(await refused(answer)) }).toEqual({ answer, kind: "unavailable", unclear: false });
+    }
   });
 
   test("everything else is the password, also an ALERT or a lock that more tries would prolong", async () => {
@@ -268,6 +272,21 @@ describe("login", () => {
       "Too many failed login attempts, try again later",
       "[ALERT] Account temporarily locked",
       "LOGIN failed",
+      "[SERVERBUG] Invalid credentials",
+      "[SERVERBUG] x",
+      "[CONTACTADMIN] maintenance",
+      "[LIMIT] Too many failed login attempts",
+      "Authentication failure. Please try again later.",
+      "Login error, please try again later",
+      "Too many logins, try again later",
+      "Too many connections or wrong user",
+      "Server error: Login rejected",
+      "Temporary lockout in effect",
+      "Your IP address is temporarily banned",
+      "Login temporarily denied",
+      "Server error, Zugangsdaten falsch",
+      "Konto gesperrt, try again later",
+      "Please try again later",
     ]) {
       expect({ answer, ...(await refused(answer)) }).toEqual({ answer, kind: "auth", unclear: false });
     }
