@@ -48,6 +48,10 @@ Database migrations 0017 to 0020 run automatically on start (a snapshot is writt
 
 ### Fixed
 
+- Belegerkennung: several items with the same tax rate are added up instead of dropped, and a receipt without VAT is
+  entered with the full amount payable (e.g. including the insurance tax).
+- Belegerkennung: fewer wrong suggestions: dates are no longer read as amounts, exchange or guarantee periods not as due
+  date, your own company name doesn't decide the category, and hotels and Reverse Charge suppliers are recognised.
 - Assistant: it no longer suggests deleting a finalized invoice in the web app (only a Gutschrift corrects it).
 - Assistant and MCP: invoices and expenses marked as paid by hand no longer count as open.
 - Assistant and MCP: asked about a past year, today's open and overdue invoices are no longer listed among its figures.

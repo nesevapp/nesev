@@ -507,6 +507,10 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
   Vision helper, Tesseract and llama.cpp (binary, model, vision, server).
 - **Checks and post-processing:**
   - Amounts must add up, UID and IBAN must be valid, known suppliers are recognised.
+  - Several model rows with the same tax rate (`oneRowPerRate` in `receipt-llm.ts`) are added up only if the result
+    makes the grand total; repeated rows and total rows are left out. If it stays unclear, the first row counts.
+  - Without VAT (`none`) the suggested line holds the grand total, not the sum of the tax rows (an insurance tax is
+    payable too). Reverse charge keeps the net of the rows.
   - Currency other than EUR: the total becomes `originalAmount`, `grossCents` and `taxLines` are dropped
     (`separateOriginalAmount`, also on reading older results), so they can't be taken for euros. Taking it over adds a
     line with category and rate but without an amount, and empties lines that hold the same number as euros.
@@ -514,7 +518,9 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
   - Descriptions are cut to a short form (≤ 6 words / 60 chars; `shortDescription` in `src/shared/receipts.ts`).
   - Category keywords in two tiers: unambiguous trades/suppliers (Elektriker, Installateur, Reparatur, Wartung →
     Instandhaltung; Werkstätte/Tankstelle → KFZ; Steuerberater → Beratung; SVS) at 0.7, which overrides the model
-    unless it reports ≥ 0.9; generic keywords stay a 0.45 hint.
+    unless it reports ≥ 0.9; generic keywords stay a 0.45 hint. The user's own company name is left out of the text.
+  - Exchange, return, guarantee and complaint periods are no due date; the supplier's UID may stand below a note that
+    the Leistungsempfänger owes the tax (only real customer blocks are skipped).
   - Identifiers: a model UID/IBAN that is the user's own, or (text mode) not in the receipt text, is dropped
     (`groundIdentifiers`); small models tend to copy a UID from the prompt.
   - Gross or net entry per receipt (`amountBasis`, `detectAmountBasis` in `receipt-heuristics.ts`, rules only): the
