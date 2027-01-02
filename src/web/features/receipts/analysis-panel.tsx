@@ -22,6 +22,7 @@ import {
   FIELD_SOURCE_LABELS,
   type FieldSuggestion,
   modelLabel,
+  payableWithoutVat,
   type ReceiptFields,
   suggestedLines,
   TEXT_SOURCE_LABELS,
@@ -112,11 +113,7 @@ function linesSummary(lines: readonly { netCents: number; taxRateBp: number; tax
 }
 
 function suggestionFor(key: ApplyKey, fields: ReceiptFields, treatment: VatTreatment): FieldSuggestion<unknown> | undefined {
-  // without VAT the line holds the total; rows that don't add up to it say nothing about it
-  if (key === "lines" && treatment === "none" && fields.taxLines && fields.grossCents) {
-    const rows = fields.taxLines.value.reduce((s, r) => s + r.grossCents, 0);
-    if (suggestedLines(fields, treatment)[0]?.netCents !== rows) return fields.grossCents;
-  }
+  if (key === "lines" && treatment === "none" && fields.taxLines) return payableWithoutVat(fields);
   if (key === "lines") return fields.taxLines ?? (fields.grossCents && { ...fields.grossCents, confidence: Math.min(fields.grossCents.confidence, 0.5) });
   return fields[key];
 }
