@@ -181,20 +181,21 @@ export interface LlmOutput {
  * One row per tax rate. Models split a rate into several rows, but also repeat a row or add a total row, so rows of
  * the same rate are added up only if the result makes the grand total; otherwise the first row of a rate counts.
  */
-function oneRowPerRate(rows: TaxLineSuggestion[], grossCents: number | null): TaxLineSuggestion[] {
+export function oneRowPerRate(rows: TaxLineSuggestion[], grossCents: number | null): TaxLineSuggestion[] {
   const first = rows.filter((r, i) => rows.findIndex((x) => x.taxRateBp === r.taxRateBp) === i);
-  if (first.length === rows.length || grossCents == null) return first;
+  if (first.length === rows.length || !grossCents) return first;
   const sum = (list: TaxLineSuggestion[]) => list.reduce((s, r) => s + r.grossCents, 0);
   const same = (a: TaxLineSuggestion, b: TaxLineSuggestion) => a.taxRateBp === b.taxRateBp && a.netCents === b.netCents && a.grossCents === b.grossCents;
   const distinct = rows.filter((r, i) => rows.findIndex((x) => same(x, r)) === i);
-  const isTotal = (r: TaxLineSuggestion) => {
-    const others = distinct.filter((x) => x !== r && x.taxRateBp === r.taxRateBp);
-    return r.grossCents === grossCents || (others.length > 1 && r.grossCents === sum(others));
-  };
+  const withoutTotals = (list: TaxLineSuggestion[]) =>
+    list.filter((r) => {
+      const others = list.filter((x) => x !== r && x.taxRateBp === r.taxRateBp);
+      return r.grossCents !== grossCents && !(others.length > 1 && r.grossCents === sum(others));
+    });
   const off = (list: TaxLineSuggestion[]) => Math.abs(sum(list) - grossCents);
   // the sort is stable: of equally good readings the earlier one wins
-  const [best] = [first, rows, distinct, distinct.filter((r) => !isTotal(r))].sort((a, b) => off(a) - off(b));
-  if (off(best!) > 2) return first;
+  const [best] = [first, rows, distinct, withoutTotals(distinct), withoutTotals(rows)].sort((a, b) => off(a) - off(b));
+  if (off(best!) > 2 * best!.length) return first;
   return first.flatMap(({ taxRateBp }) => {
     const group = best!.filter((r) => r.taxRateBp === taxRateBp);
     if (!group.length) return [];

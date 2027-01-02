@@ -164,7 +164,21 @@ describe("tax rows with the same rate", () => {
     ]);
   });
 
+  test("equal rows with their total row", () => {
+    expect(rows(24, row(20, 10, 2), row(20, 10, 2), row(20, 20, 4))).toEqual([[2000, 2000, 400, 2400]]);
+    expect(rows(35, row(20, 10, 2), row(20, 10, 2), row(20, 20, 4), row(10, 10, 1))).toEqual([
+      [1000, 1000, 100, 1100],
+      [2000, 2000, 400, 2400],
+    ]);
+  });
+
+  test("rounding: 2 cents per row", () => {
+    expect(rows(180.03, row(20, 100, 20), row(20, 50, 10))).toEqual([[2000, 15000, 3000, 18000]]);
+    expect(rows(180.05, row(20, 100, 20), row(20, 50, 10))).toEqual([[2000, 10000, 2000, 12000]]);
+  });
+
   test("unclear: the first row of a rate, as before", () => {
+    expect(rows(0, row(20, 100, 20), row(20, -100, -20))).toEqual([[2000, 10000, 2000, 12000]]);
     expect(rows(null, row(0, 300, 0), row(0, 12.4, 0))).toEqual([[0, 30000, 0, 30000]]);
     expect(rows(500, row(0, 300, 0), row(0, 12.4, 0))).toEqual([[0, 30000, 0, 30000]]);
   });

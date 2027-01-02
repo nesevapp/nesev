@@ -571,6 +571,25 @@ async function importedInvoice(db: ReturnType<typeof setupDb>, number = "RE-7/20
 const stornoInput = (parentId: number | null, over: Partial<ImportCommitInput> = {}) =>
   commitInput({ type: "credit_note", parentId, number: "RE-8/2026", issueDate: "2026-03-20", dueDate: null, servicePeriodStart: null, servicePeriodEnd: null, ...over });
 
+describe("tax rows with the same rate", () => {
+  const row = (net: number, tax: number) => ({ ratePercent: 20, net, tax });
+  const totals = (over: Partial<ImportLlmOutput>) => mapImportOutput({ ...MODEL, ...over }).fields.totals!.value;
+  const one = (netCents: number, taxCents: number) => [{ taxRateBp: 2000, netCents, taxCents, grossCents: netCents + taxCents }];
+
+  test("added up to the total, also without a gross total", () => {
+    const split = { netTotal: 150, taxTotal: 30, grossTotal: 180, taxLines: [row(100, 20), row(50, 10)] };
+    expect(totals(split).taxLines).toEqual(one(15000, 3000));
+    expect(totals({ ...split, grossTotal: null }).taxLines).toEqual(one(15000, 3000));
+    expect(totals({ ...split, taxLines: [row(150, 30), row(150, 30)] }).taxLines).toEqual(one(15000, 3000));
+  });
+
+  test("storno: negative rows and totals become positive; signs that don't match keep the first row", () => {
+    const storno = { documentKind: "storno" as const, netTotal: -150, taxTotal: -30, grossTotal: -180, taxLines: [row(-100, -20), row(-50, -10)] };
+    expect(totals(storno)).toMatchObject({ grossCents: 18000, taxLines: one(15000, 3000) });
+    expect(totals({ ...storno, netTotal: 150, taxTotal: 30, grossTotal: 180 }).taxLines).toEqual(one(-10000, -2000));
+  });
+});
+
 describe("storno import", () => {
   test("model: negative amounts become a credit note with positive lines and totals, referenced invoice", async () => {
     const out = await analyze(STORNO_MODEL, STORNO_TEXT);
