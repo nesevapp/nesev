@@ -219,7 +219,7 @@ export async function expenseDetail(ctx: ToolContext, id: number): Promise<ToolO
       ),
       "(keine – unvollständig)",
     ),
-    original && join(`Betrag laut Beleg: ${formatOriginal(original)}`, e.euroMissing ? "Euro-Betrag fehlt noch (Bankbuchung zuordnen oder eintragen)" : rateText(original, e.grossCents)),
+    original && join(`Betrag laut Beleg: ${formatOriginal(original)}`, e.euroMissing ? original.cents < 0 ? "Euro-Betrag fehlt noch (Gutschrift: bitte eintragen)" : "Euro-Betrag fehlt noch (Bankbuchung zuordnen oder eintragen)" : rateText(original, e.grossCents)),
     `Netto ${eur(e.netCents)} · USt ${eur(e.taxCents)} · Brutto (zahlbar) ${eur(e.grossCents)}`,
     e.lines.length > 0 &&
       join(`Betriebsausgabe ${eur(totals.costCents)}`, `Vorsteuer ${eur(totals.deductibleCents)}`, totals.privateCents !== 0 && `Privatanteil ${eur(totals.privateCents)} (keine Betriebsausgabe)`),
