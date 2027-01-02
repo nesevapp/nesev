@@ -180,8 +180,18 @@ UStG): the UVA takes the later of the two dates, the EAR the payment. Real Anzah
 are entered as their own expense.
 
 **Foreign VAT** isn't deductible in Austria (§ 12 Abs 1 Z 1 lit a UStG); it is part of the cost, or refunded by the
-other state. nesev can't see which country's VAT was charged: editor and UVA only warn when a supplier abroad without an
-ATU number has VAT with the treatment „Inland“.
+other state. nesev can't see which country's VAT was charged: editor, UVA and year checklist only warn when VAT is deducted
+with the treatment „Inland“ for a supplier abroad, or a receipt in a foreign currency, without an ATU number.
+
+**Reverse charge with 0 %** gets a warning (§ 19 Abs 1 UStG). „ohne USt“ is right if the service is exempt in Austria, or if
+its place of supply is abroad: real estate including hotels (§ 3a Abs 9), passenger transport (Abs 10), restaurants
+(Abs 11) and admission to events (Abs 11a). nesev can't tell, the user decides.
+
+**Foreign currency.** § 20 Abs 6 UStG allows the BMF's average rate, the last ECB rate, or the daily rate if bank notices
+prove it. nesev uses what the bank debited. Open points: a fee contained in the card's rate becomes part of the tax base
+(a fee booked on its own is better an expense „Bankgebühren“: added to the receipt it raises the base of a reverse charge),
+and the self-assessed VAT of a period can't be reported before the
+transaction is there, so the UVA warns about expenses without a euro amount.
 
 ## Year end (Jahresabschluss)
 

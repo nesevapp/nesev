@@ -1,7 +1,8 @@
 import { addDays, todayIso } from "../../shared/dates";
-import { EXPENSE_TAX_RATES_BP, isSelfAssessed } from "../../shared/expenses";
-import { formatCents } from "../../shared/money";
-import type { FieldSuggestion, ReceiptFields, ReceiptFieldKey, TaxLineSuggestion } from "../../shared/receipts";
+import { EXPENSE_TAX_RATES_BP, type ExpenseCategoryKey, isSelfAssessed } from "../../shared/expenses";
+import { formatCents, formatCentsPlain } from "../../shared/money";
+import { type FieldSuggestion, type ReceiptFieldKey, type ReceiptFields, separateOriginalAmount, type TaxLineSuggestion } from "../../shared/receipts";
+import { isEuCountry } from "../../shared/tax";
 import { gwgOrAsset } from "./receipt-heuristics";
 import { checkUid, ibanValid, normalizeSupplierName, uidCountry } from "./receipt-parse";
 
@@ -23,13 +24,22 @@ function boost<T>(f: FieldSuggestion<T> | undefined, by = 0.1): FieldSuggestion<
 
 const near = (a: number, b: number, tol = 2) => Math.abs(a - b) <= tol;
 
+/**
+ * Suppliers abroad without reverse charge: accommodation, passenger transport, restaurants and short car rentals are
+ * taxed where they take place (§ 3a Abs 9–12 UStG), fuel where it is sold, and insurance is exempt (§ 6 Abs 1 Z 9 lit c).
+ */
+const NO_REVERSE_CHARGE: ReadonlySet<ExpenseCategoryKey> = new Set(["reise", "bewirtung", "bewirtung_voll", "versicherung", "kfz"]);
+
+/** Plain services (§ 3a Abs 6 UStG): "no VAT" on a receipt from outside the EU only says that the supplier charges none. */
+const SERVICES: ReadonlySet<ExpenseCategoryKey> = new Set(["software_abos", "telefon_internet", "fremdleistungen", "provisionen", "werbung", "beratung"]);
+
 export interface ValidationResult {
   fields: ReceiptFields;
   warnings: string[];
 }
 
 export function validateFields(input: ReceiptFields, today = todayIso()): ValidationResult {
-  const fields: ReceiptFields = { ...input };
+  let fields: ReceiptFields = { ...input };
   const warnings: string[] = [];
   const treatment = fields.vatTreatment?.value;
 
@@ -95,6 +105,30 @@ export function validateFields(input: ReceiptFields, today = todayIso()): Valida
   if (fields.iban && !ibanValid(fields.iban.value)) fields.iban = adjust(fields.iban, 0.3, "Prüfziffer ungültig");
   if (fields.supplierCountry && !/^[A-Z]{2}$/.test(fields.supplierCountry.value)) delete fields.supplierCountry;
 
+  // --- supplier outside the EU, no VAT on the receipt ----------------------------------------
+  const country = fields.supplierCountry;
+  if (
+    country &&
+    country.confidence >= 0.5 &&
+    country.value !== "AT" &&
+    !isEuCountry(country.value) &&
+    !rows.some((r) => r.taxCents !== 0) &&
+    fields.vatTreatment?.source !== "supplier"
+  ) {
+    const exception = !!fields.category && NO_REVERSE_CHARGE.has(fields.category.value);
+    // what the rules suggest for every supplier outside the EU (defaultVatTreatment), not read from the receipt
+    const guessed = treatment === "reverse_charge" && fields.vatTreatment?.source === "rules" && fields.vatTreatment.confidence <= 0.5;
+    if (treatment === "none" && fields.category && SERVICES.has(fields.category.value)) {
+      fields.vatTreatment = { value: "reverse_charge", confidence: 0.6, source: "rules", note: "Dienstleistung von außerhalb der EU ohne USt.: meist Reverse Charge" };
+    } else if (treatment === "none") {
+      if (!exception) warnings.push("Lieferant außerhalb der EU ohne USt.: Bei Dienstleistungen gilt meist Reverse Charge, bitte prüfen");
+    } else if (exception && (!treatment || treatment === "domestic" || guessed)) {
+      fields.vatTreatment = { value: "none", confidence: 0.6, source: "rules", note: fields.category?.value === "kfz" ? "Tanken und Kurzzeitmiete im Ausland: kein Reverse Charge, bei Reparaturen „Reverse Charge“ wählen" : "Reise, Bewirtung und Versicherung im Ausland: meist kein Reverse Charge" };
+    } else if (!treatment || treatment === "domestic") {
+      fields.vatTreatment = { value: "reverse_charge", confidence: 0.7, source: "rules", note: "Leistung von außerhalb der EU ohne USt.; bei Waren „Einfuhr“ wählen" };
+    }
+  }
+
   // --- dates ---------------------------------------------------------------------------------
   const issue = fields.issueDate?.value;
   if (issue && (issue > addDays(today, 31) || issue < addDays(today, -5 * 365))) {
@@ -107,9 +141,8 @@ export function validateFields(input: ReceiptFields, today = todayIso()): Valida
 
   const currency = fields.currency?.value;
   if (currency && currency !== "EUR") {
-    warnings.push(`Beleg in ${currency} – Beträge bitte in EUR umrechnen`);
-    fields.grossCents = adjust(fields.grossCents, 0.5, `Betrag in ${currency}`);
-    fields.taxLines = adjust(fields.taxLines, 0.5, `Beträge in ${currency}`);
+    fields = separateOriginalAmount(fields);
+    warnings.push(`Beleg in ${currency}: Der Euro-Betrag kommt aus der Bankbuchung, wenn du sie zuordnest, oder du trägst ihn selbst ein`);
   }
 
   for (const k of Object.keys(fields) as ReceiptFieldKey[]) if (!fields[k]) delete fields[k];
@@ -178,7 +211,8 @@ function namePrefix(a: string, b: string): boolean {
 }
 
 function describe(key: ReceiptFieldKey, value: unknown): string {
-  if (key === "grossCents") return formatCents(value as number);
+  // the currency isn't settled here
+  if (key === "grossCents") return formatCentsPlain(value as number);
   if (key === "taxLines") return (value as TaxLineSuggestion[]).map((r) => `${r.taxRateBp / 100} %: ${formatCents(r.grossCents)}`).join(", ");
   return String(value);
 }

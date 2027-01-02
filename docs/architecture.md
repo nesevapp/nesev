@@ -335,6 +335,16 @@ start, optional end, active, notes). They only feed the forecast; nothing is boo
     (`GET /api/expenses/suppliers/shares?name=`); the GWG limit is checked on the full cost.
 - `grossCents` = amount payable to the supplier. For reverse charge / ig. Erwerb that equals net, and the
   self-assessed tax is owed and deductible (see the header of `src/shared/expenses.ts`).
+- **Foreign currency** (`src/shared/currency.ts`): `originalCurrency` + `originalCents` = amount payable as printed
+  (hundredths, both null for euros). Lines and cached totals are always euros. Gross 0 with an original amount =
+  „Euro-Betrag fehlt“ (`isEuroMissing`, derived, not stored): filter `euro_missing`, left out of UVA/EAR/export with a
+  warning that names the expense (in the period it would count: EAR by payment date), a todo in the year checklist. The
+  euros come from the bank match (see Bank) or are typed in; refunds (negative) are always typed in. nesev loads no
+  exchange rates; the ranges in `CURRENCIES` only tell a possible rate from an impossible one.
+  - The amount payable is known, so a change of the VAT treatment keeps it and splits net and tax anew
+    (`changeTreatment`; editor, MCP and `updateExpense`). Plain euro expenses are adapted as before.
+  - The same number in euros as in the currency (`looksUnconverted`) is counted, but UVA, EAR and checklist warn, unless
+    the bank debited exactly that. It is never used as a known rate.
 - Receipts (PDF/JPG/PNG/WebP, ≤ 20 MB) go to `<data dir>/receipts/<year>/`. Dropping several files creates
   incomplete drafts (no lines), which reports exclude with a warning.
 - The list page has a small column chart (gross per month by Belegdatum, computed client-side from the filtered rows;
@@ -431,6 +441,17 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
   mail goes to the review list.
 - **Limits:** mail 50 MB (larger ones go to `review` without a download), receipt 20 MB, 20 receipts per mail, forwarded
   mails 3 levels deep and 50 per mail.
+- **Rechnung fehlt** (`shared/invoice-missing.ts`): a mail without a receipt gets `mails.invoice_state = "missing"` if its
+  subject confirms a payment or an order, or its text says that the invoice is ready or sends the reader to an account for
+  it. Not if the mail is the invoice itself (an amount plus an invoice number, a VAT line, or VAT and the supplier's UID;
+  "gilt als Rechnung"), unless it says that this very invoice is in the account; with number, VAT and UID together it is
+  the invoice in any case. A mail that says it is no invoice always gets the mark, and a VAT line is not enough in the
+  confirmation of an order. Not for advertising, terms, failed payments or money for the user either; invoices in general
+  count only next to a payment. Dates are no amounts. When unsure: no hint.
+  - An expense counts as `invoiceMissing` (derived, `invoiceMissingSql`) while it has no file and all its mails are such
+    confirmations: badge, filter `invoice_missing`, a warning in the UVA if it deducts input VAT and in the accountant
+    export, a todo in the year checklist. Only hints, no figure changes. „Mail reicht als Beleg“ sets `ok`, which a later
+    reading of the mail keeps.
 - **Mail copies** (`services/mails.ts`): the unchanged mail in `<data dir>/receipts/mails/<year>/<sha12>.eml`, one file
   per mail. Converting an inbox item moves its links to the expense. A copy nothing refers to any more is deleted (item
   dismissed, review ticked off, expense deleted). Files are only deleted while holding the database's write lock, because
@@ -504,6 +525,13 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
   Vision helper, Tesseract and llama.cpp (binary, model, vision, server).
 - **Checks and post-processing:**
   - Amounts must add up, UID and IBAN must be valid, known suppliers are recognised.
+  - Currency other than EUR: the total becomes `originalAmount`, `grossCents` and `taxLines` are dropped
+    (`separateOriginalAmount`, also on reading older results), so they can't be taken for euros. Taking it over adds a
+    line with category and rate but without an amount, and empties lines that hold the same number as euros.
+  - Supplier outside the EU, no VAT on the receipt, no earlier expense that says otherwise → Reverse Charge. Travel,
+    food, car costs and insurance → ohne USt (taxed abroad or exempt). An explicit `none` becomes
+    Reverse Charge for plain services (software, telephone, subcontractors, advertising, advice), else it stays, with a
+    warning if reverse charge is the rule.
   - Descriptions are cut to a short form (≤ 6 words / 60 chars; `shortDescription` in `src/shared/receipts.ts`).
   - Category keywords in two tiers: unambiguous trades/suppliers (Elektriker, Installateur, Reparatur, Wartung →
     Instandhaltung; Werkstätte/Tankstelle → KFZ; Steuerberater → Beratung; SVS) at 0.7, which overrides the model
@@ -527,7 +555,7 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
   behind it and has a copy button. The due date is shown.
   KZ 095 = tax − (060 + 061 + 065 + 066) + 067 + 090: negative Vorsteuer is a plus in 067 (`zeroNegative` in `services/tax.ts`).
   Under Ist a payment before the invoice's date counts at that date. Warnings, without changing figures: VAT of a supplier
-  abroad (`isForeignVatSuspect`), a change of the Kleinunternehmer status (KZ 063), credit notes without a matched refund.
+  abroad or on a receipt in a foreign currency, without an ATU number (`isForeignVatSuspect`, also in the year checklist), a change of the Kleinunternehmer status (KZ 063), credit notes without a matched refund.
 - **ZM:** per EU client UID, the sum of reverse-charge services, in the period of the service (`serviceDateOf`: end of the
   service period → its start → invoice date; credit notes by their own date).
 - **EAR:** by payment date. Expenses grouped by category with an E1a suggestion. Costs are
@@ -742,6 +770,21 @@ Card „Umsatzsteuererklärung (U 1)“ on the same page; it also works for year
     Everything else is a one-click suggestion.
   - Split and partial payments are supported. A covered invoice becomes paid with the booking date; unmatching
     reverts that.
+  - Expenses in a foreign currency without a euro amount: suggested by supplier name / IBAN / invoice number plus a
+    plausible rate (closest rate known from another expense within half a year ± 12 %, else the range of the currency)
+    and the date. Rate and date alone are no suggestion; never auto-applied. Confirming writes the allocated amount into
+    the expense as the amount payable (`setEuroAmount` in `services/expense-lines.ts`; on the first line, which the UI
+    says if there are several) and the booking date into `paidAt`, unless a date was entered by hand (reports count
+    the bookings anyway). A draft without lines gets VAT only where the recipient owes it.
+    - `bank_matches.setsAmount` marks such a match. Removing it takes its share of the amount back, unless the amount was
+      changed since (`euroFromBank`). A payment date by hand stays, except one equal to the booking date: the two can't
+      be told apart.
+    - A further booking (instalment, fee) can be added to an amount that came from the bank: found only by searching in the
+      manual dialog, never suggested or automatic, never for a typed amount. Lines grow in proportion.
+    - Matched before its currency was entered: once its euros are emptied, the allocated sum becomes the euro amount
+      (`takeMatchedAmount`, called by `updateExpense`).
+    - `Suggestion.hints` say what to check (treatment „Inland“, several lines); a rate outside the currency's range has to
+      be confirmed in the UI.
 - **Payment status of invoices** (`settleInvoice` in `services/documents.ts`):
   - An invoice is paid once finalized credit notes plus bank allocations cover its gross. Finalizing a credit note
     checks this too: paidAt = the later of its issue date and the last payment. A payment marked by hand is never

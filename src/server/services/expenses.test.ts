@@ -285,7 +285,7 @@ describe("expenses service", () => {
     expect(ids("without")).toEqual([bare!.id]);
     const flags = listExpenses(db, {}).map((e) => [e.id, e.hasMail] as const);
     expect(new Map(flags)).toEqual(new Map([[bare!.id, false], [mailed!.id, true], [both!.id, true]]));
-    expect(getExpense(db, mailed!.id)!.mails).toEqual([{ id: mailId, ...ref }]);
+    expect(getExpense(db, mailed!.id)!.mails).toEqual([{ id: mailId, ...ref, invoiceMissing: false }]);
     expect(getExpense(db, bare!.id)!.mails).toEqual([]);
   });
 

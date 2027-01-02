@@ -5,14 +5,17 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import type { MailMessageStatus } from "../../shared/mail-inbox";
+import { parsePeriod } from "../../shared/tax-report";
 import { createTestDb, type Db } from "../db/client";
 import { expenses, mailInbox, mailInboxMessages, mailLinks, mails } from "../db/schema";
 import type { ImapConnect } from "../lib/imap-source";
 import { MemorySecretStore } from "../lib/secret-store";
-import { createExpense, deleteExpense, listExpenses } from "./expenses";
+import { createExpense, deleteExpense, getExpense, listExpenses, setExpenseAttachment, updateExpense } from "./expenses";
 import { createExpenseFromReview } from "./mail-expense";
 import { MailInbox } from "./mail-inbox";
-import { linkMail, type MailMeta, writeMailFile } from "./mails";
+import { acceptMailAsInvoice, linkMail, type MailMeta, writeMailFile } from "./mails";
+import { computeUva } from "./tax";
+import { yearChecklist } from "./year-checklist";
 
 const KEY = Symbol.for("nesev.mailInbox");
 const g = globalThis as { [KEY]?: MailInbox };
@@ -76,6 +79,42 @@ async function refused(promise: Promise<unknown>): Promise<HTTPException> {
   expect(err).toBeInstanceOf(HTTPException);
   return err as HTTPException;
 }
+
+describe("invoice missing", () => {
+  const LINE = { category: "software_abos" as const, description: "", netCents: 8073, taxRateBp: 2000, taxCents: 1615, deductibleBp: 10000 };
+  const Q4 = parsePeriod("2026-Q4")!;
+
+  test("marked until the invoice is uploaded: list, UVA, year checklist", async () => {
+    const { db, dataDir } = setup();
+    const { id } = await addReview(db, dataDir, { invoiceMissing: true });
+    const e = await createExpenseFromReview(db, id, dataDir);
+    updateExpense(db, e.id, { lines: [LINE] });
+    const state = () => ({
+      expense: getExpense(db, e.id)!.invoiceMissing,
+      list: listExpenses(db).map((x) => x.invoiceMissing),
+      filter: listExpenses(db, { status: "invoice_missing" }).length,
+      uva: computeUva(db, Q4).warnings.filter((w) => w.includes("Vorsteuer ohne Rechnung")).length,
+      checklist: yearChecklist(db, 2026, { today: "2027-01-10" }).items.filter((i) => i.key === "invoice-missing").length,
+    });
+    expect(state()).toEqual({ expense: true, list: [true], filter: 1, uva: 1, checklist: 1 });
+    await setExpenseAttachment(db, e.id, new File(["%PDF-1.4 x"], "rechnung.pdf", { type: "application/pdf" }), dataDir);
+    expect(state()).toEqual({ expense: false, list: [false], filter: 0, uva: 0, checklist: 0 });
+  });
+
+  test("the user says the mail will do; another mail with the invoice in it settles it too", async () => {
+    const { db, dataDir } = setup();
+    const a = await addReview(db, dataDir, { invoiceMissing: true });
+    const e = await createExpenseFromReview(db, a.id, dataDir);
+    const b = await addReview(db, dataDir);
+    db.insert(mailLinks).values({ mailId: b.mailId, expenseId: e.id }).run();
+    expect([getExpense(db, e.id)!.invoiceMissing, listExpenses(db)[0]!.invoiceMissing]).toEqual([false, false]);
+    db.delete(mailLinks).where(eq(mailLinks.mailId, b.mailId)).run();
+    expect([getExpense(db, e.id)!.invoiceMissing, listExpenses(db)[0]!.invoiceMissing]).toEqual([true, true]);
+    acceptMailAsInvoice(db, a.mailId);
+    expect([getExpense(db, e.id)!.invoiceMissing, listExpenses(db)[0]!.invoiceMissing]).toEqual([false, false]);
+    expect(() => acceptMailAsInvoice(db, 999)).toThrow("Mail nicht gefunden");
+  });
+});
 
 describe("createExpenseFromReview", () => {
   test("a draft with the mail as its receipt; the entry is done, the copy stays until the expense is deleted", async () => {

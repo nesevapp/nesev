@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { formatOriginal, type OriginalAmount } from "../../shared/currency";
 import { categoryLabel, VAT_TREATMENT_SHORT_LABELS, type VatTreatment } from "../../shared/expenses";
 import { ANALYSIS_STATUSES, FIELD_SOURCE_LABELS, RECEIPT_FIELD_LABELS, type ReceiptFieldKey, TEXT_SOURCE_LABELS } from "../../shared/receipts";
 import { ApiError, call, idParam, remoteApi } from "../api";
@@ -20,6 +21,7 @@ const STATUS_LABELS: Record<(typeof ANALYSIS_STATUSES)[number], string> = {
 
 function displayValue(key: ReceiptFieldKey, value: unknown): string {
   if (key === "grossCents" && typeof value === "number") return money(value).formatted;
+  if (key === "originalAmount") return formatOriginal(value as OriginalAmount);
   if (key === "category" && typeof value === "string") return categoryLabel(value);
   if (key === "vatTreatment" && typeof value === "string") return VAT_TREATMENT_SHORT_LABELS[value as VatTreatment] ?? value;
   if (key === "issueDate" || key === "dueDate") return deDate(String(value));
@@ -43,7 +45,7 @@ export function registerReceiptTools(server: McpServer, ctx: ToolContext) {
       group: "expenses",
       description:
         "Latest receipt analysis (OCR + field extraction) of an expense: status, and when done the suggested fields " +
-        "(supplier, UID, invoice number, dates, gross amount, category, VAT treatment, tax lines) with confidence 0..1 " +
+        "(supplier, UID, invoice number, dates, gross amount or, for a receipt in a foreign currency, its original amount, category, VAT treatment, tax lines) with confidence 0..1 " +
         "and source, plus warnings. Suggestions are never applied automatically; apply_receipt_analysis saves the fields " +
         "the user approves. `stale` means the receipt was replaced after the analysis.",
       input: z.object({ expenseId: z.number().int().positive() }),
@@ -101,7 +103,7 @@ export function registerReceiptTools(server: McpServer, ctx: ToolContext) {
             field: k,
             label: RECEIPT_FIELD_LABELS[k],
             value: displayValue(k, f.value),
-            rawValue: f.value as string | number,
+            rawValue: k === "originalAmount" ? (f.value as OriginalAmount).cents : (f.value as string | number),
             confidence: f.confidence,
             source: FIELD_SOURCE_LABELS[f.source] ?? f.source,
             note: f.note ?? null,

@@ -104,3 +104,7 @@ export async function buildItems(ctx: ToolContext, items: ItemInput[]): Promise<
 export const CATEGORY_HINT =
   "Restaurant/meals: bewirtung (50 % deductible); bewirtung_voll only when the user says it was a working meal with own employees or part of a service sold. " +
   "Car: kfz (fuel, service, insurance), kfz_leasing (leasing instalments); leased or rented devices and rooms: miete";
+
+/** Receipt in a foreign currency: the amount as printed, never converted. */
+export const originalCurrencyInput = z.string().trim().length(3).toUpperCase().describe('ISO 4217 code if the receipt is not in euros, e.g. "USD"');
+export const originalAmountInput = euroAmount.describe("amount payable on the receipt in originalCurrency, not converted. The euro amount comes from the matched bank transaction");

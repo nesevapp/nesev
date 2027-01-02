@@ -13,11 +13,13 @@ import {
   type MailMessageStatus,
   type MailReview,
 } from "../../shared/mail-inbox";
+import { isInvoiceElsewhere } from "../../shared/invoice-missing";
 import type { z } from "../../shared/schemas/zod";
 import type { DbOrTx } from "../db/client";
 import { expenses, mailInbox, mailInboxMessages, mailLinks, mails, receiptInboxItems } from "../db/schema";
 import { connectImap, type ImapConnect, ImapError, type ImapFolder, type ImapMessageInfo, type ImapSession, isImapHostname } from "../lib/imap-source";
 import { type ParsedMail, parseMail } from "../lib/mail-attachments";
+import { mailReceiptText } from "../lib/mail-text";
 import { DATA_DIR } from "../lib/paths";
 import { createSecretStore, mailSecretName, type SecretStore, SecretStoreError } from "../lib/secret-store";
 import { discardMailFile, linkMail, type MailLinkTarget, tidyUpMails, unlinkMails, writeMailFile } from "./mails";
@@ -47,6 +49,7 @@ const INCOMPLETE_LIST = "Der Mailserver hat die Mails im Ordner nicht vollständ
 const RUN_LIMIT = "Der Abruf hat das Zeitlimit von 10 Minuten erreicht, der Rest folgt beim nächsten Mal";
 const INTERNAL = "Mails oder Belege konnten nicht gespeichert werden (Speicherplatz und Schreibrechte im Datenordner prüfen)";
 const UNREADABLE = "Mail konnte nicht gelesen werden";
+const INVOICE_MISSING = "Rechnung fehlt: Diese Mail ist nur eine Bestätigung. Die Rechnung findest du meist im Kundenkonto";
 
 export interface MailInboxDeps {
   connect?: ImapConnect;
@@ -226,6 +229,7 @@ export class MailInbox {
         sentAt: mailInboxMessages.sentAt,
         receivedAt: mailInboxMessages.internalDate,
         mailId: mailLinks.mailId,
+        invoiceMissing: sql<number>`exists (select 1 from mails m where m.id = ${mailLinks.mailId} and m.invoice_state = 'missing')`,
         receiptTaken: sql<number>`exists (select 1 from mail_links other where other.mail_id = ${mailLinks.mailId} and other.message_id is null)`,
       })
       .from(mailInboxMessages)
@@ -233,7 +237,7 @@ export class MailInbox {
       .where(eq(mailInboxMessages.status, "review"))
       .orderBy(desc(mailInboxMessages.internalDate), desc(mailInboxMessages.id))
       .all()
-      .map((r) => ({ ...r, receiptTaken: !!r.receiptTaken }));
+      .map((r) => ({ ...r, receiptTaken: !!r.receiptTaken, invoiceMissing: !!r.invoiceMissing }));
   }
 
   // --- configuration -----------------------------------------------------------------------------
@@ -693,7 +697,8 @@ export class MailInbox {
     const again = failures.length > 0 && attempt < MAIL_MAX_ATTEMPTS;
 
     const reasons = [...failures, ...(parsed?.leftovers ?? [])];
-    if (parsed && !parsed.receipts.length) reasons.unshift("Kein Beleg im Anhang");
+    const invoiceMissing = !!parsed && !parsed.receipts.length && (await this.isConfirmation(source, parsed.subject));
+    if (parsed && !parsed.receipts.length) reasons.unshift(invoiceMissing ? INVOICE_MISSING : "Kein Beleg im Anhang");
     const { messageId, sender, subject, sentAt } = parsed ?? { messageId: "", sender: "", subject: "", sentAt: null };
     const copy = await writeMailFile(this.db, source, sentAt, this.dataDir);
     try {
@@ -708,7 +713,7 @@ export class MailInbox {
         if (!parsed?.receipts.length && hasExpense(tx, copy.sha256)) reasons.length = 0;
         if (reasons.length) targets.push({ messageId: id });
         unlinkMails(tx, [{ messageId: id }]); // of an earlier fetch
-        const mailId = linkMail(tx, copy, { messageId, sender, subject, sentAt }, targets);
+        const mailId = linkMail(tx, copy, { messageId, sender, subject, sentAt, invoiceMissing }, targets);
         dropOldReviews(tx, mailId, uidValidity);
         if (again) {
           tx.update(mailInboxMessages).set({ sender, subject, sentAt }).where(eq(mailInboxMessages.id, id)).run();
@@ -724,6 +729,15 @@ export class MailInbox {
         // the reason above matters more
       }
       throw err;
+    }
+  }
+
+  /** Only a hint, so a mail whose text can't be read is none. */
+  private async isConfirmation(source: Uint8Array, subject: string): Promise<boolean> {
+    try {
+      return isInvoiceElsewhere(subject, (await mailReceiptText(source)).text);
+    } catch {
+      return false;
     }
   }
 

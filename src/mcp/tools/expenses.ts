@@ -12,6 +12,7 @@ import {
   VAT_TREATMENTS,
 } from "../../shared/expenses";
 import { formatAssetNumber } from "../../shared/assets";
+import { formatOriginal, originalAmountOf, rateText } from "../../shared/currency";
 import { ACQUISITION_THRESHOLD_HINT } from "../../shared/small-business";
 import { TaxStatusTimeline } from "../../shared/tax-status";
 import { intervalLabel } from "../../shared/recurring";
@@ -22,8 +23,8 @@ import { defineTool, READ_ONLY, type ToolContext, type ToolOutput } from "../too
 
 // Expenses (Ausgaben / Belege) and fixed costs (Fixkosten).
 
-const expenseStatusLabel = (e: { incomplete: boolean; paidAt: string | null }) =>
-  e.incomplete ? "unvollständig" : e.paidAt ? "bezahlt" : "offen";
+const expenseStatusLabel = (e: { incomplete: boolean; euroMissing: boolean; paidAt: string | null }) =>
+  e.incomplete ? "unvollständig" : e.euroMissing ? "Euro-Betrag fehlt" : e.paidAt ? "bezahlt" : "offen";
 
 const ExpenseRow = z.object({
   id: z.number().int(),
@@ -41,6 +42,9 @@ const ExpenseRow = z.object({
   net: Money,
   tax: Money.describe("VAT (self-assessed for reverse charge / ig. Erwerb)"),
   gross: Money.describe("amount payable to the supplier"),
+  originalAmount: z.string().nullable().describe('amount on a receipt in a foreign currency, e.g. "0,57 USD"; null = euros'),
+  euroMissing: z.boolean().describe("foreign currency and no euro amount yet; excluded from reports until the bank transaction is matched or the amount is entered"),
+  invoiceMissing: z.boolean().describe("the only receipt is an e-mail that merely confirms the payment; the invoice has to be fetched from the supplier"),
   incomplete: z.boolean().describe("draft without lines; excluded from reports"),
   hasReceipt: z.boolean().describe("receipt file attached, or a stored e-mail linked"),
   statusLabel: z.string(),
@@ -62,6 +66,10 @@ type ExpenseLike = {
   netCents: number;
   taxCents: number;
   grossCents: number;
+  originalCurrency: string | null;
+  originalCents: number | null;
+  euroMissing: boolean;
+  invoiceMissing: boolean;
   incomplete: boolean;
   attachmentPath: string | null;
   /** list rows / detail */
@@ -70,6 +78,7 @@ type ExpenseLike = {
 };
 
 function expenseRow(ctx: ToolContext, e: ExpenseLike) {
+  const original = originalAmountOf(e);
   return {
     id: e.id,
     number: e.number,
@@ -86,6 +95,9 @@ function expenseRow(ctx: ToolContext, e: ExpenseLike) {
     net: money(e.netCents),
     tax: money(e.taxCents),
     gross: money(e.grossCents),
+    originalAmount: original && formatOriginal(original),
+    euroMissing: e.euroMissing,
+    invoiceMissing: e.invoiceMissing,
     incomplete: e.incomplete,
     hasReceipt: e.attachmentPath !== null || !!e.hasMail || !!e.mails?.length,
     statusLabel: expenseStatusLabel(e),
@@ -159,6 +171,7 @@ export async function expenseDetail(ctx: ToolContext, id: number): Promise<ToolO
   const assets = linked.map((a) => ({ id: a.id, number: formatAssetNumber(a.number), name: a.name }));
   const twice = deductedTwice(e.lines, e.vatTreatment, smallBusiness, linked);
   const warning = twice && deductedTwiceText(twice, assets.map((a) => `${a.number} ${a.name}`));
+  const original = originalAmountOf(e);
   const data = {
     ...expenseRow(ctx, e),
     assets,
@@ -206,6 +219,7 @@ export async function expenseDetail(ctx: ToolContext, id: number): Promise<ToolO
       ),
       "(keine – unvollständig)",
     ),
+    original && join(`Betrag laut Beleg: ${formatOriginal(original)}`, e.euroMissing ? original.cents < 0 ? "Euro-Betrag fehlt noch (Gutschrift: bitte eintragen)" : "Euro-Betrag fehlt noch (Bankbuchung zuordnen oder eintragen)" : rateText(original, e.grossCents)),
     `Netto ${eur(e.netCents)} · USt ${eur(e.taxCents)} · Brutto (zahlbar) ${eur(e.grossCents)}`,
     e.lines.length > 0 &&
       join(`Betriebsausgabe ${eur(totals.costCents)}`, `Vorsteuer ${eur(totals.deductibleCents)}`, totals.privateCents !== 0 && `Privatanteil ${eur(totals.privateCents)} (keine Betriebsausgabe)`),
@@ -213,7 +227,7 @@ export async function expenseDetail(ctx: ToolContext, id: number): Promise<ToolO
     assets.length > 0 && `Anlagen: ${assets.map((a) => `${a.number} ${a.name} (asset id ${a.id})`).join(", ")}`,
     link && `Fixkosten: ${link.name} · ${deDate(link.scheduledDate)}`,
     e.notes && `Notizen: ${e.notes}`,
-    data.receipt ? `Beleg: ${data.receipt.path}` : mailText ? `Beleg: E-Mail ${mailText}` : "Kein Beleg angehängt",
+    data.receipt ? `Beleg: ${data.receipt.path}` : mailText ? `Beleg: E-Mail ${mailText}${e.invoiceMissing ? " (nur eine Bestätigung, die Rechnung fehlt)" : ""}` : "Kein Beleg angehängt",
     data.receipt && mailText && `Kam per E-Mail: ${mailText}`,
     `Link: ${data.link}`,
   ]
@@ -232,7 +246,7 @@ export function registerExpenseTools(server: McpServer, ctx: ToolContext) {
       description:
         "List expenses (Ausgaben / Eingangsrechnungen), newest first. Filters: issue date range, `query` (supplier, " +
         "description, receipt number, supplier invoice number, notes), status (open = unpaid and complete, paid, " +
-        "incomplete = draft without lines, e.g. a dropped receipt), category, receipt attached or not. Amounts: net, VAT and gross (= amount payable to the supplier; " +
+        "incomplete = draft without lines, e.g. a dropped receipt, euro_missing = receipt in a foreign currency without a euro amount yet, invoice_missing = only an e-mail confirming the payment, no invoice), category, receipt attached or not. Amounts: net, VAT and gross (= amount payable to the supplier; " +
         "equals net for reverse charge / ig. Erwerb, where the VAT is self-assessed).",
       input: z.object({
         query: z.string().trim().max(200).optional().describe("e.g. supplier name"),
@@ -270,7 +284,7 @@ export function registerExpenseTools(server: McpServer, ctx: ToolContext) {
               e.supplier || "(kein Lieferant)",
               e.description,
               deDate(e.issueDate),
-              `brutto ${e.gross.formatted}`,
+              e.euroMissing ? e.originalAmount : `brutto ${e.gross.formatted}`,
               e.vatTreatment !== "domestic" && e.vatTreatmentLabel,
               e.categories.join(", "),
               e.statusLabel,

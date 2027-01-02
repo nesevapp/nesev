@@ -4,11 +4,13 @@ import { basename, dirname, join } from "node:path";
 import { and, asc, desc, eq, gte, isNotNull, isNull, lte, ne, not, or, type SQL, sql } from "drizzle-orm";
 import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import { HTTPException } from "hono/http-exception";
+import { isEuroMissing, originalAmountOf } from "../../shared/currency";
 import { todayIso } from "../../shared/dates";
 import {
-  calcExpenseTotals,
+  changeTreatment,
   FULL_BUSINESS_SHARE_BP,
   isExpenseIncomplete,
+  payableCents,
   RECEIPT_MAX_BYTES,
   RECEIPT_MIME_TYPES,
   type VatTreatment,
@@ -17,7 +19,6 @@ import type { MailRef } from "../../shared/mail-inbox";
 import { isCroppablePath, type Quad } from "../../shared/receipt-crop";
 import type {
   ExpenseCreate,
-  ExpenseLineInput,
   ExpenseListQuery,
   ExpenseUpdate,
 } from "../../shared/schemas/expense";
@@ -27,8 +28,9 @@ import { nextNumber } from "../lib/numbering";
 import { runHelper } from "../lib/ocr/helper";
 import { CommandError } from "../lib/ocr/run";
 import { DATA_DIR } from "../lib/paths";
-import { unmatch } from "./bank-matching";
-import { mailRefs, tidyUpMails } from "./mails";
+import { takeMatchedAmount, unmatch } from "./bank-matching";
+import { type ExpenseLineValues, writeLines } from "./expense-lines";
+import { invoiceMissingSql, mailRefs, tidyUpMails } from "./mails";
 import { guardFilings } from "./tax-filings";
 
 // Expenses (Ausgaben / Belege). Semantics of the tables and totals: see src/shared/expenses.ts.
@@ -40,6 +42,10 @@ export type ExpenseWithLines = Omit<Expense, "vatTreatment"> & {
   vatTreatment: VatTreatment;
   lines: ExpenseLine[];
   incomplete: boolean;
+  /** receipt in a foreign currency, euro amount not known yet (isEuroMissing) */
+  euroMissing: boolean;
+  /** the only receipt is a mail that merely confirms the payment */
+  invoiceMissing: boolean;
   /** stored mails it came with; without an attachment they are the receipt */
   mails: MailRef[];
 };
@@ -52,6 +58,8 @@ export type ExpenseListRow = Omit<Expense, "vatTreatment"> & {
   /** lowest betrieblicher Anteil of the lines (10000 = no Privatanteil) */
   minBusinessShareBp: number;
   incomplete: boolean;
+  euroMissing: boolean;
+  invoiceMissing: boolean;
   hasMail: boolean;
 };
 
@@ -88,6 +96,8 @@ function contains(column: AnySQLiteColumn, term: string): SQL {
 }
 
 const incompleteSql = or(eq(expenses.supplierName, ""), sql`${lineCountSql} = 0`);
+/** = isEuroMissing */
+const euroMissingSql = and(isNotNull(expenses.originalCurrency), ne(expenses.originalCents, 0), eq(expenses.grossCents, 0));
 
 export function listExpenses(db: DbOrTx, filter: Partial<ExpenseListQuery> = {}): ExpenseListRow[] {
   const q = filter.q?.trim();
@@ -108,22 +118,26 @@ export function listExpenses(db: DbOrTx, filter: Partial<ExpenseListQuery> = {})
     filter.status === "open" ? isNull(expenses.paidAt) : undefined,
     filter.status === "paid" ? isNotNull(expenses.paidAt) : undefined,
     filter.status === "incomplete" ? incompleteSql : undefined,
+    filter.status === "euro_missing" ? euroMissingSql : undefined,
+    filter.status === "invoice_missing" ? invoiceMissingSql : undefined,
     filter.attachment === "with" ? or(isNotNull(expenses.attachmentPath), hasMailSql) : undefined,
     filter.attachment === "without" ? and(isNull(expenses.attachmentPath), not(hasMailSql)) : undefined,
   );
   const rows = db
-    .select({ expense: expenses, lineCount: lineCountSql, categories: categoriesSql, minShare: minShareSql, hasMail: hasMailSql })
+    .select({ expense: expenses, lineCount: lineCountSql, categories: categoriesSql, minShare: minShareSql, hasMail: hasMailSql, invoiceMissing: invoiceMissingSql })
     .from(expenses)
     .where(where)
     .orderBy(desc(expenses.issueDate), desc(expenses.id))
     .all();
-  return rows.map(({ expense, lineCount, categories, minShare, hasMail }) => ({
+  return rows.map(({ expense, lineCount, categories, minShare, hasMail, invoiceMissing }) => ({
     ...expense,
     vatTreatment: expense.vatTreatment as VatTreatment,
     categories: categories ? categories.split(",") : [],
     lineCount,
     minBusinessShareBp: minShare ?? FULL_BUSINESS_SHARE_BP,
     incomplete: isExpenseIncomplete({ supplierName: expense.supplierName, lineCount }),
+    euroMissing: isEuroMissing(expense),
+    invoiceMissing: !!invoiceMissing,
     hasMail: !!hasMail,
   }));
 }
@@ -137,12 +151,15 @@ export function getExpense(db: DbOrTx, id: number): ExpenseWithLines | undefined
     .where(eq(expenseLines.expenseId, id))
     .orderBy(asc(expenseLines.position), asc(expenseLines.id))
     .all();
+  const refs = mailRefs(db, { expenseIds: [id] }).get(id) ?? [];
   return {
     ...expense,
     vatTreatment: expense.vatTreatment as VatTreatment,
     lines,
     incomplete: isExpenseIncomplete({ supplierName: expense.supplierName, lineCount: lines.length }),
-    mails: mailRefs(db, { expenseIds: [id] }).get(id) ?? [],
+    euroMissing: isEuroMissing(expense),
+    invoiceMissing: !expense.attachmentPath && refs.length > 0 && refs.every((m) => m.invoiceMissing),
+    mails: refs,
   };
 }
 
@@ -153,34 +170,22 @@ export function requireExpense(db: DbOrTx, id: number): ExpenseWithLines {
   return expense;
 }
 
-/** A line as services take it: businessShareBp may be left out (100 % betrieblich). */
-export type ExpenseLineValues = Omit<ExpenseLineInput, "category" | "businessShareBp"> & { category: string; businessShareBp?: number };
 /** Create/update input of the services (the API's zod output, lines without a share allowed). */
 export type ExpenseCreateInput = Omit<ExpenseCreate, "lines"> & { lines?: ExpenseLineValues[] };
 export type ExpenseUpdateInput = Omit<ExpenseUpdate, "lines"> & { lines?: ExpenseLineValues[] };
 
-/** Replaces all lines and rewrites the cached totals. "none" carries no VAT: lines get rate 0 and tax 0. */
-function writeLines(tx: DbOrTx, expenseId: number, lines: readonly ExpenseLineValues[], treatment: VatTreatment) {
-  const values = lines.map((l, position) => ({
-    expenseId,
-    position,
-    category: l.category,
-    description: l.description,
-    netCents: l.netCents,
-    taxRateBp: treatment === "none" ? 0 : l.taxRateBp,
-    taxCents: treatment === "none" ? 0 : l.taxCents,
-    deductibleBp: l.deductibleBp,
-    businessShareBp: l.businessShareBp ?? FULL_BUSINESS_SHARE_BP,
-  }));
-  tx.delete(expenseLines).where(eq(expenseLines.expenseId, expenseId)).run();
-  if (values.length) tx.insert(expenseLines).values(values).run();
-  tx.update(expenses).set(calcExpenseTotals(values, treatment)).where(eq(expenses.id, expenseId)).run();
+/** Both or neither; euros are no original currency. */
+function originalAmount(currency: string | null, cents: number | null) {
+  if (!currency || currency === "EUR") return { originalCurrency: null, originalCents: null };
+  if (!cents) throw new HTTPException(422, { message: `Betrag in ${currency} fehlt` });
+  return { originalCurrency: currency, originalCents: cents };
 }
 
 export function createExpense(db: DbOrTx, input: ExpenseCreateInput): ExpenseWithLines {
   const issueDate = input.issueDate ?? todayIso();
   const vatTreatment = input.vatTreatment ?? "domestic";
   const lines = input.lines ?? [];
+  const original = originalAmount(input.originalCurrency ?? null, input.originalCents ?? null);
   const insert = (tx: DbOrTx) => {
     const { number } = nextNumber(tx, "expense", Number(issueDate.slice(0, 4)));
     const row = tx
@@ -195,6 +200,7 @@ export function createExpense(db: DbOrTx, input: ExpenseCreateInput): ExpenseWit
         dueDate: input.dueDate ?? null,
         paidAt: input.paidAt ?? null,
         vatTreatment,
+        ...original,
         description: input.description ?? "",
         notes: input.notes ?? "",
       })
@@ -212,12 +218,21 @@ export function updateExpense(db: DbOrTx, id: number, input: ExpenseUpdateInput)
   guardFilings(db, (tx) => {
     const current = requireExpense(tx, id);
     const { lines, ...fields } = input;
+    if (fields.originalCurrency !== undefined || fields.originalCents !== undefined) {
+      const { originalCurrency = current.originalCurrency, originalCents = current.originalCents } = fields;
+      Object.assign(fields, originalAmount(originalCurrency, originalCents));
+    }
     const treatment = fields.vatTreatment ?? current.vatTreatment;
     if (Object.keys(fields).length) {
       tx.update(expenses).set(fields).where(eq(expenses.id, id)).run();
     }
     // Totals depend on the treatment too, so rewrite them whenever either changes.
-    if (lines || fields.vatTreatment) writeLines(tx, id, lines ?? current.lines, treatment);
+    const foreign = originalAmountOf({ ...current, ...fields }) !== null;
+    const next = lines ?? (foreign && treatment !== current.vatTreatment ? changeTreatment(current.lines, current.vatTreatment, treatment) : current.lines);
+    if (lines || fields.vatTreatment) writeLines(tx, id, next, treatment);
+    // the amounts entered before are proportions if the lines are still the same
+    const same = next.length === current.lines.length && next.every((l, i) => l.category === current.lines[i]!.category);
+    takeMatchedAmount(tx, id, same ? current.lines.map((l) => payableCents(l, current.vatTreatment)) : undefined);
   });
   return requireExpense(db, id);
 }

@@ -53,6 +53,8 @@ The user interface is **German**. The code, comments and docs are in English.
   attachment can be the receipt itself.
 - Receipt recognition **only on request**, fully local: embedded e-invoice XML, PDF text, Apple Vision OCR (Tesseract
   elsewhere) and a local llama.cpp model. Suggestions never overwrite saved data.
+- Receipts in a foreign currency: the euro amount and payment date come from the matching bank transaction once you
+  confirm it.
 - Crop and straighten photographed receipts (macOS).
 
 **Bank**

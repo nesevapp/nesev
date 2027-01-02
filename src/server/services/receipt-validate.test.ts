@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { type FieldSuggestion, type ReceiptFields, suggestedLines } from "../../shared/receipts";
 import { createTestDb } from "../db/client";
 import { createExpense } from "./expenses";
+import { extractWithRules } from "./receipt-heuristics";
 import { supplierHistory } from "./receipt-pipeline";
 import { mergeFields, validateFields } from "./receipt-validate";
+import type { ExpenseCategoryKey } from "../../shared/expenses";
 
 const f = <T>(value: T, confidence = 0.7, source: FieldSuggestion<T>["source"] = "llm"): FieldSuggestion<T> => ({
   value,
@@ -69,8 +71,50 @@ describe("validateFields", () => {
   });
 
   test("foreign currency warning", () => {
-    const { warnings } = validateFields({ currency: f("USD"), grossCents: f(2000) }, TODAY);
+    const { fields, warnings } = validateFields({ currency: f("USD"), grossCents: f(2000) }, TODAY);
     expect(warnings[0]).toContain("USD");
+    expect(fields.grossCents).toBeUndefined();
+    expect(fields.originalAmount?.value).toEqual({ currency: "USD", cents: 2000 });
+  });
+
+  test("supplier outside the EU without VAT: reverse charge, unless the receipt or earlier expenses say otherwise", () => {
+    const treatment = (country: string, vat: ReceiptFields["vatTreatment"], more: ReceiptFields = {}) =>
+      validateFields({ supplierCountry: f(country), vatTreatment: vat, ...more }, TODAY).fields.vatTreatment?.value;
+    expect(treatment("US", f("domestic" as const))).toBe("reverse_charge");
+    expect(treatment("US", undefined)).toBe("reverse_charge");
+    expect(treatment("US", f("domestic" as const), { category: f("software_abos" as const) })).toBe("reverse_charge");
+    expect(treatment("US", f("import" as const))).toBe("import");
+    expect(treatment("US", f("none" as const, 0.85, "supplier"))).toBe("none");
+    expect(treatment("DE", f("none" as const))).toBe("none");
+    expect(treatment("AT", f("domestic" as const))).toBe("domestic");
+    const vat = [{ taxRateBp: 2000, netCents: 1000, taxCents: 200, grossCents: 1200 }];
+    expect(treatment("US", f("domestic" as const), { taxLines: f(vat) })).toBe("domestic");
+  });
+
+  test("outside the EU: \"none\" is reverse charge for plain services, else it stays, with a warning unless it fits", () => {
+    const none = (category: ExpenseCategoryKey) =>
+      validateFields({ supplierCountry: f("US"), vatTreatment: f("none" as const), category: f(category) }, TODAY);
+    expect(none("software_abos").fields.vatTreatment).toMatchObject({ value: "reverse_charge", source: "rules" });
+    expect(none("sonstiges").fields.vatTreatment?.value).toBe("none");
+    expect(none("sonstiges").warnings.join()).toContain("Reverse Charge");
+    expect(none("reise").fields.vatTreatment?.value).toBe("none");
+    expect(none("reise").warnings).toEqual([]);
+  });
+
+  test("outside the EU: travel, food, fuel and insurance are no reverse charge", () => {
+    const of = (category: ExpenseCategoryKey, vat: ReceiptFields["vatTreatment"]) =>
+      validateFields({ supplierCountry: f("CH"), vatTreatment: vat, category: f(category) }, TODAY).fields.vatTreatment?.value;
+    for (const category of ["reise", "bewirtung", "versicherung", "kfz"] as const) {
+      expect([category, of(category, f("domestic" as const))]).toEqual([category, "none"]);
+      // the rules' guess for any supplier outside the EU
+      expect([category, of(category, f("reverse_charge" as const, 0.5, "rules"))]).toEqual([category, "none"]);
+      // the receipt or the model says so
+      expect([category, of(category, f("reverse_charge" as const, 0.8, "rules"))]).toEqual([category, "reverse_charge"]);
+      expect([category, of(category, f("reverse_charge" as const))]).toEqual([category, "reverse_charge"]);
+    }
+    const read = (text: string) => validateFields(extractWithRules(text).fields, TODAY).fields.vatTreatment?.value;
+    expect(read("Hotel Muster, CH-8001 Zürich, Schweiz\n2 Nächte\nTotal CHF 320.00")).toBe("none");
+    expect(read("Mustercloud Inc., San Francisco, United States\nPro plan, monthly subscription\nTotal $20.00")).toBe("reverse_charge");
   });
 });
 

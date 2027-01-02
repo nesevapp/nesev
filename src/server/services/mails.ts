@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { and, asc, eq, inArray, isNull, ne, notExists } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, notExists, sql } from "drizzle-orm";
+import { HTTPException } from "hono/http-exception";
 import { addDays, todayIso } from "../../shared/dates";
 import type { MailRef } from "../../shared/mail-inbox";
 import type { DbOrTx } from "../db/client";
@@ -30,6 +31,8 @@ export interface MailMeta {
   sender: string;
   subject: string;
   sentAt: string | null;
+  /** only a confirmation, the invoice is elsewhere */
+  invoiceMissing?: boolean;
 }
 
 export type MailLinkTarget = { inboxItemId: number } | { expenseId: number } | { messageId: number };
@@ -178,6 +181,8 @@ export function linkMail(db: DbOrTx, file: StoredMailFile, meta: MailMeta, targe
         .where(and(eq(mails.sha256, file.sha256), eq(mails.messageId, ""), eq(mails.sender, ""), eq(mails.subject, ""), isNull(mails.sentAt)))
         .run();
     }
+    // never over what the user decided ("ok")
+    if (meta.invoiceMissing) tx.update(mails).set({ invoiceState: "missing" }).where(and(eq(mails.sha256, file.sha256), eq(mails.invoiceState, ""))).run();
     const mail = tx.select({ id: mails.id, storedPath: mails.storedPath }).from(mails).where(eq(mails.sha256, file.sha256)).get()!;
     for (const target of targets) {
       const current = currentTarget(tx, target);
@@ -194,15 +199,27 @@ export function mailRefs(db: DbOrTx, of: { inboxItemIds: number[] } | { expenseI
   const refs = new Map<number, MailRef[]>();
   for (let i = 0; i < ids.length; i += 500) {
     const rows = db
-      .select({ owner: column, id: mails.id, sender: mails.sender, subject: mails.subject, sentAt: mails.sentAt })
+      .select({ owner: column, id: mails.id, sender: mails.sender, subject: mails.subject, sentAt: mails.sentAt, invoiceState: mails.invoiceState })
       .from(mailLinks)
       .innerJoin(mails, eq(mails.id, mailLinks.mailId))
       .where(inArray(column, ids.slice(i, i + 500)))
       .orderBy(asc(mails.id))
       .all();
-    for (const { owner, ...ref } of rows) refs.set(owner!, [...(refs.get(owner!) ?? []), ref]);
+    for (const { owner, invoiceState, ...ref } of rows) refs.set(owner!, [...(refs.get(owner!) ?? []), { ...ref, invoiceMissing: invoiceState === "missing" }]);
   }
   return refs;
+}
+
+/**
+ * The expense's only receipt is a mail that merely confirms the payment. Raw SQL with aliases, see expenses.ts. Another
+ * mail that is fine, or any file, settles it.
+ */
+export const invoiceMissingSql = sql<number>`("expenses"."attachment_path" is null and exists (select 1 from mail_links ml join mails m on m.id = ml.mail_id where ml.expense_id = "expenses"."id" and m.invoice_state = 'missing') and not exists (select 1 from mail_links ml join mails m on m.id = ml.mail_id where ml.expense_id = "expenses"."id" and m.invoice_state <> 'missing'))`;
+
+/** "Mail reicht als Beleg" */
+export function acceptMailAsInvoice(db: DbOrTx, id: number): void {
+  const row = db.update(mails).set({ invoiceState: "ok" }).where(eq(mails.id, id)).returning({ id: mails.id }).get();
+  if (!row) throw new HTTPException(404, { message: "Mail nicht gefunden" });
 }
 
 /** An inbox item became an expense: its mails now belong to the expense. */

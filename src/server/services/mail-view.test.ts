@@ -58,6 +58,7 @@ describe("viewMail", () => {
       sender: META.sender,
       subject: META.subject,
       sentAt: META.sentAt,
+      invoiceMissing: false,
       to: "Büro <a@example.com>, b@example.com",
       text: "Grüße\n\nanbei die Rechnung",
       hasHtml: true,
@@ -86,7 +87,7 @@ describe("viewMail", () => {
   test("unreadable mail: what the row knows, no error", async () => {
     for (const bytes of [Buffer.alloc(0), Buffer.from(`X-A: ${"x".repeat(3 * 1024 * 1024)}\r\n\r\nText`)]) {
       const { db, dir, id } = await setup(bytes);
-      expect(await viewMail(db, id, dir)).toEqual({ id, sender: META.sender, subject: META.subject, sentAt: META.sentAt, to: "", text: "", hasHtml: false, attachments: [], sizeBytes: bytes.byteLength });
+      expect(await viewMail(db, id, dir)).toEqual({ id, sender: META.sender, subject: META.subject, sentAt: META.sentAt, invoiceMissing: false, to: "", text: "", hasHtml: false, attachments: [], sizeBytes: bytes.byteLength });
       expect(await errorOf(mailHtmlResponse(db, id, dir))).toEqual([404, "Diese Mail hat keine HTML-Version"]);
       expect((await mailEmlResponse(db, id, dir)).status).toBe(200);
     }

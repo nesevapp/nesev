@@ -10,6 +10,7 @@ import {
   isSelfAssessed,
   MIN_BUSINESS_SHARE_FOR_VAT_BP,
   netFromGross,
+  payableCents,
   splitExpenseLine,
   type VatTreatment,
 } from "@shared/expenses";
@@ -55,11 +56,6 @@ export function newLine(category: string = DEFAULT_EXPENSE_CATEGORY, taxRateBp =
 }
 
 export const lineShare = (l: { businessShareBp?: number }) => l.businessShareBp ?? FULL_BUSINESS_SHARE_BP;
-
-/** Amount payable to the supplier for a line: net + tax, or net for self-assessed treatments. */
-export function linePayable(l: { netCents: number; taxCents: number }, treatment: VatTreatment): number {
-  return isSelfAssessed(treatment) ? l.netCents : l.netCents + l.taxCents;
-}
 
 /**
  * Expense lines. Net and gross ("Brutto") are both editable: editing net recomputes tax, editing gross
@@ -227,7 +223,7 @@ export function ExpenseLinesEditor({
                 className={cn(taxOverridden && "border-warning-border bg-warning-muted dark:bg-warning-muted")}
               />
               <NumericInput
-                value={linePayable(l, treatment)}
+                value={payableCents(l, treatment)}
                 onChange={(v) => setGross(i, v)}
                 codec={CODECS.money}
                 tabIndex={grossMode ? undefined : -1}

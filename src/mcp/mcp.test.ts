@@ -637,7 +637,7 @@ describe("bank and recurring tools", () => {
     const part = await callTool("match_bank_transaction", { id: tx, targets: [{ kind: "invoice", id: inv, amount: "1.000,00" }] });
     expect(part.isError).toBeFalsy();
     expect(part.data).toMatchObject({ status: "open", allocated: { cents: 100000 }, remaining: { cents: 14000 } });
-    expect(part.data.targets).toEqual([{ kind: "invoice", id: inv, open: { cents: 14000, formatted: expect.any(String) }, paid: false, link: `${WEB_URL}/invoices/${inv}` }]);
+    expect(part.data.targets).toEqual([{ kind: "invoice", id: inv, open: { cents: 14000, formatted: expect.any(String) }, paid: false, hints: [], link: `${WEB_URL}/invoices/${inv}` }]);
     expect((await invoiceOpen()).open.cents).toBe(14000);
 
     const rest = await callTool("match_bank_transaction", { id: tx, targets: [{ kind: "invoice", id: inv }] });
@@ -847,6 +847,55 @@ describe("record tools (updates, fixed costs, assets)", () => {
       expect((await callTool("apply_receipt_analysis", { expenseId, fields: ["supplierUid"] })).text).toContain("ersetzt");
     } finally {
       sqlite.close();
+    }
+  });
+
+  test("receipt in a foreign currency: the original amount is kept apart from the euros", async () => {
+    const line = { category: "software_abos" };
+    const e = await callTool("create_expense", { supplierName: "Sample LLC", supplierCountry: "US", issueDate: `${year}-03-01`, originalCurrency: "usd", originalAmount: "12,50", lines: [line] });
+    expect(e.data).toMatchObject({ originalAmount: "12,50 USD", euroMissing: true, statusLabel: "Euro-Betrag fehlt", vatTreatment: "reverse_charge", gross: { cents: 0 } });
+    expect((await callTool("list_expenses", { status: "euro_missing" })).data.expenses.map((x: Data) => x.id)).toEqual([e.data.id]);
+    // without an original amount the euros stay mandatory
+    expect((await callTool("create_expense", { supplierName: "X", issueDate: `${year}-03-01`, lines: [line] })).isError).toBe(true);
+    const euros = await callTool("update_expense", { id: e.data.id, lines: [{ ...line, gross: 11.4 }] });
+    expect(euros.data).toMatchObject({ euroMissing: false, gross: { cents: 1140 }, tax: { cents: 228 } });
+    expect(euros.text).toContain("1 € = 1,0965 USD");
+    expect((await callTool("update_expense", { id: e.data.id, originalCurrency: null })).data.originalAmount).toBeNull();
+  });
+
+  test("receipt in a foreign currency: the match says what to check, a new treatment keeps the amount debited", async () => {
+    const sqlite = new Database(join(dataDir, "nesev.db"));
+    const account = Number(sqlite.query("insert into bank_accounts (name, created_at, updated_at) values ('Karte', '', '')").run().lastInsertRowid);
+    const booking = (cents: number, hash: string) =>
+      Number(
+        sqlite
+          .query("insert into bank_transactions (account_id, booking_date, amount_cents, counterparty_name, import_hash, created_at, updated_at) values (?, ?, ?, 'SAMPLE LLC', ?, '', '')")
+          .run(account, `${year}-03-02`, cents, hash).lastInsertRowid,
+      );
+    const [main, fee] = [booking(-1100, "usd-main"), booking(-20, "usd-fee")];
+    sqlite.close();
+    try {
+      const e = await callTool("create_expense", { supplierName: "Sample LLC", supplierCountry: "US", issueDate: `${year}-03-01`, vatTreatment: "domestic", originalCurrency: "USD", originalAmount: "12,00", lines: [{ category: "software_abos" }, { category: "buero" }] });
+      const id = e.data.id;
+      const found = await callTool("get_bank_transaction", { id: main });
+      expect(found.data.suggestions.find((s: Data) => s.id === id).hints).toHaveLength(2);
+      const matched = await callTool("match_bank_transaction", { id: main, targets: [{ kind: "expense", id }] });
+      expect(matched.data.targets[0]).toMatchObject({ paid: true, hints: [expect.stringContaining("Umsatzsteuer prüfen"), expect.stringContaining("2 Positionen")] });
+      expect(matched.text).toContain("Umsatzsteuer prüfen");
+      const changed = await callTool("update_expense", { id, vatTreatment: "reverse_charge" });
+      expect(changed.data).toMatchObject({ gross: { cents: 1100 }, tax: { cents: 220 } });
+      expect((await callTool("update_expense", { id, vatTreatment: "domestic" })).data).toMatchObject({ gross: { cents: 1100 }, tax: { cents: 183 } });
+      const added = await callTool("match_bank_transaction", { id: fee, targets: [{ kind: "expense", id }] });
+      expect(added.data.targets[0]).toMatchObject({ paid: true, hints: [] });
+      expect((await callTool("get_expense", { id })).data.gross.cents).toBe(1120);
+      await callTool("unmatch_bank_transaction", { id: fee });
+      await callTool("unmatch_bank_transaction", { id: main });
+      expect((await callTool("get_expense", { id })).data).toMatchObject({ euroMissing: true, gross: { cents: 0 } });
+    } finally {
+      const db = new Database(join(dataDir, "nesev.db"));
+      db.query("delete from bank_transactions where account_id = ?").run(account);
+      db.query("delete from bank_accounts where id = ?").run(account);
+      db.close();
     }
   });
 

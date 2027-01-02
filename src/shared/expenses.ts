@@ -76,14 +76,29 @@ export function defaultVatTreatment(country: string, uid?: string | null): VatTr
   return "reverse_charge";
 }
 
+export const hasAustrianUid = (uid: string | null | undefined) => /^ATU/i.test((uid ?? "").replace(/\s/g, ""));
+
 /**
- * VAT deducted for a supplier abroad: probably foreign VAT, which is no Austrian input VAT (§ 12 Abs 1 Z 1 lit a UStG: "die von
- * anderen Unternehmern in einer Rechnung (§ 11) an ihn gesondert ausgewiesene Steuer", i.e. tax under this law). Only a hint: a foreign
- * supplier registered in Austria (ATU number) may charge Austrian VAT.
+ * VAT deducted for a supplier abroad, or from a receipt in a foreign currency (the country is often still the default AT):
+ * probably foreign VAT or none at all, which is no Austrian input VAT (§ 12 Abs 1 Z 1 lit a UStG: "die von anderen
+ * Unternehmern in einer Rechnung (§ 11) an ihn gesondert ausgewiesene Steuer", i.e. tax under this law). Only a hint: a
+ * foreign supplier registered in Austria (ATU number) may charge Austrian VAT.
  */
-export function isForeignVatSuspect(e: { vatTreatment: VatTreatment; supplierCountry: string; supplierUid?: string | null }, hasVat: boolean): boolean {
+export function isForeignVatSuspect(
+  e: { vatTreatment: VatTreatment; supplierCountry: string; supplierUid?: string | null; originalCurrency?: string | null },
+  hasVat: boolean,
+): boolean {
   const country = e.supplierCountry.trim().toUpperCase();
-  return e.vatTreatment === "domestic" && hasVat && country !== "" && country !== "AT" && !/^ATU/i.test((e.supplierUid ?? "").replace(/\s/g, ""));
+  return e.vatTreatment === "domestic" && hasVat && ((country !== "" && country !== "AT") || !!e.originalCurrency) && !hasAustrianUid(e.supplierUid);
+}
+
+/**
+ * Reverse charge without tax: the receipt shows none, but the recipient owes the Austrian VAT (§ 19 Abs 1 UStG), which
+ * would then be missing from KZ 057. Only a hint: "none" fits if the service is exempt in Austria too, or if its place of
+ * supply is abroad (§ 3a Abs 9-11 UStG: hotel, passenger transport, restaurant), where no Austrian VAT is due.
+ */
+export function isReverseChargeWithoutTax(vatTreatment: VatTreatment, line: { netCents: number; taxCents: number }): boolean {
+  return vatTreatment === "reverse_charge" && line.taxCents === 0 && expenseTaxCents(line.netCents, 2000) !== 0;
 }
 
 export interface ExpenseCategory {
@@ -428,6 +443,54 @@ export function netFromGross(grossCents: number, rateBp: number): { netCents: nu
 export interface ExpenseLineAmounts {
   netCents: number;
   taxCents: number;
+}
+
+/** Amount payable to the supplier for a line: net + tax, or net for self-assessed treatments. */
+export function payableCents(line: ExpenseLineAmounts, treatment: VatTreatment): number {
+  return isSelfAssessed(treatment) ? line.netCents : line.netCents + line.taxCents;
+}
+
+/** Net and tax of a line whose amount payable is known. */
+export function splitPayable(payable: number, rateBp: number, treatment: VatTreatment): ExpenseLineAmounts {
+  if (treatment === "none") return { netCents: payable, taxCents: 0 };
+  return isSelfAssessed(treatment) ? { netCents: payable, taxCents: expenseTaxCents(payable, rateBp) } : netFromGross(payable, rateBp);
+}
+
+type RatedLine = ExpenseLineAmounts & { taxRateBp: number };
+
+/**
+ * Another VAT treatment for an expense whose amount payable is known (receipt in a foreign currency: what the bank
+ * debited). That amount stays, net and tax are split anew. 20 % where the lines have no rate to go by: coming from "none",
+ * or when the recipient now owes the tax.
+ */
+export function changeTreatment<T extends RatedLine>(lines: readonly T[], prev: VatTreatment, next: VatTreatment): T[] {
+  const fallback = prev === "none" || (isSelfAssessed(next) && !isSelfAssessed(prev)) ? 2000 : 0;
+  return lines.map((l) => {
+    const taxRateBp = next === "none" ? 0 : l.taxRateBp || fallback;
+    return { ...l, taxRateBp, ...splitPayable(payableCents(l, prev), taxRateBp, next) };
+  });
+}
+
+/**
+ * Gives an expense a new amount payable, split among its lines in proportion to `shares` (default: what they amount to
+ * now). Nothing to go by (all 0): everything on the first line.
+ */
+export function allotPayable<T extends RatedLine>(
+  lines: readonly T[],
+  totalCents: number,
+  treatment: VatTreatment,
+  shares: readonly number[] = lines.map((l) => payableCents(l, treatment)),
+): T[] {
+  const sum = shares.reduce((t, s) => t + s, 0);
+  let share = 0;
+  let given = 0;
+  return lines.map((l, i) => {
+    share += shares[i]!;
+    const upTo = sum ? roundHalfAwayFromZero(totalCents * (share / sum)) : totalCents;
+    const payable = upTo - given;
+    given = upTo;
+    return { ...l, ...splitPayable(payable, l.taxRateBp, treatment) };
+  });
 }
 
 export interface ExpenseTotals {

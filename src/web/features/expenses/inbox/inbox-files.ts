@@ -1,4 +1,5 @@
-import { RECEIPT_ACCEPT, RECEIPT_MIME_TYPES } from "@shared/expenses";
+import { RECEIPT_ACCEPT, RECEIPT_MAX_BYTES, RECEIPT_MIME_TYPES } from "@shared/expenses";
+import { splitReceiptFiles } from "@/features/expenses/components/file-drop";
 
 // Belege-Eingang accepts the expense receipt types plus HEIC/HEIF (iPhone photos; converted to JPEG on the server).
 
@@ -36,4 +37,11 @@ export function formatBytes(n: number): string {
 /** ISO timestamp → "15.10.2026, 14:03" (local time). */
 export function formatTimestamp(iso: string): string {
   return new Date(iso).toLocaleString("de-AT", { dateStyle: "medium", timeStyle: "short" });
+}
+
+/** Why the server would refuse this receipt (receiptExtension), null = fine. */
+export function receiptFileError(file: File): string | null {
+  if (!splitReceiptFiles([file]).accepted.length) return "Nur PDF, JPG, PNG oder WebP erlaubt";
+  if (file.size > RECEIPT_MAX_BYTES) return "Datei ist zu groß (max. 20 MB)";
+  return file.size === 0 ? "Datei ist leer" : null;
 }

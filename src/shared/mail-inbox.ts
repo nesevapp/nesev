@@ -98,6 +98,8 @@ export interface MailReview {
   mailId: number | null;
   /** another receipt of this mail is in the inbox or already an expense: "Ausgabe aus Mail" may book it twice */
   receiptTaken: boolean;
+  /** only a confirmation: the invoice itself has to be fetched from the supplier */
+  invoiceMissing: boolean;
 }
 
 export interface MailInboxStatus {
@@ -137,6 +139,8 @@ export interface MailRef {
   subject: string;
   /** ISO timestamp of the Date header */
   sentAt: string | null;
+  /** only a confirmation, no invoice (until the user says the mail will do) */
+  invoiceMissing: boolean;
 }
 
 /** What the mail dialog shows. The HTML version comes separately (GET /api/mails/:id/html), as a sandboxed page. */
