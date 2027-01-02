@@ -14,6 +14,7 @@ bun run eval:chat --min 80                         # exit code 1 if the pass rat
 
 | Flag | Default | |
 |---|---|---|
+| `--set standard\|advanced` | `standard` | which cases: `chat-eval.cases.ts` or the harder `chat-eval.advanced.cases.ts` (see below) |
 | `--model <gguf>` / `auto` | `auto` | chat model; auto = the same pick as the app (Qwen3.5-4B preferred) |
 | `--llama-server <path>` | as in the app | llama-server binary, e.g. a newer build for a new model architecture |
 | `--runs N` | 1 | runs per case |
@@ -56,6 +57,14 @@ lookup. **pass** otherwise. The pass rate counts passes only; "weighted" counts 
 To add a case, describe the expected outcome against the seed (ids and facts are listed at the top of the cases
 file) and run it a few times (`--filter <id> --runs 3`) before relying on it. The pure parts (judging, parsing, the
 table) are unit-tested in `chat-eval.test.ts`.
+
+## Advanced cases (`--set advanced`)
+`chat-eval.advanced.cases.ts`: questions that need several tools, period comparisons, references to earlier turns,
+ambiguous names, typos and dialect, unknown records, false premises, requests the assistant has to decline, an
+instruction hidden in an expense, tax questions. They run on the same seed plus `chat-eval.advanced.seed.ts` (two
+closed years with fixed figures, two clients named Huber). A case may have its own `check`, and has a `reference`
+(tool calls and answer) that `chat-eval.advanced.test.ts` runs against the seeded data without a model: it proves that
+the tools are offered for the wording and that the expectation can be met.
 
 ## Cases from feedback (`bun run eval:feedback`)
 Answers flagged in the app („Antwort war falsch“, the flag under an assistant answer, with an optional note) can be
