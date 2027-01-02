@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { and, asc, eq, inArray, isNull, ne, notExists } from "drizzle-orm";
 import { addDays, todayIso } from "../../shared/dates";
@@ -47,6 +47,29 @@ function writeAtomic(abs: string, bytes: Uint8Array): void {
   } catch (err) {
     rmSync(tmp, { force: true });
     throw err;
+  }
+}
+
+/** far longer than any write takes */
+const STALE_TEMP_MS = 24 * 60 * 60_000;
+const TEMP_FILE = /^\..+\.eml\.[0-9a-f-]{36}\.tmp$/;
+
+/**
+ * Server start: temp files of writeAtomic left by a crash. Complete copies without a row stay: after going back to an
+ * older database they may be the receipts of the newer one.
+ */
+export function removeStaleTempFiles(dataDir = DATA_DIR, now = Date.now()): void {
+  const root = join(dataDir, MAILS_REL_DIR);
+  try {
+    for (const year of readdirSync(root, { withFileTypes: true })) {
+      if (!year.isDirectory()) continue;
+      for (const name of readdirSync(join(root, year.name))) {
+        const abs = join(root, year.name, name);
+        if (TEMP_FILE.test(name) && now - statSync(abs).mtimeMs > STALE_TEMP_MS) rmSync(abs, { force: true });
+      }
+    }
+  } catch {
+    // no mails yet, or not readable: they only take up space
   }
 }
 

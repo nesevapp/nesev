@@ -435,6 +435,7 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
   per mail. Converting an inbox item moves its links to the expense. A copy nothing refers to any more is deleted (item
   dismissed, review ticked off, expense deleted). Files are only deleted while holding the database's write lock, because
   the MCP process may clean up at the same time.
+  At server start temp files of a crash are removed once they are a day old; complete copies without a row stay.
 - **Review list** („Mails prüfen“): „Mail anzeigen“, „Ausgabe aus Mail anlegen“, „Erneut abrufen“, „Erledigt“.
 - **Mail as receipt** (`services/mail-expense.ts`): „Ausgabe aus Mail anlegen“ creates an expense without lines (supplier
   from the sender unless the subject says it was forwarded, date of the mail) with the copy linked. An expense without an

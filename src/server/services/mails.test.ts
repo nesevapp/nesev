@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
@@ -8,7 +8,7 @@ import { createDb, createTestDb, type Db, runMigrations } from "../db/client";
 import { mailInboxMessages, mailLinks, mails, receiptInboxItems } from "../db/schema";
 import { createBackupZip } from "./backup";
 import { createExpense, deleteExpense, listExpenses } from "./expenses";
-import { discardMailFile, linkMail, type MailMeta, moveMailLinksToExpense, removeUnlinkedMails, unlinkMails, writeMailFile } from "./mails";
+import { discardMailFile, linkMail, type MailMeta, moveMailLinksToExpense, removeStaleTempFiles, removeUnlinkedMails, unlinkMails, writeMailFile } from "./mails";
 import { addInboxFile, convertInboxItems, dismissInboxItems } from "./receipt-inbox";
 import { inspectBackupZip, restoreIntoEmptyDir } from "./restore";
 
@@ -84,6 +84,20 @@ describe("writeMailFile", () => {
     discardMailFile(db, again, dataDir);
     expect(files(dataDir)).toHaveLength(1);
   });
+});
+
+test("removeStaleTempFiles: only temp files of a write that was cut off long ago", async () => {
+  const { db, dataDir } = setup();
+  removeStaleTempFiles(dataDir); // no mails yet
+  const { storedPath } = await writeMailFile(db, eml(), META.sentAt, dataDir);
+  const dir = join(dataDir, "receipts/mails/2025");
+  const temp = (name: string) => `.${name}.eml.${crypto.randomUUID()}.tmp`;
+  const [stale, fresh] = [temp("aaa"), temp("bbb")];
+  for (const name of [stale, fresh, "notiz.tmp", ".ccc.eml"]) writeFileSync(join(dir, name), "x");
+  const old = new Date(Date.now() - 25 * 60 * 60_000);
+  for (const name of readdirSync(dir)) if (name !== fresh) utimesSync(join(dir, name), old, old);
+  removeStaleTempFiles(dataDir);
+  expect(files(dataDir).sort()).toEqual([fresh, "notiz.tmp", ".ccc.eml", storedPath.split("/").at(-1)!].sort());
 });
 
 describe("linkMail", () => {
