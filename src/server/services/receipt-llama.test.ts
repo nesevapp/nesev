@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PDFDocument } from "@pdfme/pdf-lib";
 import { DEFAULT_OCR_SETTINGS, type OcrSettings } from "../../shared/receipts";
 import { ocrSettingsSchema } from "../../shared/schemas/receipt";
 import { createTestDb } from "../db/client";
@@ -201,6 +202,25 @@ describe("analyzeReceipt", () => {
     expect(out.result.matchedSupplier).toEqual({ name: "Elektro Gruber", by: "uid", count: 1 });
     expect(out.result.fields.supplierName).toMatchObject({ value: "Elektro Gruber", source: "supplier" });
     expect(out.result.fields.category).toMatchObject({ value: "fremdleistungen", source: "supplier" });
+  });
+
+  test("our own name doesn't decide the category: text, e-invoice, mail", async () => {
+    const text = "Blumen Beispiel\nBerta Muster Softwareentwicklung\nStrauß\nSumme 35,00 EUR";
+    const xml = await Bun.file(join(import.meta.dir, "../lib/ocr/fixtures/factur-x.xml")).text();
+    const doc = await PDFDocument.create();
+    doc.addPage();
+    await doc.attach(new TextEncoder().encode(xml.replace("Steuerberatung Huber &amp; Partner OG", "Blumen Beispiel")), "factur-x.xml", { mimeType: "text/xml" });
+    writeFileSync(join(dir, "e.pdf"), await doc.save());
+    writeFileSync(join(dir, "m.eml"), `From: "Blumen Beispiel" <shop@blumen.example>\nSubject: Rechnung\nContent-Type: text/plain; charset=utf-8\n\n${text}\n`);
+    const own = { ocr: async () => ({ text, source: "vision" as const, pageCount: 1, warnings: [] }), pdfText: async () => ({ pageCount: 1, pages: [text] }), pageImages: async () => [] };
+    for (const [name, source] of [["beleg.png", "vision"], ["e.pdf", "xml"], ["m.eml", "mail"]] as const) {
+      const run = (context: { ownName?: string }) => analyzeReceipt({ ...base, file: join(dir, name), tools: own, context, settings: { ...LLAMA, llmEnabled: false } });
+      const out = await run({ ownName: "Berta Muster Softwareentwicklung" });
+      expect(out.textSource).toBe(source);
+      expect(out.result.fields.category).toBeUndefined();
+      // without the name from the settings it would
+      expect((await run({})).result.fields.category?.value).toBe("software_abos");
+    }
   });
 
   test("cancel while the server loads → AbortedError (worker drops the run)", async () => {

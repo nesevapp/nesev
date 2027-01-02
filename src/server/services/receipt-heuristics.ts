@@ -33,11 +33,27 @@ const rules = <T>(value: T, confidence: number): FieldSuggestion<T> => ({ value,
 /** amounts with exactly two decimals, e.g. "1.234,56", "1,234.56", "17,11", "-3,20" (not "3,5%" or "1,2kg") */
 const AMOUNT_RE = /(?<![\d.,])-?\d{1,3}(?:[.\s]\d{3})*,\d{2}(?![\d%])|(?<![\d.,])-?\d{1,3}(?:,\d{3})*\.\d{2}(?![\d%])|(?<![\d.,])-?\d+[.,]\d{2}(?![\d%])/g;
 
+const DAY_MONTH_RE = /^(?:0?[1-9]|[12]\d|3[01])\.(?:0[1-9]|1[0-2])$/;
+
+/**
+ * "20.10" of a date: "20.10.2026", "20.10.26", "20.10. 2026", and without a year only where the wording says so
+ * ("am 20.10.", "01.10. – 31.10."). "Summe 20.10" and "… beträgt 20.10." stay amounts.
+ */
+function isDatePart(before: string, match: string, after: string): boolean {
+  if (/^\.\d/.test(after)) return true;
+  if (!after.startsWith(".") || !DAY_MONTH_RE.test(match)) return false;
+  return (
+    /^\.\s\d{4}(?!\d|[.,]\d)/.test(after) ||
+    /^\.\s?(?:[-–—]|bis|und)\s?\d{1,2}\.\d{1,2}\./.test(after) ||
+    /(?:\b(?:am|ab|vom|bis|seit)\s|\d\.\s?[-–—]\s?)$/i.test(before)
+  );
+}
+
 export function amountsIn(line: string): number[] {
   const out: number[] = [];
   for (const m of line.matchAll(AMOUNT_RE)) {
-    const after = line.slice(m.index! + m[0].length).trimStart();
-    if (after.startsWith("%")) continue;
+    const after = line.slice(m.index! + m[0].length);
+    if (after.trimStart().startsWith("%") || isDatePart(line.slice(0, m.index!), m[0], after)) continue;
     const cents = parseAmountCents(m[0]);
     if (cents != null) out.push(cents);
   }
@@ -147,8 +163,18 @@ function findTaxLines(lines: string[], gross: number | undefined, netTotal: numb
 
 const ISSUE_LABEL = /(rechnungsdatum|belegdatum|ausstellungsdatum|invoice date|date of issue|issue date|datum|date)\b/i;
 const DUE_LABEL = /(fällig|faellig|zahlbar bis|due date|payment due|due on|zahlungsziel|fälligkeit|bis\s+\d)/i;
-/** a period for something else than paying */
-const NOT_DUE = /refund|return|cancel|withdraw|erstattung|rückgabe|widerruf|rücktritt|kündig|storn|reklam/i;
+/** a period for something else than paying: exchange, return, guarantee, complaints, … */
+const NOT_DUE =
+  /refund|return|exchange|cancel|withdraw|warrant|guarantee|erstattung|umtausch|umgetauscht|retour|(?:rück|rueck|zurück|zurueck)(?:gabe|geb|gegeben|nahme|send|gesendet|tritt)|widerruf|widerspr|einspruch|garantie|gew(?:ä|ae)hrleist|kündig|storn|reklam|beanstand|mängel|einwend/i;
+const PAYABLE = /zahlbar|zu (?:be)?zahlen|zahlungsziel|(?<!\p{L})(?:fällig|faellig|überweis|payable|due)/iu;
+
+/** The line without a period that isn't for paying; next to such a period, only what names the payment. */
+function paymentTerms(line: string): string {
+  if (!NOT_DUE.test(line)) return line;
+  // not at the "." or "," of a date ("3. Oktober 2026", "October 3, 2026")
+  const parts = line.split(/(?<!\b\d{1,2})[.,;!?]\s|\s[-–—|/]\s/);
+  return parts.filter((p) => PAYABLE.test(p)).join("\n");
+}
 const NOT_ISSUE = /(fällig|faellig|due|leistung|liefer|zeitraum|period|zahlbar|gültig|valid|geburts|seit)/i;
 
 function datesIn(line: string): string[] {
@@ -161,7 +187,9 @@ function findDates(lines: string[]) {
   for (const line of lines) {
     const dates = datesIn(line);
     if (!dates.length) continue;
-    if (!dueDate && DUE_LABEL.test(line)) dueDate = rules(dates[dates.length - 1]!, 0.7);
+    const terms = paymentTerms(line);
+    const due = DUE_LABEL.test(terms) ? datesIn(terms).at(-1) : undefined;
+    if (!dueDate && due) dueDate = rules(due, 0.7);
     else if (!issueDate && ISSUE_LABEL.test(line) && !NOT_ISSUE.test(line)) issueDate = rules(dates[0]!, 0.75);
   }
   if (!issueDate) {
@@ -169,7 +197,7 @@ function findDates(lines: string[]) {
     if (first) issueDate = rules(datesIn(first)[0]!, 0.55);
   }
   if (!dueDate && issueDate) {
-    const days = /(?:innerhalb|within|binnen)\s+(?:von\s+)?(\d{1,3})\s+(?:tagen|days)/i.exec(lines.filter((l) => !NOT_DUE.test(l)).join("\n"));
+    const days = /(?:innerhalb|within|binnen)\s+(?:von\s+)?(\d{1,3})\s+(?:tagen|days)/i.exec(lines.map(paymentTerms).join("\n"));
     if (days) dueDate = rules(addDays(issueDate.value, Number(days[1])), 0.5);
   }
   return { issueDate, dueDate };
@@ -192,16 +220,32 @@ function findInvoiceNumber(lines: string[]): FieldSuggestion<string> | undefined
 const CUSTOMER_CONTEXT = /(kunde|customer|bill to|billed to|rechnungsempfänger|rechnungsadresse|empfänger|ihre uid|your vat|client|an:)/i;
 const UID_LABEL = /(uid|ust-?id|ust\.?-?idnr|vat|mwst|tax\s?id|steuer)/i;
 
+/** "Übergang der Steuerschuld auf den Leistungsempfänger", "customer to account for VAT": a note, no customer block */
+const TAX_LIABILITY_NOTE = new RegExp(
+  [
+    // up to the person, but not past a label ("…, UID des Kunden:")
+    String.raw`steuerschuld(?:(?!\buid|ust-?id)[^:]){0,100}?\b(?:de[nmrs]|beim|vom)\s+(?:leistungs|rechnungs)?(?:empfänger|kunde)\p{L}*`,
+    String.raw`(?:leistungs|rechnungs)?(?:empfänger|kunde)\p{L}*\s+(?:schuldet|geschuldet|abzuführen|zu\s+entrichten|ist\s+(?:der\s+)?steuerschuldner)`,
+    String.raw`(?:vat|tax|reverse[\s-]?charge)\b[^:]{0,60}?\bby\s+the\s+(?:customer|client)`,
+    String.raw`(?:customer|client)\s+(?:to|must|shall|is\s+liable\s+to)\s+(?:account|pay)`,
+  ].join("|"),
+  "giu",
+);
+
 function findUid(lines: string[], ownUid: string) {
+  // blanked over the joined lines, since the note may wrap
+  const context = lines
+    .join("\n")
+    .replace(TAX_LIABILITY_NOTE, (note) => note.replace(/[^\n]/g, ""))
+    .split("\n");
   const candidates: { uid: string; score: number }[] = [];
   lines.forEach((line, i) => {
     for (const m of line.matchAll(UID_PATTERN)) {
       const uid = normalizeUid(m[0]);
       if (uid === ownUid || checkUid(uid) === "invalid") continue;
-      const context = `${lines[i - 1] ?? ""} ${line}`;
       let score = 1 - i / Math.max(lines.length, 1) / 2;
       if (UID_LABEL.test(line)) score += 1;
-      if (CUSTOMER_CONTEXT.test(context)) score -= 2;
+      if (CUSTOMER_CONTEXT.test(`${context[i - 1] ?? ""} ${context[i]}`)) score -= 2;
       candidates.push({ uid, score });
     }
   });
@@ -221,6 +265,9 @@ function findIban(text: string, ownIban: string): FieldSuggestion<string> | unde
 const LEGAL_FORM = /\b(gmbh|ges\.?m\.?b\.?h|ag|og|kg|e\.\s?u\.|eu|ltd\.?|limited|inc\.?|llc|se|s\.a\.|s\.r\.l\.|b\.v\.|plc|gbr|kft|s\.p\.a\.|sp\. z o\.o\.)(?=$|[\s,.])/i;
 const NOT_NAME = /^(rechnung|invoice|tax invoice|receipt|beleg|kassabon|kassenbon|quittung|bon|lieferschein|gutschrift|credit note|seite|page|original|kopie|copy)\b/i;
 
+/** contact and number lines; whole words only ("Hotel" and "Telekom" contain "tel") */
+const CONTACT_RE = /[:@]|www\.|(?<!\p{L})(?:tel(?:efon|efax)?|fax|uid|iban)(?:nr|nummer)?(?!\p{L})|\d{4,}/iu;
+
 function findSupplierName(lines: string[], ownName: string): FieldSuggestion<string> | undefined {
   const head = lines.slice(0, 10).filter((l) => l.length >= 3 && l.length <= 80);
   const own = ownName.trim().toLowerCase();
@@ -228,7 +275,7 @@ function findSupplierName(lines: string[], ownName: string): FieldSuggestion<str
     !NOT_NAME.test(l) &&
     /[A-Za-zÄÖÜäöü]{3}/.test(l) &&
     !datesIn(l).length &&
-    !/[:@]|www\.|https?:|tel\.?|fax|uid|iban|\d{4,}/i.test(l) &&
+    !CONTACT_RE.test(l) &&
     !(own && l.toLowerCase().includes(own));
   const legal = head.find((l) => LEGAL_FORM.test(l) && usable(l));
   if (legal) return rules(legal.replace(/\s{2,}.*/, "").trim(), 0.65);
@@ -312,7 +359,14 @@ const CATEGORY_KEYWORDS: [ExpenseCategoryKey, RegExp][] = [
   ["wareneinkauf", /wareneinkauf|großhandel|metro|material|lieferung von waren/i],
 ];
 
-export function findCategory(text: string): FieldSuggestion<ExpenseCategoryKey> | undefined {
+/** The text without our own name: "… Softwareentwicklung" in the recipient block says nothing about the purchase. */
+function withoutOwnName(text: string, ownName: string): string {
+  const words = ownName.trim().split(/\s+/).map((w) => w.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"));
+  return words[0] ? text.replace(new RegExp(`(?<!\\p{L})${words.join("\\s+")}(?!\\p{L})`, "giu"), " ") : text;
+}
+
+export function findCategory(receipt: string, ownName = ""): FieldSuggestion<ExpenseCategoryKey> | undefined {
+  const text = withoutOwnName(receipt, ownName);
   if (LEASING_RATE.test(text)) return leasing(text);
   for (const [key, re] of STRONG_CATEGORY_KEYWORDS) if (re.test(text)) return rules(key, 0.7);
   if (LEASING.test(text)) return leasing(text);
@@ -362,7 +416,7 @@ export function extractWithRules(text: string, ctx: RulesContext = {}): { fields
   // without an explicit total, the tax table's sum is the best guess
   if (!fields.grossCents && rows.length) fields.grossCents = rules(rows.reduce((s, r) => s + r.grossCents, 0), 0.5);
   fields.vatTreatment = findTreatment(text, fields.supplierCountry?.value, fields.supplierUid?.value, rows);
-  fields.category = gwgOrAsset(findCategory(text), rows, fields.grossCents?.value, ctx.smallBusiness ?? false);
+  fields.category = gwgOrAsset(findCategory(text, ctx.ownName), rows, fields.grossCents?.value, ctx.smallBusiness ?? false);
 
   for (const k of Object.keys(fields) as (keyof ReceiptFields)[]) if (!fields[k]) delete fields[k];
   return { fields, warnings };
