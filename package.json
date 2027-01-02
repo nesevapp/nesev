@@ -34,6 +34,7 @@
     "mcp": "bun src/mcp/server.ts",
     "eval:chat": "bun src/server/eval/run.ts",
     "eval:feedback": "bun src/server/eval/feedback.ts",
+    "eval:receipts": "bun src/server/eval/receipts/run.ts",
     "demo": "bun scripts/demo.ts",
     "service:install": "bun scripts/service.ts install",
     "service:uninstall": "bun scripts/service.ts uninstall",
