@@ -15,6 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { senderLabel, subjectLabel } from "@/features/mails/mail-labels";
 import { ShowMailButton } from "@/features/mails/show-mail-button";
+import { singleClick } from "@/lib/single-click";
 import { apiErrorMessage, type MailReview, useAnalyzeReceipts, useMailReviewsDone, useMailReviewsRetry, useMailReviewToExpense } from "@/sdk";
 import { formatTimestamp } from "./inbox-files";
 
@@ -114,7 +115,7 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
                       size="xs"
                       disabled={busy}
                       title="Legt eine Ausgabe an, die Mail ist ihr Beleg. Betrag und Position liest die Belegerkennung aus dem Text."
-                      onClick={() => (r.receiptTaken ? setAgain(r.id) : void onExpense(r.id))}
+                      {...singleClick(() => (r.receiptTaken ? setAgain(r.id) : void onExpense(r.id)))}
                     >
                       {(toExpense.isPending || analyze.isPending) && toExpense.variables === r.id && <Loader2 className="animate-spin" />}
                       Ausgabe aus Mail anlegen
@@ -127,7 +128,7 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
                   size="xs"
                   disabled={busy || !canFetch}
                   title={canFetch ? undefined : "Der Mail-Abruf ist pausiert"}
-                  onClick={() => onRetry(r.id)}
+                  {...singleClick(() => onRetry(r.id))}
                 >
                   Erneut abrufen
                 </Button>
@@ -137,7 +138,7 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
                   size="xs"
                   disabled={busy}
                   title="In den Verlauf verschieben. Die gespeicherte Kopie wird gelöscht, außer ein Beleg braucht sie."
-                  onClick={() => done.mutate([r.id], { onError })}
+                  {...singleClick(() => done.mutate([r.id], { onError }))}
                 >
                   Erledigt
                 </Button>
@@ -158,7 +159,7 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Abbrechen</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void onAllDone()}>Alle erledigt</AlertDialogAction>
+            <AlertDialogAction {...singleClick(() => void onAllDone())}>Alle erledigt</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -173,7 +174,7 @@ export function MailReviews({ reviews, canFetch }: { reviews: MailReview[]; canF
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Abbrechen</AlertDialogCancel>
-            <AlertDialogAction onClick={() => again !== null && void onExpense(again)}>Trotzdem anlegen</AlertDialogAction>
+            <AlertDialogAction {...singleClick(() => again !== null && void onExpense(again))}>Trotzdem anlegen</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

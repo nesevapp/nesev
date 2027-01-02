@@ -375,6 +375,8 @@ start, optional end, active, notes). They only feed the forecast; nothing is boo
 - Page: list with preview and multi-select; „Als Ausgabe anlegen“ (one draft per item), „Anlegen + analysieren“ (then
   the web calls `POST /api/receipts/analyze` – explicit), „Verwerfen“, drop zone / „Dateien hinzufügen“, „Jetzt
   prüfen“ (folder and mailbox). A badge on „Ausgaben“ in the sidebar counts new receipts and mails to check.
+  Buttons that take an entry off a list use `singleClick()` (`web/lib/single-click.ts`): the second click of a double
+  click, or a held Enter key, would otherwise hit the next entry, which has moved under the cursor.
 - **Verlauf** (second tab, `services/inbox-history.ts`, `GET /history`): what became of receipts and mails, newest first,
   at most 200: the expense (or that it was deleted), „Verworfen“, „Erledigt“. Read from `receipt_inbox_items` and
   `mail_inbox_messages`, no log of its own; the date is the row's `updated_at`.
