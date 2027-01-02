@@ -355,7 +355,7 @@ export const expenses = sqliteTable(
   "expenses",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
-    /** internal running receipt number, e.g. "ER-2026-0001" (assigned on create) */
+    /** internal running receipt number, e.g. "ER-2026-0001"; null for a draft without lines (services/expense-lines.ts) */
     number: text("number"),
     supplierName: text("supplier_name").notNull(),
     supplierUid: str("supplier_uid"),

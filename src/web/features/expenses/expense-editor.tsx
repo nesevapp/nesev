@@ -461,7 +461,7 @@ export function ExpenseEditor({
       className="max-w-[1600px]"
       title={
         <span className="flex items-center gap-3">
-          {expense ? `Ausgabe ${expense.number ?? ""}` : "Neue Ausgabe"}
+          {expense ? (expense.number ? `Ausgabe ${expense.number}` : "Ausgabe (Entwurf)") : "Neue Ausgabe"}
           {expense && <ExpenseBadges expense={expense} />}
         </span>
       }
@@ -782,7 +782,7 @@ export function ExpenseEditor({
           <AlertDialogHeader>
             <AlertDialogTitle>Ausgabe löschen?</AlertDialogTitle>
             <AlertDialogDescription>
-              Die Ausgabe {expense?.number} und der zugehörige Beleg werden endgültig gelöscht. Zuordnungen zu
+              Die Ausgabe{expense?.number ? ` ${expense.number}` : ""} und der zugehörige Beleg werden endgültig gelöscht. Zuordnungen zu
               Bankbuchungen werden entfernt.
             </AlertDialogDescription>
           </AlertDialogHeader>

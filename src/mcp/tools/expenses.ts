@@ -201,7 +201,7 @@ export async function expenseDetail(ctx: ToolContext, id: number): Promise<ToolO
   const text = [
     warning && `Achtung: ${warning}`,
     smallBusiness && e.vatTreatment === "ig_acquisition" && `Hinweis: ${ACQUISITION_THRESHOLD_HINT}`,
-    `Ausgabe ${e.number ?? ""} (expense id ${e.id}) · ${data.statusLabel}`,
+    `Ausgabe ${e.number ?? "(Entwurf)"} (expense id ${e.id}) · ${data.statusLabel}`,
     join(`Lieferant: ${e.supplierName || "(leer)"}`, e.supplierCountry, e.supplierUid && `UID ${e.supplierUid}`, e.supplierInvoiceNumber && `Rechnungsnr. ${e.supplierInvoiceNumber}`),
     join(`Datum ${deDate(e.issueDate)}`, e.dueDate && `fällig ${deDate(e.dueDate)}`, e.paidAt && `bezahlt ${deDate(e.paidAt)}`),
     e.description && `Beschreibung: ${e.description}`,

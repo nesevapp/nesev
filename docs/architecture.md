@@ -347,6 +347,10 @@ start, optional end, active, notes). They only feed the forecast; nothing is boo
     the bank debited exactly that. It is never used as a known rate.
 - Receipts (PDF/JPG/PNG/WebP, ≤ 20 MB) go to `<data dir>/receipts/<year>/`. Dropping several files creates
   incomplete drafts (no lines), which reports exclude with a warning.
+- **Number** (`ER-…`): given with the first lines, in the year of the Belegdatum (`writeLines` in
+  `services/expense-lines.ts`), then never changed. A draft has none, since its date is only provisional: receipts of last
+  year would otherwise be numbered in this year. Drafts numbered by versions before 0.3.1 get a new number if their date
+  moves to another year before they have lines.
 - The list page has a small column chart (gross per month by Belegdatum, computed client-side from the filtered rows;
   matches „Summe brutto“). Shared component `components/charts/column-chart.tsx`.
 

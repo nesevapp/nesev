@@ -12,6 +12,7 @@ import {
 import type { ExpenseLineInput } from "../../shared/schemas/expense";
 import type { DbOrTx } from "../db/client";
 import { bankMatches, type Expense, type ExpenseLine, expenseLines, expenses } from "../db/schema";
+import { nextNumber } from "../lib/numbering";
 
 // Writing expense lines. Apart from services/expenses.ts so the bank matching can fill in a euro amount
 // (expenses.ts imports the matching).
@@ -19,7 +20,11 @@ import { bankMatches, type Expense, type ExpenseLine, expenseLines, expenses } f
 /** A line as services take it: businessShareBp may be left out (100 % betrieblich). */
 export type ExpenseLineValues = Omit<ExpenseLineInput, "category" | "businessShareBp"> & { category: string; businessShareBp?: number };
 
-/** Replaces all lines and rewrites the cached totals. "none" carries no VAT: lines get rate 0 and tax 0. */
+/**
+ * Replaces all lines and rewrites the cached totals. "none" carries no VAT: lines get rate 0 and tax 0.
+ * The first lines also bring the expense its number, in the year of its date: a draft from a dropped receipt or a mail
+ * starts with a provisional date, and a number never changes afterwards. Write a new date before the lines.
+ */
 export function writeLines(tx: DbOrTx, expenseId: number, lines: readonly ExpenseLineValues[], treatment: VatTreatment) {
   const values = lines.map((l, position) => ({
     expenseId,
@@ -35,6 +40,14 @@ export function writeLines(tx: DbOrTx, expenseId: number, lines: readonly Expens
   tx.delete(expenseLines).where(eq(expenseLines.expenseId, expenseId)).run();
   if (values.length) tx.insert(expenseLines).values(values).run();
   tx.update(expenses).set(calcExpenseTotals(values, treatment)).where(eq(expenses.id, expenseId)).run();
+  if (values.length) assignNumber(tx, expenseId);
+}
+
+function assignNumber(tx: DbOrTx, expenseId: number): void {
+  const row = tx.select({ number: expenses.number, issueDate: expenses.issueDate }).from(expenses).where(eq(expenses.id, expenseId)).get();
+  if (!row || row.number) return;
+  const { number } = nextNumber(tx, "expense", Number(row.issueDate.slice(0, 4)));
+  tx.update(expenses).set({ number }).where(eq(expenses.id, expenseId)).run();
 }
 
 const linesOf = (tx: DbOrTx, expenseId: number): ExpenseLine[] =>

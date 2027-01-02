@@ -73,7 +73,7 @@ const COLUMNS = col.columns([
     id: "number",
     header: "Nr.",
     sortFn: "alphanumeric",
-    cell: ({ row }) => <span className="tabular text-muted-foreground">{row.original.number}</span>,
+    cell: ({ row }) => <span className="tabular text-muted-foreground">{row.original.number ?? "Entwurf"}</span>,
   }),
   col.accessor("issueDate", {
     header: "Datum",

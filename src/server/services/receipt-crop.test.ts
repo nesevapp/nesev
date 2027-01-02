@@ -61,7 +61,7 @@ describe("receipt crop bookkeeping", () => {
 
     const first = await cropExpenseReceipt(db, e.id, { quad: QUAD }, { dataDir, helper });
     expect(first.attachmentOriginalPath).toBe(original);
-    expect(first.attachmentPath).toMatch(/^receipts\/2026\/ER-2026-0001-\d+-crop-\d+\.jpg$/);
+    expect(first.attachmentPath).toMatch(/^receipts\/2026\/ausgabe-1-\d+-crop-\d+\.jpg$/);
     expect(first.attachmentName).toBe("foto.jpg");
     expect(readFileSync(join(dataDir, first.attachmentPath!), "utf8")).toBe(`crop of ${join(dataDir, original)}`);
     const cropArgs = calls[1]!;

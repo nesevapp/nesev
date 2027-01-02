@@ -306,7 +306,7 @@ describe("inbox items", () => {
     const e = createExpense(db, {});
     await setExpenseAttachment(db, e.id, new File([pdf("att")], "r.pdf", { type: "application/pdf" }), dataDir);
     const r = await addInboxFile(db, { name: "r.pdf", bytes: pdf("att") }, { dataDir });
-    expect(r).toMatchObject({ kind: "duplicate", reason: `bereits bei Ausgabe ${getExpense(db, e.id)!.number} hinterlegt` });
+    expect(r).toMatchObject({ kind: "duplicate", reason: `bereits bei Ausgabe #${e.id} hinterlegt` });
   });
 
   test("duplicates say where the file already is", async () => {

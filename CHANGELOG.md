@@ -7,6 +7,14 @@ they are called out here, and database migrations always run automatically on st
 
 ## [Unreleased]
 
+### Fixed
+
+- **Expense numbers of last year's receipts:** a receipt from the Belege-Eingang, a mail or a dropped file got its number
+  (`ER-…`) on creation, in the current year, so receipts of 2026 entered in January 2027 became `ER-2027-…` and kept that
+  after the date was corrected. An expense now gets its number when its first Position is saved, in the year of its
+  Belegdatum; until then the list shows „Entwurf“. Drafts without Positionen that already have a number get a new one if
+  you move them to another year; completed expenses keep theirs.
+
 ## [0.3.0] – 2027-01-02
 
 Receipts by e-mail, receipts in a foreign currency, and a more reliable Belegerkennung. Database migrations 0017 to 0020
