@@ -444,9 +444,10 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
 - **Rechnung fehlt** (`shared/invoice-missing.ts`): a mail without a receipt gets `mails.invoice_state = "missing"` if its
   subject confirms a payment or an order, or its text says that the invoice is ready or sends the reader to an account for
   it. Not if the mail is the invoice itself (an amount plus an invoice number, a VAT line, or VAT and the supplier's UID;
-  "gilt als Rechnung"), unless it says that this very invoice is in the account. Not for advertising, terms, failed
-  payments or money for the user either; invoices in general count only next to a payment. Dates are no amounts. When
-  unsure: no hint.
+  "gilt als Rechnung"), unless it says that this very invoice is in the account; with number, VAT and UID together it is
+  the invoice in any case. A mail that says it is no invoice always gets the mark, and a VAT line is not enough in the
+  confirmation of an order. Not for advertising, terms, failed payments or money for the user either; invoices in general
+  count only next to a payment. Dates are no amounts. When unsure: no hint.
   - An expense counts as `invoiceMissing` (derived, `invoiceMissingSql`) while it has no file and all its mails are such
     confirmations: badge, filter `invoice_missing`, a warning in the UVA if it deducts input VAT and in the accountant
     export, a todo in the year checklist. Only hints, no figure changes. „Mail reicht als Beleg“ sets `ok`, which a later
