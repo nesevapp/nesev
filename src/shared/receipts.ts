@@ -222,11 +222,41 @@ export function confidenceLevel(confidence: number): ConfidenceLevel {
   return confidence >= 0.8 ? "high" : confidence >= 0.5 ? "medium" : "low";
 }
 
+/** insurance tax (11 %) plus fire tax (8 %), or a VAT shown next to net rows */
+const MAX_SURCHARGE = 0.2;
+const INSURANCE_TAX = 0.11;
+
+/**
+ * Amount to enter for a receipt without VAT. The rows leave out a tax that isn't VAT (insurance tax), so a total that
+ * is larger by such a surcharge counts. Any other total that isn't the rows' sum may be what is left after a deposit or
+ * the cash tendered: then the rows count, with a low confidence so that it is never applied in bulk.
+ */
+export function payableWithoutVat(fields: ReceiptFields): FieldSuggestion<number> | undefined {
+  const { grossCents: total, taxLines } = fields;
+  const rows = taxLines?.value ?? [];
+  const sum = rows.reduce((s, r) => s + r.grossCents, 0);
+  if (!taxLines || !sum) return total;
+  if (!total?.value) return { ...taxLines, value: sum };
+
+  const [payable, listed] = [Math.abs(total.value), Math.abs(sum)];
+  const agree = Math.abs(payable - listed) <= 2 * rows.length;
+  const over = payable - listed;
+  // a multiple of 5 € may be cash tendered, unless it is exactly the usual insurance tax
+  const surcharge = over > 0 && over <= listed * MAX_SURCHARGE + 2 && (payable % 500 !== 0 || Math.abs(over - listed * INSURANCE_TAX) <= 1);
+  const low = Math.min(taxLines.confidence, total.confidence, 0.45);
+  if (!agree && !surcharge) return { ...taxLines, value: sum, confidence: low };
+  // a credit note may print its total without the minus
+  const value = total.value < 0 || sum < 0 ? -payable : payable;
+  const s = agree ? taxLines : total;
+  return { ...s, value, ...(total.value < 0 !== sum < 0 ? { confidence: low } : {}) };
+}
+
 /**
  * Expense lines for the suggested tax breakdown: one line per rate with the suggested category.
  * Self-assessed treatments (reverse charge / ig. Erwerb): the receipt shows no VAT, so a 0 % row becomes
  * the Austrian standard rate with the self-assessed tax. Without a breakdown, the gross total becomes one
- * line at 20 % (or 0 % for "none"). Foreign currency: one line without an amount, the euros come later.
+ * line at 20 %. "none": one 0 % line, see payableWithoutVat. Foreign currency: one line without an amount, the euros
+ * come later.
  */
 export function suggestedLines(
   fields: ReceiptFields,
@@ -247,7 +277,7 @@ export function suggestedLines(
 
   if (fields.originalAmount) return [toLine(0, treatment === "none" ? 0 : 2000, 0)];
   if (treatment === "none") {
-    const total = rows.length ? rows.reduce((s, r) => s + r.grossCents, 0) : (fields.grossCents?.value ?? 0);
+    const total = payableWithoutVat(fields)?.value;
     return total ? [toLine(total, 0, 0)] : [];
   }
   if (isSelfAssessed(treatment)) {

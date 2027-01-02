@@ -90,7 +90,7 @@ takes it per receipt, chat per model call, so neither restarts the server under 
   open_pdf → download_pdf when the user says „herunterladen“; in a pure navigation request naming a record type, a
   `search` becomes `open_in_app {what, query}`. `withUiTools()` composes them with the MCP host.
 - **Cards** (`chat-cards.ts`, generative UI, built from structured content only; a result may carry several, stacked
-  in the UI): dashboard and forecast charts, tax KPIs, document cards (with PDF url and status), tables for the
+  in the UI): dashboard KPIs (open invoices only for the current year) and chart, forecast chart, tax KPIs, document cards (with PDF url and status), tables for the
   list tools (≤ 8 rows + `more`, total), bank overview/transactions, recurring invoices, change tables (Feld, vorher,
   nachher) for record updates, an AfA chart for `create_asset`. The model's copy of the result notes that the user
   already sees the card, and the prompt asks for 1–3 sentences instead of repeating it.
@@ -111,8 +111,8 @@ takes it per receipt, chat per model call, so neither restarts the server under 
   reply per tool, without a model call; the model sees „abgelehnt, nichts geändert“ in later turns. New messages
   while a confirmation is pending or a reply runs → 409.
 - **Prompt:** German, today's date, company name, amounts `€ 1.234,56`, search before guessing ids, numbers only from
-  tool results, drafts first (no number yet), tax = helper, deletes/settings/bank/email → web app, Markdown links
-  with app paths. The page context goes into the user message ("(Kontext: Der Nutzer sieht gerade Rechnung id 12
+  tool results, drafts first (no number yet), tax = helper, finalized documents can't be deleted anywhere (an
+  invoice is corrected with a Gutschrift), other deletes/settings/bank/email → web app, Markdown links with app paths. The page context goes into the user message ("(Kontext: Der Nutzer sieht gerade Rechnung id 12
   („…“). Gilt nur für „diese/hier/davon“.)"), not the system prompt, so the cached prefix stays stable.
 - **SSE:** `event: <type>` + `data: <json>`; `: ping` comments every 5 s (Bun.serve closes connections idle for
   10 s; a cold first prompt takes longer). A client disconnect aborts the llama request; partial text is kept.

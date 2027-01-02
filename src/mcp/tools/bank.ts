@@ -4,7 +4,7 @@ import { BANK_TX_STATUS_LABELS, BANK_TX_STATUSES, type BankTxStatus, formatIban 
 import { euroSetHints, formatOriginal, type OriginalAmount, originalAmountOf, rateWarning } from "../../shared/currency";
 import type { DocumentType } from "../../shared/documents";
 import { call, idParam } from "../api";
-import { bullets, deDate, eur, euroAmount, isoDate, join, Money, money } from "../format";
+import { bullets, deDate, eur, euroAmount, isoDate, join, Money, money, stillOpen } from "../format";
 import { CHANGES_STATE, defineTool, READ_ONLY, type ToolContext, ToolError } from "../tool";
 import { documentPath } from "./documents";
 
@@ -396,7 +396,7 @@ export function registerBankTools(server: McpServer, ctx: ToolContext) {
           .max(20),
       }),
       output: TransactionDetail.extend({
-        targets: z.array(z.object({ kind: TargetKind, id: z.number().int(), open: Money.describe("still open after the match"), paid: z.boolean(), hints: z.array(z.string()).describe("what the user should check now (German)"), link: z.string() })),
+        targets: z.array(z.object({ kind: TargetKind, id: z.number().int(), open: Money.describe("still open after the match; negative = overpaid"), paid: z.boolean(), hints: z.array(z.string()).describe("what the user should check now (German)"), link: z.string() })),
       }),
       annotations: CHANGES_STATE,
     },
@@ -421,12 +421,15 @@ export function registerBankTools(server: McpServer, ctx: ToolContext) {
       await call(ctx.api.bank.transactions[":id"].match.$post({ param: idParam(id), json: { allocations } }));
       const after = await Promise.all(
         targets.map(async (t, i) => {
-          const p = await call(
+          const param = idParam(t.id);
+          const now = await expenseOf(t);
+          const [p, paid] = await Promise.all(
             t.kind === "expense"
-              ? ctx.api.bank.expenses[":id"].payments.$get({ param: idParam(t.id) })
-              : ctx.api.bank.documents[":id"].payments.$get({ param: idParam(t.id) }),
+              ? [call(ctx.api.bank.expenses[":id"].payments.$get({ param })), !!now?.paidAt]
+              : [call(ctx.api.bank.documents[":id"].payments.$get({ param })), call(ctx.api.documents[":id"].$get({ param })).then((d) => d.status === "paid")],
           );
-          const [was, now] = [before[i], await expenseOf(t)];
+          const open = stillOpen(p.openCents, p.grossCents, paid);
+          const was = before[i];
           const hints: string[] = [];
           const original = now && originalAmountOf(now);
           if (was && original && was.grossCents !== now.grossCents) {
@@ -434,7 +437,7 @@ export function registerBankTools(server: McpServer, ctx: ToolContext) {
             if (rate) hints.push(`${rate} Bitte prüfen.`);
             if (was.euroMissing) hints.push(...euroSetHints({ ...was, lineCount: was.lines.length }));
           }
-          return { kind: t.kind, id: t.id, open: money(p.openCents), paid: p.openCents <= 0, hints, link: targetLink(ctx, t.kind, t.id) };
+          return { kind: t.kind, id: t.id, open: money(open), paid: open <= 0, hints, link: targetLink(ctx, t.kind, t.id) };
         }),
       );
       const d = await transactionDetail(ctx, id, "Zugeordnet.");

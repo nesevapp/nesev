@@ -177,6 +177,32 @@ export interface LlmOutput {
   confidence?: Partial<Record<(typeof CONFIDENCE_KEYS)[number], number>>;
 }
 
+/**
+ * One row per tax rate. Models split a rate into several rows, but also repeat a row or add a total row, so rows of
+ * the same rate are added up only if the result makes the grand total; otherwise the first row of a rate counts.
+ */
+export function oneRowPerRate(rows: TaxLineSuggestion[], grossCents: number | null): TaxLineSuggestion[] {
+  const first = rows.filter((r, i) => rows.findIndex((x) => x.taxRateBp === r.taxRateBp) === i);
+  if (first.length === rows.length || !grossCents) return first;
+  const sum = (list: TaxLineSuggestion[]) => list.reduce((s, r) => s + r.grossCents, 0);
+  const same = (a: TaxLineSuggestion, b: TaxLineSuggestion) => a.taxRateBp === b.taxRateBp && a.netCents === b.netCents && a.grossCents === b.grossCents;
+  const distinct = rows.filter((r, i) => rows.findIndex((x) => same(x, r)) === i);
+  const withoutTotals = (list: TaxLineSuggestion[]) =>
+    list.filter((r) => {
+      const others = list.filter((x) => x !== r && x.taxRateBp === r.taxRateBp);
+      return r.grossCents !== grossCents && !(others.length > 1 && r.grossCents === sum(others));
+    });
+  const off = (list: TaxLineSuggestion[]) => Math.abs(sum(list) - grossCents);
+  // the sort is stable: of equally good readings the earlier one wins
+  const [best] = [first, rows, distinct, withoutTotals(distinct), withoutTotals(rows)].sort((a, b) => off(a) - off(b));
+  if (off(best!) > 2 * best!.length) return first;
+  return first.flatMap(({ taxRateBp }) => {
+    const group = best!.filter((r) => r.taxRateBp === taxRateBp);
+    if (!group.length) return [];
+    return { taxRateBp, netCents: group.reduce((s, r) => s + r.netCents, 0), taxCents: group.reduce((s, r) => s + r.taxCents, 0), grossCents: sum(group) };
+  });
+}
+
 /** Model output → field suggestions (normalized, model confidences capped at 0.9). */
 export function mapLlmOutput(out: LlmOutput): ReceiptFields {
   const conf = out.confidence ?? {};
@@ -225,10 +251,9 @@ export function mapLlmOutput(out: LlmOutput): ReceiptFields {
     if (tax == null && net != null) tax = Math.round((net * rate) / 10000);
     if (net == null || tax == null) continue;
     grossRow ??= net + tax;
-    if (rows.some((x) => x.taxRateBp === rate)) continue;
     rows.push({ taxRateBp: rate, netCents: net, taxCents: tax, grossCents: grossRow });
   }
-  if (rows.length) fields.taxLines = llm(rows.sort((a, b) => a.taxRateBp - b.taxRateBp), "taxLines");
+  if (rows.length) fields.taxLines = llm(oneRowPerRate(rows, gross).sort((a, b) => a.taxRateBp - b.taxRateBp), "taxLines");
   return fields;
 }
 

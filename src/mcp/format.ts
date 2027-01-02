@@ -20,6 +20,14 @@ export function money(cents: number): Money {
 export const eur = formatCents;
 
 /**
+ * Open amount to report. The API's `openCents` counts only credit notes and bank payments; an invoice or expense the
+ * user marked as paid by hand owes nothing either (the web app and the dashboard check the status for that). What is
+ * left once paid is an overpayment, negative; a supplier's credit (negative gross) is settled without one.
+ */
+export const stillOpen = (openCents: number, grossCents: number, paid: boolean) =>
+  paid ? Math.min(openCents - Math.min(grossCents, 0), 0) : openCents;
+
+/**
  * Euro amount from the model → cents. Numbers are euros (12.5 → 1250); strings accept German and English
  * decimals ("1.234,56", "1234.56", "1,234.56", "€ 12,50"). Returns null for anything unparsable.
  */

@@ -81,9 +81,13 @@ describe("cards", () => {
         { label: "Umsatz netto", cents: 500000, hint: `Vorjahr ${formatCents(400000)}`, tone: "revenue" },
         { label: "Ausgaben netto", cents: 120000, hint: `Vorjahr ${formatCents(100000)}`, tone: "expenses" },
         { label: "Ergebnis", cents: 380000, tone: "result" },
-        { label: "Offene Rechnungen", cents: 150000, hint: "2 offen, 1 überfällig", tone: "negative" },
+        { label: "Offene Rechnungen", cents: 150000, hint: "Stand heute: 2 offen, 1 überfällig", tone: "negative" },
       ],
     });
+    // open invoices are as of today: not among the figures of another year
+    const labels = (d: Record<string, unknown>) => buildCards("get_dashboard", d).flatMap((c) => (c.kind === "kpis" ? c.items.map((i) => i.label) : []));
+    expect(labels({ ...data, today: "2026-10-14" })).toContain("Offene Rechnungen");
+    expect(labels({ ...data, today: "2027-01-02" })).toEqual(["Umsatz netto", "Ausgaben netto", "Ergebnis"]);
     // without kpis (older shape) only the chart
     expect(buildCards("get_dashboard", { ...data, kpis: undefined }).map((c) => c.kind)).toEqual(["chart"]);
     expect(buildCards("list_clients", { total: 1, clients: [{ name: "Alpen", link: "/clients/1" }] }).map((c) => c.kind)).toEqual(["table"]);

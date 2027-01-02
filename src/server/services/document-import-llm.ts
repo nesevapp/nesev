@@ -1,6 +1,6 @@
 import type { FieldSuggestion, TaxLineSuggestion } from "../../shared/receipts";
 import type { ImportFields, ImportItem } from "../../shared/document-import";
-import { errorText, type FetchFn, jsonBody, LlmError, request, strictSchema } from "./receipt-llm";
+import { errorText, type FetchFn, jsonBody, LlmError, oneRowPerRate, request, strictSchema } from "./receipt-llm";
 import { BP_SCALE, parseQuantity, QTY_SCALE, roundHalfAwayFromZero } from "../../shared/money";
 import { calcLine, calcTotals } from "../../shared/totals";
 import { eurToCents, normalizeUid, parseDate } from "./receipt-parse";
@@ -284,19 +284,21 @@ export function mapImportOutput(out: ImportLlmOutput): MappedImport {
     .filter((i): i is ImportItem => !!i && !SUMMARY_TITLE.test(i.title));
   if (items.length) fields.items = llm(items, "items");
 
-  const taxLines: TaxLineSuggestion[] = [];
+  const rows: TaxLineSuggestion[] = [];
   for (const r of out.taxLines ?? []) {
     const rate = typeof r.ratePercent === "number" ? Math.round(r.ratePercent * 100) : null;
-    if (rate == null || rate < 0 || rate > 10000 || taxLines.some((x) => x.taxRateBp === rate)) continue;
+    if (rate == null || rate < 0 || rate > 10000) continue;
     const net = eurToCents(r.net);
     let tax = eurToCents(r.tax);
     if (net == null) continue;
     tax ??= roundHalfAwayFromZero((net * rate) / BP_SCALE);
-    taxLines.push({ taxRateBp: rate, netCents: net, taxCents: tax, grossCents: net + tax });
+    rows.push({ taxRateBp: rate, netCents: net, taxCents: tax, grossCents: net + tax });
   }
   let netTotal = eurToCents(out.netTotal);
   let taxTotal = eurToCents(out.taxTotal);
   let grossTotal = eurToCents(out.grossTotal);
+  // before any sign is flipped: rows and total then still carry the signs the model gave them
+  const taxLines = oneRowPerRate(rows, grossTotal ?? (netTotal != null && taxTotal != null ? netTotal + taxTotal : null));
   // a storno: negative totals (or the model says so). Credit notes store POSITIVE amounts: flip every sign.
   const negative = (grossTotal ?? netTotal ?? 0) < 0;
   const storno = out.documentKind === "storno" || negative;

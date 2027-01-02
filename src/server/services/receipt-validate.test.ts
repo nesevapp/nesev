@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type FieldSuggestion, type ReceiptFields, suggestedLines } from "../../shared/receipts";
+import { type FieldSuggestion, type ReceiptFields, confidenceLevel, payableWithoutVat, suggestedLines } from "../../shared/receipts";
 import { createTestDb } from "../db/client";
 import { createExpense } from "./expenses";
 import { extractWithRules } from "./receipt-heuristics";
@@ -166,6 +166,52 @@ describe("suggestedLines", () => {
     expect(suggestedLines({ grossCents: f(12000) }, "domestic")[0]).toMatchObject({ netCents: 10000, taxCents: 2000 });
     expect(suggestedLines({ grossCents: f(12000) }, "none")[0]).toMatchObject({ netCents: 12000, taxRateBp: 0 });
     expect(suggestedLines({}, "domestic")).toEqual([]);
+  });
+
+  test("none: the amount payable counts, not the tax rows", () => {
+    const line = (gross: number | undefined, ...rows: [net: number, tax: number][]) =>
+      suggestedLines(
+        {
+          ...(gross == null ? {} : { grossCents: f(gross) }),
+          taxLines: f(rows.map(([netCents, taxCents]) => ({ taxRateBp: 0, netCents, taxCents, grossCents: netCents + taxCents }))),
+        },
+        "none",
+      ).map((l) => [l.netCents, l.taxRateBp, l.taxCents]);
+    // a premium with an insurance tax the rows leave out
+    expect(line(22200, [20000, 0])).toEqual([[22200, 0, 0]]);
+    expect(line(22200, [20000, 2200])).toEqual([[22200, 0, 0]]);
+    expect(line(undefined, [20000, 2200])).toEqual([[22200, 0, 0]]);
+    // credit notes stay negative, whichever of the two has the sign
+    expect(line(-22200, [-20000, 0])).toEqual([[-22200, 0, 0]]);
+    expect(line(22200, [-20000, 0])).toEqual([[-22200, 0, 0]]);
+    expect(line(-22200, [20000, 0])).toEqual([[-22200, 0, 0]]);
+    // the same with a round total, at the general insurance tax rate
+    expect(line(55500, [50000, 0])).toEqual([[55500, 0, 0]]);
+  });
+
+  test("none: a total that isn't the rows plus a tax leaves the rows", () => {
+    const check = (gross: number, rows: number) => {
+      const row = { taxRateBp: 0, netCents: rows, taxCents: 0, grossCents: rows };
+      const { fields } = validateFields({ vatTreatment: f("none", 0.9), grossCents: f(gross, 0.9), taxLines: f([row], 0.9) }, "2026-10-14");
+      const s = payableWithoutVat(fields)!;
+      expect(suggestedLines(fields, "none")).toMatchObject([{ netCents: s.value, taxRateBp: 0, taxCents: 0 }]);
+      return [s.value, confidenceLevel(s.confidence)];
+    };
+    expect(check(60000, 100000)).toEqual([100000, "low"]); // a deposit was deducted
+    expect(check(5000, 3500)).toEqual([3500, "low"]); // cash tendered
+    expect(check(5000, 4500)).toEqual([4500, "low"]);
+    expect(check(1000, -500)).toEqual([-500, "low"]);
+    expect(check(-10000, -20000)).toEqual([-20000, "low"]);
+    // never in bulk when only one of the two has the minus
+    expect(check(20000, -20000)).toEqual([-20000, "low"]);
+    // a surcharge is applied, agreement too
+    expect(check(22200, 20000)).toEqual([22200, "medium"]);
+    expect(check(20000, 20000)).toEqual([20000, "high"]);
+  });
+
+  test("reverse charge with VAT on the receipt: still the net amount", () => {
+    const rc: ReceiptFields = { grossCents: f(36000), taxLines: f([{ taxRateBp: 2000, netCents: 30000, taxCents: 6000, grossCents: 36000 }]) };
+    expect(suggestedLines(rc, "reverse_charge")).toMatchObject([{ netCents: 30000, taxRateBp: 2000, taxCents: 6000 }]);
   });
 });
 

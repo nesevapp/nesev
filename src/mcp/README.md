@@ -81,7 +81,7 @@ returns the tools in registration order (`TOOL_MODULES` in `server.ts`): the rea
 | Tool | What |
 |---|---|
 | `search` | global search (names, numbers in any spelling, amounts) → ids and links. Start here. |
-| `get_dashboard` | year KPIs, monthly revenue/expenses/result, overdue invoices |
+| `get_dashboard` | year KPIs, monthly revenue/expenses/result. Open and overdue invoices and open offers are always as of today, from all years; for another year the text and `overdueInvoices` leave them out |
 | `list_documents` | offers, invoices and credit notes. Filters: type, status (incl. `open` and `overdue`), client, dates, query, limit |
 | `get_document` | one document: items, tax groups, payment state, credit notes, PDF path, links |
 | `list_reminders_due` | overdue invoices with their dunning state and the suggested level and fee |
@@ -146,6 +146,8 @@ Output (`format.ts`):
 - Money is `{ cents, formatted }` (`"€ 1.234,56"`, de-AT).
 - Dates are `YYYY-MM-DD`; text summaries use `dd.mm.yyyy`.
 - Quantities are plain numbers and rates are percent numbers.
+- Open amounts go through `stillOpen`: the API's `openCents` counts only credit notes and bank payments, but an invoice or
+  expense marked as paid by hand owes nothing. Negative once paid = overpaid.
 - Status labels are the German UI labels, including "Überfällig" and "(teilbezahlt)".
 - Links point into the web UI. File paths are absolute.
 

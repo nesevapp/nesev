@@ -1,5 +1,24 @@
 import { describe, expect, test } from "bun:test";
-import { docStatusLabel, eurosToCents, euroAmount, money, percent, qty, toMilli } from "./format";
+import { docStatusLabel, eurosToCents, euroAmount, money, percent, qty, stillOpen, toMilli } from "./format";
+
+describe("stillOpen (openCents = gross − bank payments)", () => {
+  test("unpaid: the API's open amount, a supplier's credit not received yet stays negative", () => {
+    expect(stillOpen(4000, 10000, false)).toBe(4000);
+    expect(stillOpen(-6000, -6000, false)).toBe(-6000);
+  });
+
+  test("paid by hand: nothing, whatever the bank covers and for both signs", () => {
+    expect(stillOpen(10000, 10000, true)).toBe(0);
+    expect(stillOpen(4000, 10000, true)).toBe(0);
+    expect(stillOpen(-6000, -6000, true)).toBe(0);
+  });
+
+  test("overpaid: the excess, negative", () => {
+    expect(stillOpen(-5000, 1000, true)).toBe(-5000);
+    // € 60 paid out on a € 60 credit: the credit is settled, the € 60 were too much
+    expect(stillOpen(-12000, -6000, true)).toBe(-6000);
+  });
+});
 
 describe("eurosToCents", () => {
   test("numbers are euros", () => {

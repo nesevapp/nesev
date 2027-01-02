@@ -14,7 +14,9 @@ bun run eval:chat --min 80                         # exit code 1 if the pass rat
 
 | Flag | Default | |
 |---|---|---|
+| `--set standard\|advanced` | `standard` | which cases: `chat-eval.cases.ts` or the harder `chat-eval.advanced.cases.ts` (see below) |
 | `--model <gguf>` / `auto` | `auto` | chat model; auto = the same pick as the app (Qwen3.5-4B preferred) |
+| `--llama-server <path>` | as in the app | llama-server binary, e.g. a newer build for a new model architecture |
 | `--runs N` | 1 | runs per case |
 | `--filter <id\|tag>` | all | e.g. `nav`, `bank`, `confirm`, `context`, `hard`, `facts`, `multi-turn`, `numbers` |
 | `--reasoning` | off | `chat_template_kwargs.enable_thinking` per request |
@@ -56,6 +58,14 @@ To add a case, describe the expected outcome against the seed (ids and facts are
 file) and run it a few times (`--filter <id> --runs 3`) before relying on it. The pure parts (judging, parsing, the
 table) are unit-tested in `chat-eval.test.ts`.
 
+## Advanced cases (`--set advanced`)
+`chat-eval.advanced.cases.ts`: questions that need several tools, period comparisons, references to earlier turns,
+ambiguous names, typos and dialect, unknown records, false premises, requests the assistant has to decline, an
+instruction hidden in an expense, tax questions. They run on the same seed plus `chat-eval.advanced.seed.ts` (two
+closed years with fixed figures, two clients named Huber). A case may have its own `check`, and has a `reference`
+(tool calls and answer) that `chat-eval.advanced.test.ts` runs against the seeded data without a model: it proves that
+the tools are offered for the wording and that the expectation can be met.
+
 ## Cases from feedback (`bun run eval:feedback`)
 Answers flagged in the app („Antwort war falsch“, the flag under an assistant answer, with an optional note) can be
 turned into draft cases:
@@ -74,3 +84,32 @@ that turn called, the flagged answer and the note. `expect` is left as a TODO. T
 2. Turn the note into checks (`tools`/`forbidden`, `callArgs`, `action`, `confirm`, `facts`, `notInAnswer`,
    `knownNumbers`), give it a meaningful `id`, `description` and tags.
 3. Paste it into `CASES` and run it a few times (`--filter <id> --runs 3`) before relying on it.
+
+# Receipt eval (`bun run eval:receipts`)
+
+Runs the Belegerkennung (the real `analyzeReceipt`) on invented receipts and scores every field against a ground truth.
+Not part of `bun test`, because it needs llama-server and a GGUF. Run it after changes to the prompt, the rules, the
+validation or the model.
+
+```bash
+bun run eval:receipts --model ~/models/x.gguf --json /tmp/x.json      # all receipts, once
+bun run eval:receipts --model x.gguf --llama-server /opt/homebrew/bin/llama-server --runs 3
+bun run eval:receipts --rules-only                                     # no model, a few seconds
+bun run eval:receipts --model x.gguf --filter mail,insurance           # tags or ids, comma-separated
+bun run eval:receipts --rescore /tmp/x.json /tmp/y.json                # stored runs against the current ground truth
+```
+
+- **Isolation:** in-memory DB without earlier expenses (so no supplier history), a temp data dir set before the server
+  modules load (only the compiled OCR helper goes there), its own llama-server, stopped at the end and on Ctrl-C.
+  Settings are the app's defaults (text mode, 8k context, temperature 0), "today" is fixed (`EVAL_TODAY`).
+- **Receipts** (`receipts/receipts.ts`): most inject the text layer or OCR text; mails go through the real mail parser,
+  generated PDFs through the real text extraction or, as an image, the real OCR (needs the macOS helper).
+- **Variants:** `rules` (model off), `model` (the model's answer alone, before rules and checks), `full` (what the user
+  sees). `model` and `full` come from the same answer.
+- **Verdicts per field:** correct (also: rightly empty), wrong, missing, hallucinated (a value although the receipt has
+  none). "weighted" counts a wrong or hallucinated value −1, a missing one 0. "bad, taken over" are the wrong values
+  with a confidence of at least 0.5, which „Alle übernehmen“ would fill in. Key fields: supplier, date, amount, tax
+  lines, VAT treatment.
+- **Ground truth:** several values can be right (`category`, a name with or without the owner). On a receipt without VAT,
+  no tax lines and a 0 % line over the total are both right. Write the truth before running a model, and after fixing a
+  mistake in it rescore all stored runs. `score.test.ts` checks it (amounts add up, identifiers valid and printed).
