@@ -81,7 +81,7 @@ returns the tools in registration order (`TOOL_MODULES` in `server.ts`): the rea
 | Tool | What |
 |---|---|
 | `search` | global search (names, numbers in any spelling, amounts) → ids and links. Start here. |
-| `get_dashboard` | year KPIs, monthly revenue/expenses/result, overdue invoices |
+| `get_dashboard` | year KPIs, monthly revenue/expenses/result. Open and overdue invoices and open offers are always as of today, from all years; the text leaves them out for another year |
 | `list_documents` | offers, invoices and credit notes. Filters: type, status (incl. `open` and `overdue`), client, dates, query, limit |
 | `get_document` | one document: items, tax groups, payment state, credit notes, PDF path, links |
 | `list_reminders_due` | overdue invoices with their dunning state and the suggested level and fee |

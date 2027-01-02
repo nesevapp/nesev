@@ -50,6 +50,7 @@ Database migrations 0017 to 0020 run automatically on start (a snapshot is writt
 
 - Assistant: it no longer suggests deleting a finalized invoice in the web app (only a Gutschrift corrects it).
 - Assistant and MCP: invoices and expenses marked as paid by hand no longer count as open.
+- Assistant and MCP: asked about a past year, today's open and overdue invoices are no longer listed among its figures.
 
 ## [0.2.0] – 2026-12-24
 

@@ -254,6 +254,24 @@ describe("tools", () => {
     expect(expense.data).toMatchObject({ statusLabel: "bezahlt", payment: { paid: { cents: 0 }, open: { cents: 0 } } });
   });
 
+  test("get_dashboard: open and overdue invoices are as of today, so not in the text of another year", async () => {
+    const now = await callTool("get_dashboard");
+    expect(plain(now.text)).toContain("- Offene Rechnungen (Stand heute, aus allen Jahren): 1, € 1.140,00; davon überfällig: 1, € 1.140,00");
+    expect(now.text).toContain("Überfällige Rechnungen (Stand heute):\n- RE-");
+    const past = await callTool("get_dashboard", { year: now.data.year - 2 });
+    expect(past.text).not.toContain("1.140,00");
+    expect(past.text).not.toContain("RE-");
+    expect(past.text).not.toContain("bis heute");
+    expect(past.text).toContain(`nicht für ${now.data.year - 2}`);
+    // still in the structured content, described as of today
+    expect(past.data.kpis.openInvoices).toEqual(now.data.kpis.openInvoices);
+    expect(past.data.overdueInvoices).toHaveLength(1);
+    const schema = (await clients.legacy.listTools()).tools.find((t) => t.name === "get_dashboard")!.outputSchema as Data;
+    for (const s of [schema.properties.kpis.properties.openInvoices, schema.properties.kpis.properties.overdue, schema.properties.kpis.properties.openOffers, schema.properties.overdueInvoices]) {
+      expect(s.description).toContain("as of today");
+    }
+  });
+
   test("get_client lists the open invoices", async () => {
     const { data } = await callTool("get_client", { id: ids.clients.alpen });
     expect(data.number).toBe("K-0001");

@@ -90,7 +90,7 @@ takes it per receipt, chat per model call, so neither restarts the server under 
   open_pdf → download_pdf when the user says „herunterladen“; in a pure navigation request naming a record type, a
   `search` becomes `open_in_app {what, query}`. `withUiTools()` composes them with the MCP host.
 - **Cards** (`chat-cards.ts`, generative UI, built from structured content only; a result may carry several, stacked
-  in the UI): dashboard and forecast charts, tax KPIs, document cards (with PDF url and status), tables for the
+  in the UI): dashboard KPIs (open invoices only for the current year) and chart, forecast chart, tax KPIs, document cards (with PDF url and status), tables for the
   list tools (≤ 8 rows + `more`, total), bank overview/transactions, recurring invoices, change tables (Feld, vorher,
   nachher) for record updates, an AfA chart for `create_asset`. The model's copy of the result notes that the user
   already sees the card, and the prompt asks for 1–3 sentences instead of repeating it.

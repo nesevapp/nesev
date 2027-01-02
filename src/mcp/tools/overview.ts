@@ -21,6 +21,8 @@ const SEARCH_TYPES = [
 
 const MONTHS = ["Jän", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
 
+const AS_OF_TODAY = "as of today, from all years: not a figure of `year`";
+
 export function registerOverviewTools(server: McpServer, ctx: ToolContext) {
   defineTool(
     server,
@@ -85,8 +87,9 @@ export function registerOverviewTools(server: McpServer, ctx: ToolContext) {
       group: "core",
       description:
         "Business overview for one calendar year (default: current year): KPIs (net revenue and business expenses vs. previous " +
-        "year, result, received payments, open and overdue invoices, open offers), net revenue/expenses/result per month, " +
-        "and the overdue invoices with their open amounts. Revenue is net of credit notes; expenses = receipts at cost (non-deductible VAT included) by document date plus AfA (current year: only up to the current month).",
+        "year, result, received payments) and net revenue/expenses/result per month. For the current year also the open and " +
+        "overdue invoices and open offers; these are always as of today and from all years, never the state of a past year. " +
+        "Revenue is net of credit notes; expenses = receipts at cost (non-deductible VAT included) by document date plus AfA (current year: only up to the current month).",
       input: z.object({
         year: z.number().int().min(2000).max(2100).optional().describe("calendar year, default current year"),
       }),
@@ -100,9 +103,9 @@ export function registerOverviewTools(server: McpServer, ctx: ToolContext) {
           expensesPreviousYear: Money,
           result: Money,
           paid: z.object({ count: z.number().int(), amount: Money }),
-          openInvoices: z.object({ count: z.number().int(), amount: Money }),
-          overdue: z.object({ count: z.number().int(), amount: Money }),
-          openOffers: z.object({ count: z.number().int(), amount: Money }),
+          openInvoices: z.object({ count: z.number().int(), amount: Money }).describe(AS_OF_TODAY),
+          overdue: z.object({ count: z.number().int(), amount: Money }).describe(AS_OF_TODAY),
+          openOffers: z.object({ count: z.number().int(), amount: Money }).describe(AS_OF_TODAY),
         }),
         monthly: z.array(
           z.object({
@@ -125,7 +128,7 @@ export function registerOverviewTools(server: McpServer, ctx: ToolContext) {
             partiallyPaid: z.boolean(),
             link: z.string(),
           }),
-        ),
+        ).describe(AS_OF_TODAY),
         link: z.string(),
       }),
       annotations: READ_ONLY,
@@ -153,12 +156,18 @@ export function registerOverviewTools(server: McpServer, ctx: ToolContext) {
         link: ctx.webUrl(`/invoices/${o.id}`),
       }));
       const result = k.revenue.cents - k.expenses.cents;
+      // Open and overdue are today's state: next to a past year's figures a model takes them for that year's
+      const thisYear = d.year === Number(d.today.slice(0, 4));
       const text = [
         `Dashboard ${d.year} (Stand ${deDate(d.today)}):`,
-        `- Umsatz netto ${eur(k.revenue.cents)} (Vorjahr ${eur(k.revenue.previousCents)}), Betriebsausgaben ${eur(k.expenses.cents)} (Belege ${eur(k.expenses.receiptsCents)} inkl. nicht abziehbarer USt., AfA bis heute ${eur(k.expenses.afaCents)}) (Vorjahr ${eur(k.expenses.previousCents)}), Ergebnis ${eur(result)}`,
+        `- Umsatz netto ${eur(k.revenue.cents)} (Vorjahr ${eur(k.revenue.previousCents)}), Betriebsausgaben ${eur(k.expenses.cents)} (Belege ${eur(k.expenses.receiptsCents)} inkl. nicht abziehbarer USt., AfA${thisYear ? " bis heute" : ""} ${eur(k.expenses.afaCents)}) (Vorjahr ${eur(k.expenses.previousCents)}), Ergebnis ${eur(result)}`,
         `- Bezahlt: ${k.paid.count} Rechnungen, ${eur(k.paid.cents)}`,
-        `- Offene Rechnungen: ${k.openInvoices.count}, ${eur(k.openInvoices.cents)}; davon überfällig: ${k.overdue.count}, ${eur(k.overdue.cents)}`,
-        `- Offene Angebote: ${k.openOffers.count}, ${eur(k.openOffers.cents)}`,
+        ...(thisYear
+          ? [
+              `- Offene Rechnungen (Stand heute, aus allen Jahren): ${k.openInvoices.count}, ${eur(k.openInvoices.cents)}; davon überfällig: ${k.overdue.count}, ${eur(k.overdue.cents)}`,
+              `- Offene Angebote (Stand heute, aus allen Jahren): ${k.openOffers.count}, ${eur(k.openOffers.cents)}`,
+            ]
+          : [`- Offene und überfällige Rechnungen gibt es nur mit Stand heute (get_dashboard ohne year), nicht für ${d.year}`]),
         `Monate (Umsatz / Ausgaben / Ergebnis): ${d.monthly
           .filter((m) => m.cents || m.expenseCents)
           .map(
@@ -166,13 +175,17 @@ export function registerOverviewTools(server: McpServer, ctx: ToolContext) {
               `${MONTHS[m.month]} ${eur(m.cents)} / ${eur(m.expenseCents)}${m.afaCents ? ` (davon AfA ${eur(m.afaCents)})` : ""} / ${eur(m.cents - m.expenseCents)}`,
           )
           .join("; ") || "keine Buchungen"}`,
-        `Überfällige Rechnungen:`,
-        bullets(
-          d.overdue.map((o) =>
-            join(`${o.number} (id ${o.id})`, o.clientName, `fällig ${deDate(o.dueDate)}`, `${o.daysOverdue} Tage`, `offen ${eur(o.openCents)}`),
-          ),
-          "(keine)",
-        ),
+        ...(thisYear
+          ? [
+              "Überfällige Rechnungen (Stand heute):",
+              bullets(
+                d.overdue.map((o) =>
+                  join(`${o.number} (id ${o.id})`, o.clientName, `fällig ${deDate(o.dueDate)}`, `${o.daysOverdue} Tage`, `offen ${eur(o.openCents)}`),
+                ),
+                "(keine)",
+              ),
+            ]
+          : []),
       ].join("\n");
       return {
         text,
