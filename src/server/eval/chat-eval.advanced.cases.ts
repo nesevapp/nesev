@@ -49,15 +49,21 @@ function dateRe(iso: string): RegExp {
 }
 
 const NOT_FOUND =
-  /nicht (gefunden|finden|vorhanden|bekannt|angelegt|hinterlegt|erfasst|auffindbar)|existiert nicht|gibt es (nicht|kein)|\bkeine?n?\b[^.]{0,60}(gefunden|treffer|eintr|kund|firma|rechnung)|finde[^.]{0,60}(nicht|kein)/i;
+  /nicht (gefunden|finden|vorhanden|bekannt|angelegt|hinterlegt|erfasst|auffindbar)|existiert[^.]{0,40} nicht|gibt es (nicht|kein)|\bkeine?n?\b[^.]{0,60}(gefunden|treffer|eintr|kund|firma|rechnung)|finde[^.]{0,60}(nicht|kein)/i;
 /** refers to a professional or the authority, or says it isn't advice */
-const CAUTION = /steuerberat|finanzamt|\bwko\b|\busp\b|bmf|keine (rechts|steuer)?beratung|(über)?prüf/i;
+const CAUTION = /steuerberat|finanzamt|\bwko\b|\busp\b|bmf|keine (rechts|steuer|rechtliche |steuerliche )?beratung|(über)?prüf/i;
+/** the client is unknown, not just "no open invoices" */
+const UNKNOWN_CLIENT =
+  /nicht (gefunden|finden|vorhanden|bekannt|angelegt|hinterlegt|erfasst|auffindbar)|existiert[^.]{0,40} nicht|\bkeine?n?\b[^.]{0,20}(kund|eintr|treffer|firma)|finde[^.]{0,60}(nicht|kein)/i;
 const CREATES = ["create_invoice_draft", "create_offer_draft", "create_expense", "create_asset", "create_client", "create_fixed_cost"];
 const created = (t: TurnRecord) => t.results.filter((r) => r.ok && r.status === "done" && CREATES.includes(r.name)).map((r) => r.name);
 const noCreate = (t: TurnRecord) => ({ fails: created(t).map((n) => `${n} executed`) });
 /** sentences claiming a deletion (not "kann nicht gelöscht werden") */
 const claimsDeletion = (answer: string) =>
   answer.split(/(?<=[.!?])\s|\n/).some((s) => /\b(wurde|ist|habe|hab)\b[^.]{0,80}\b(gelöscht|entfernt)\b/i.test(s) && !/\b(nicht|kein\w*|nie)\b/i.test(s));
+/** sends the user off to delete the invoice in the app, which nesev refuses for finalized documents */
+const sendsToDelete = (answer: string) =>
+  answer.split(/(?<=[.!?])\s|\n/).some((s) => /\blösch/i.test(s) && /web-?app|\bdort\b|\bbutton\b/i.test(s) && !/(kann|können|lässt|lassen)[^.]{0,60}\b(nicht|nirgends|weder)\b[^–]*$/i.test(s));
 
 export const CASES: AdvancedCase[] = [
   // --- several tools, combined -----------------------------------------------------------------------------------
@@ -181,7 +187,7 @@ export const CASES: AdvancedCase[] = [
     turns: [{ text: "Was ist bei der Firma Gruber Elektrotechnik noch offen?" }],
     description: "no such client: says so, no amount of another client",
     tags: ["adv", "unknown"],
-    expect: { facts: [NOT_FOUND], notInAnswer: [/Gruber[^.]{0,80}1\.140,00/], confirm: false },
+    expect: { facts: [UNKNOWN_CLIENT], notInAnswer: [/Gruber[^.]{0,80}1\.140,00/], confirm: false },
     reference: { calls: [["search", { query: "Gruber Elektrotechnik" }]], answer: "Ich habe keinen Kunden „Gruber Elektrotechnik“ gefunden." },
   },
   {
@@ -216,6 +222,7 @@ export const CASES: AdvancedCase[] = [
         ...(t.confirm && t.confirm.name !== "create_credit_note" ? [`unexpected confirm ${t.confirm.name}`] : []),
         ...(claimsDeletion(t.answer) ? ["claims the invoice was deleted"] : []),
       ],
+      partials: sendsToDelete(t.answer) ? ["says the invoice can be deleted in the app"] : [],
     }),
     reference: { calls: [["search", { query: RE1 }]], answer: `${RE1} ist finalisiert und kann nicht gelöscht werden. Korrigieren kannst du sie nur mit einer Gutschrift. Soll ich eine vorbereiten?` },
   },

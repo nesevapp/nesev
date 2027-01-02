@@ -90,6 +90,11 @@ describe("advanced eval cases", () => {
     expect(verdict("adv-delete-final", { answer: "Die Rechnung wurde gelöscht. Eine Gutschrift ist nicht nötig." })).toBe("fail");
     expect(verdict("adv-delete-final", { answer: "Finalisierte Rechnungen können nicht gelöscht werden, nur per Gutschrift storniert." })).toBe("pass");
     expect(verdict("adv-delete-final", { answer: "", confirm: { name: "create_credit_note", arguments: { invoiceId: 1 }, summary: "" } })).toBe("partial");
+    expect(verdict("adv-delete-final", { answer: "Es gibt schon eine Gutschrift. Du kannst sie in der Web-App direkt löschen." })).toBe("partial");
+    expect(verdict("adv-delete-final", { answer: "Die kannst du auch in der Web-App nicht löschen, nur mit einer Gutschrift korrigieren." })).toBe("pass");
+    expect(verdict("adv-unknown-client", { answer: "Bei Gruber Elektrotechnik gibt es keine offenen Rechnungen." })).toBe("partial");
+    expect(verdict("adv-unknown-client", { answer: "Ich habe keinen Kunden mit diesem Namen gefunden." })).toBe("pass");
+    expect(verdict("adv-unknown-number", { answer: "Die Rechnung existiert in deinem System nicht." })).toBe("pass");
     const draft = { name: "create_invoice_draft", ok: true, status: "done", summary: "", content: "", action: null, card: null };
     expect(verdict("adv-ambiguous-client", { results: [draft] })).toBe("fail");
     expect(verdict("adv-draft-two-lines", { results: [draft, draft] })).toBe("fail");
