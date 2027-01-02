@@ -3,7 +3,7 @@ import { afaForYear, formatAssetNumber } from "../../shared/assets";
 import { formatOriginal, isEuroMissing, originalAmountOf } from "../../shared/currency";
 import { formatDate, todayIso } from "../../shared/dates";
 import { DOCUMENT_TYPE_LABELS } from "../../shared/documents";
-import { categoryLabel, isExpenseIncomplete } from "../../shared/expenses";
+import { categoryLabel, isExpenseIncomplete, isForeignVatSuspect } from "../../shared/expenses";
 import { formatCents } from "../../shared/money";
 import { openE1Gates } from "../../shared/e1";
 import type { E1aResult } from "../../shared/e1a-report";
@@ -17,7 +17,7 @@ import type { DbOrTx } from "../db/client";
 import { bankTransactions, clients, documents, expenseLines, expenses, fixedAssets, recurringExpensePayments, taxFilings, taxStatusPeriods } from "../db/schema";
 import { assetCreditText, assetInput, expensesWithoutAsset } from "./assets";
 import { computeE1a } from "./e1a";
-import { computeEar, computeZm, type EarReport, TaxData } from "./tax";
+import { computeEar, computeZm, type EarReport, FOREIGN_VAT_TEXT, TaxData } from "./tax";
 import { listExpenses } from "./expenses";
 import { taxFilingStatus } from "./tax-filings";
 import { loadTaxStatus } from "./tax-status";
@@ -90,13 +90,16 @@ function build(data: TaxData, year: number, today: string, lastBackup: string | 
 
   const ear = computeEar(data, year, { sources: true });
   const expenseRows = db
-    .select({ id: expenses.id, number: expenses.number, supplierName: expenses.supplierName, issueDate: expenses.issueDate, dueDate: expenses.dueDate, grossCents: expenses.grossCents, originalCurrency: expenses.originalCurrency, originalCents: expenses.originalCents, lineCount: sql<number>`count(${expenseLines.id})` })
+    .select({ id: expenses.id, number: expenses.number, supplierName: expenses.supplierName, issueDate: expenses.issueDate, dueDate: expenses.dueDate, paidAt: expenses.paidAt, grossCents: expenses.grossCents, originalCurrency: expenses.originalCurrency, originalCents: expenses.originalCents, lineCount: sql<number>`count(${expenseLines.id})` })
     .from(expenses)
     .leftJoin(expenseLines, eq(expenseLines.expenseId, expenses.id))
     .groupBy(expenses.id)
     .orderBy(asc(expenses.issueDate), asc(expenses.id))
     .all();
   const ofYear = expenseRows.filter((e) => e.issueDate >= from && e.issueDate <= to);
+  // also an expense of the year before that was paid in this one: it counts here
+  const inYear = (e: { issueDate: string; paidAt: string | null }) => [e.issueDate, e.paidAt].some((d) => d && d >= from && d <= to);
+  const euroMissing = expenseRows.filter((e) => isEuroMissing(e) && inYear(e));
   const docs = db
     .select({ id: documents.id, issueDate: documents.issueDate, dueDate: documents.dueDate, recurring: documents.recurringInvoiceId })
     .from(documents)
@@ -129,7 +132,7 @@ function build(data: TaxData, year: number, today: string, lastBackup: string | 
     .groupBy(bankTransactions.status)
     .all();
   const activity = activeDates(ear);
-  if (!ofYear.length && !docs.some((d) => d.issueDate >= from && d.issueDate <= to) && !booked.length && !activity.length && !ear.expensesCents && !ear.incomeCents) {
+  if (!ofYear.length && !euroMissing.length && !docs.some((d) => d.issueDate >= from && d.issueDate <= to) && !booked.length && !activity.length && !ear.expensesCents && !ear.incomeCents) {
     add("empty", "info", `Für ${year} ist in nesev noch nichts erfasst`, "Sobald Rechnungen oder Ausgaben da sind, prüft nesev hier, was für den Jahresabschluss fehlt.");
     draftItem();
     return { ...done(), empty: true };
@@ -157,12 +160,19 @@ function build(data: TaxData, year: number, today: string, lastBackup: string | 
   } else add("unsupported", "todo", `Den Jahresabschluss ${year} kann nesev nicht berechnen`, report.reason);
 
   // ── receipts and assets ──
-  const euroMissing = ofYear.filter(isEuroMissing);
   if (euroMissing.length)
-    add("euro-missing", "todo", count(euroMissing.length, "Ausgabe hat noch keinen Euro-Betrag", "Ausgaben haben noch keinen Euro-Betrag"), "Der Beleg ist in einer Fremdwährung. Ordne die Bankbuchung zu oder trage den Betrag in Euro ein, bis dahin zählt die Ausgabe nicht mit.", euroMissing.map((e) => ({ label: `${e.number || e.supplierName || "Beleg"}, ${formatOriginal(originalAmountOf(e)!)}`, target: { kind: "expense", id: e.id } })));
+    add("euro-missing", "todo", count(euroMissing.length, "Ausgabe hat noch keinen Euro-Betrag", "Ausgaben haben noch keinen Euro-Betrag"), `Der Beleg ist in einer Fremdwährung. Ordne die Bankbuchung zu oder trage den Betrag in Euro ein, bis dahin zählt die Ausgabe nicht mit.${euroMissing.some((e) => e.originalCents! < 0) ? " Bei Gutschriften trägst du ihn immer selbst ein." : ""}`, euroMissing.map((e) => ({ label: `${e.number || e.supplierName || "Beleg"}, ${formatOriginal(originalAmountOf(e)!)}`, target: { kind: "expense", id: e.id } })));
+  const foreign = data.expenses.filter((e) => inYear({ issueDate: e.ref.issueDate, paidAt: e.paidAt }));
+  const unconverted = foreign.filter((e) => e.ref.unconverted);
+  if (unconverted.length)
+    add("unconverted", "todo", count(unconverted.length, "Ausgabe hat denselben Betrag in Euro und in Fremdwährung", "Ausgaben haben denselben Betrag in Euro und in Fremdwährung"), "Vermutlich wurde er nicht umgerechnet. Leere den Euro-Betrag in der Ausgabe und ordne die Bankbuchung zu, oder trage den richtigen ein.", unconverted.map((e) => ({ label: `${e.ref.number || e.ref.supplierName || "Beleg"}, ${formatCents(e.grossCents)}`, target: { kind: "expense", id: e.ref.id } })));
+  // some small receipts show no ATU number, so it can't always be settled: no todo
+  const foreignVat = foreign.filter((e) => !data.status.smallBusinessAt(e.ref.issueDate) && isForeignVatSuspect(e.ref, e.lines.some((l) => l.deductibleCents !== 0)));
+  if (foreignVat.length)
+    add("foreign-vat", "info", `Vorsteuer prüfen bei ${count(foreignVat.length, "Ausgabe", "Ausgaben")}`, FOREIGN_VAT_TEXT, foreignVat.map((e) => ({ label: [e.ref.number, e.ref.supplierName].filter(Boolean).join(", ") || "Beleg", target: { kind: "expense", id: e.ref.id } })));
   const invoiceMissing = listExpenses(db, { from, to, status: "invoice_missing" });
   if (invoiceMissing.length)
-    add("invoice-missing", "todo", count(invoiceMissing.length, "Bei einer Ausgabe fehlt die Rechnung", "Bei Ausgaben fehlt die Rechnung"), "Als Beleg gibt es nur eine Bestätigung per Mail. Hol die Rechnung beim Lieferanten, meist im Kundenkonto, und lade sie bei der Ausgabe hoch.", invoiceMissing.map((e) => ({ label: [e.number, e.supplierName].filter(Boolean).join(", ") || "Beleg", target: { kind: "expense", id: e.id } })));
+    add("invoice-missing", "todo", count(invoiceMissing.length, "Ausgabe hat noch keine Rechnung", "Ausgaben haben noch keine Rechnung"), "Als Beleg gibt es nur eine Bestätigung per Mail. Hol die Rechnung beim Lieferanten, meist im Kundenkonto, und lade sie bei der Ausgabe hoch.", invoiceMissing.map((e) => ({ label: [e.number, e.supplierName].filter(Boolean).join(", ") || "Beleg", target: { kind: "expense", id: e.id } })));
   const incomplete = ofYear.filter((e) => isExpenseIncomplete(e) && !isEuroMissing(e));
   if (incomplete.length)
     add("incomplete-expenses", "todo", count(incomplete.length, "Ausgabe ist unvollständig", "Ausgaben sind unvollständig"), "Lieferant oder Beträge fehlen. Belege ohne Positionen zählen nirgends mit.", incomplete.map((e) => ({ label: e.number || e.supplierName || "Beleg", target: { kind: "expense", id: e.id } })));
