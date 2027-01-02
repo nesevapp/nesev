@@ -205,6 +205,10 @@ describe("agent loop", () => {
     expect(samplingTemperature({ NESEV_CHAT_TEMPERATURE: "warm" })).toBe(0.4);
     expect(samplingTemperature({ NESEV_CHAT_TEMPERATURE: "5" })).toBe(0.4);
     expect(req.messages[0].content).toContain("14.10.2026");
+    // deleting: never send the user to the web app for a finalized document
+    const deleting = req.messages[0].content.split("\n").filter((l: string) => /lösch/i.test(l));
+    expect(deleting).toHaveLength(1);
+    expect(deleting[0]).toMatch(/finalisierte Belege .*nicht löschen.*auch nicht in der Web-App.*Gutschrift/);
     expect(req.messages[1].content).toBe("(Kontext: Der Nutzer sieht gerade Rechnung id 12 („RE-2026-0004“). Gilt nur für „diese/hier/davon“.)\nHallo");
     expect(req.tools.map((t: any) => t.function.name)).toEqual(host.tools.map((t) => t.name));
     expect(req.tools[0].function.parameters.$schema).toBeUndefined();

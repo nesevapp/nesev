@@ -46,6 +46,10 @@ Database migrations 0017 to 0020 run automatically on start (a snapshot is writt
 - **After updating, restart Claude Desktop and other MCP clients.** With an MCP server still running the old version,
   an expense created from the Belege-Eingang loses the link to its mail.
 
+### Fixed
+
+- Assistant: it no longer suggests deleting a finalized invoice in the web app (only a Gutschrift corrects it).
+
 ## [0.2.0] – 2026-12-24
 
 Year-end tax returns and a lock for filed periods. **Some figures of past periods change** (see Changed and Fixed): make

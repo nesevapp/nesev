@@ -111,8 +111,8 @@ takes it per receipt, chat per model call, so neither restarts the server under 
   reply per tool, without a model call; the model sees „abgelehnt, nichts geändert“ in later turns. New messages
   while a confirmation is pending or a reply runs → 409.
 - **Prompt:** German, today's date, company name, amounts `€ 1.234,56`, search before guessing ids, numbers only from
-  tool results, drafts first (no number yet), tax = helper, deletes/settings/bank/email → web app, Markdown links
-  with app paths. The page context goes into the user message ("(Kontext: Der Nutzer sieht gerade Rechnung id 12
+  tool results, drafts first (no number yet), tax = helper, finalized documents can't be deleted anywhere (an
+  invoice is corrected with a Gutschrift), other deletes/settings/bank/email → web app, Markdown links with app paths. The page context goes into the user message ("(Kontext: Der Nutzer sieht gerade Rechnung id 12
   („…“). Gilt nur für „diese/hier/davon“.)"), not the system prompt, so the cached prefix stays stable.
 - **SSE:** `event: <type>` + `data: <json>`; `: ping` comments every 5 s (Bun.serve closes connections idle for
   10 s; a cold first prompt takes longer). A client disconnect aborts the llama request; partial text is kept.
