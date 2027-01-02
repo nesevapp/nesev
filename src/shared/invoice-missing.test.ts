@@ -1,5 +1,16 @@
 import { expect, test } from "bun:test";
-import { isInvoiceElsewhere } from "./invoice-missing";
+import { mailReceiptText } from "../server/lib/mail-text";
+import { hasAmount, isInvoiceElsewhere } from "./invoice-missing";
+
+/** As in the mail inbox: the text starts with sender, subject and the date of the mail. */
+async function elsewhere(subject: string, text: string, date = "Mon, 05 Oct 2026 10:00:00 +0000"): Promise<boolean> {
+  const head = ["From: Muster <billing@muster.example>", `Subject: =?utf-8?B?${Buffer.from(subject).toString("base64")}?=`, `Date: ${date}`];
+  const raw = [...head, "Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: 8bit", "", text].join("\r\n");
+  return isInvoiceElsewhere(subject, (await mailReceiptText(new TextEncoder().encode(raw))).text);
+}
+const check = async (mails: [string, string][], want: boolean) => {
+  for (const [subject, text] of mails) expect([subject, await elsewhere(subject, text)]).toEqual([subject, want]);
+};
 
 test("only a confirmation: the invoice is in the account", () => {
   const yes: [string, string][] = [
@@ -25,9 +36,82 @@ test("the mail is the invoice, or says nothing about one", () => {
   for (const [subject, text] of no) expect([subject, isInvoiceElsewhere(subject, text)]).toEqual([subject, false]);
 });
 
+test("a date is no amount", async () => {
+  for (const date of ["Mon, 05 Oct 2026", "Thu, 01 Jan 2026", "Thu, 31 Dec 2026", "Sat, 29 Feb 2028", "Wed, 11 Nov 2026"]) {
+    const at = `${date} 10:00:00 +0000`;
+    expect([date, await elsewhere("INV-20261005", "Your invoice INV-20261005 is available in your account.", at)]).toEqual([date, true]);
+    expect([date, await elsewhere("Zahlungsbestätigung", "Danke! Rechnung 20261234 ist bezahlt.", at)]).toEqual([date, true]);
+  }
+  const no = ["05.10.2026", "5.10.26", "am 05.10. um 10.30 Uhr", "am 20.10.", "11.10. – 31.10.", "20.10. 2026", "2026-10-05", "2026.10.05", "10/05/2026", "5. Oktober 2026", "October 5, 2026", "Oct 5, 2026 10:15", "Version 2.10", "v1.12.30", "192.168.10.11", "19,00 %", "1.50 GB"];
+  for (const text of no) expect([text, hasAmount(text)]).toEqual([text, false]);
+  const yes = ["24,00", "Summe 24.00.", "Summe 20.10.", "1.234,56 €", "1,234.56", "€ 24", "$9", "12 EUR", "24,- €", "am 05.10.2026: 12,50", "Total 12.10 EUR", "1.234.567,89"];
+  for (const text of yes) expect([text, hasAmount(text)]).toEqual([text, true]);
+});
+
+test("notices: the invoice is ready in an account, also with its number and amount", () =>
+  check(
+    [
+      ["Ihre neue Rechnung", "Ihre Rechnung R0012345678 über 12,90 EUR steht im Kundencenter zum Download bereit."],
+      ["Ihre Stromrechnung", "Ihre Stromrechnung ist da. Rechnungsbetrag: 64,90 €.\nJetzt im Serviceportal ansehen."],
+      ["Deine Handyrechnung", "Die Rechnung wurde in deinem Postfach abgelegt. Jetzt anmelden und ansehen."],
+      ["Your invoice is ready", "Invoice #48812345 is ready to view in your billing dashboard.\nAmount due: $29.00"],
+      ["October", "Your invoice for October is now available.\nTo view it, visit the billing console."],
+      ["Internet", "Sehr geehrter Kunde,\nIhre Rechnung für den Zeitraum 01.10.2026 bis 31.10.2026 steht ab sofort in Ihrem\nKundenkonto bereit."],
+      ["Domain verlängert", "Die Rechnung über 14,40 € kannst du in der App herunterladen."],
+    ],
+    true,
+  ));
+
+test("subjects that confirm a payment or an order", () =>
+  check(
+    [
+      ["Your payment was successful", "We have charged $9.99 to your card."],
+      ["Wir haben Ihre Zahlung erhalten", "Ihre Zahlung über 24,00 € zur Rechnung RE-2026-17 ist eingegangen."],
+      ["Danke für Ihre Bestellung", "Bestellnummer 123-4567890\nSumme 49,90 €"],
+      ["Bestätigung Ihrer Zahlung", "12,00 EUR"],
+      ["Your order is confirmed", "Total: $44.10"],
+    ],
+    true,
+  ));
+
+test("the mail has what an invoice needs", () =>
+  check(
+    [
+      ["Zahlungsbestätigung", "Muster Parken GmbH, UID ATU12345678\nParken 05.10.2026, 2,40 € inkl. 20 % USt."],
+      ["Zahlungsbestätigung", "Netto 2,00 €\n20 % USt. 0,40 €\nGesamt 2,40 €"],
+      ["Bestellbestätigung", "Ticket 29,90 €\nDiese Bestätigung gilt als Rechnung im Sinne des UStG."],
+      ["Zahlungsbestätigung", "Rechnung: RE-2026-17\nWartung 120,00 €"],
+      ["Buchung", "Re.-Nr. 2026-77\nHotel 198,00 €\nRechnungen finden Sie auch in Ihrem Konto."],
+      ["Your invoice", "Invoice number: 2026-118\nTotal 12.00 EUR\nYou can also download this invoice in your account."],
+    ],
+    false,
+  ));
+
+test("no receipt at all: advertising, terms, money for the user, reminders", () =>
+  check(
+    [
+      ["Neu: E-Rechnungen im Kundenportal", "Ab sofort können Sie Ihre Rechnungen online erstellen und versenden."],
+      ["Get paid faster", "Create an invoice in your account in seconds and get paid online. Plans from $9.00."],
+      ["Our new invoice editor", "The invoice editor is now available in your dashboard."],
+      ["Herbstaktion", "Laptop nur 499,00 €\nMein Konto, Bestellungen, Rechnungen ansehen"],
+      ["Änderung unserer AGB", "Künftig stellen wir Rechnungen nur noch online in Ihrem Konto zum Abrufen bereit."],
+      ["Zahlungseingang auf Ihrem Konto", "Kunde Muster hat 1.200,00 € überwiesen."],
+      ["Zahlung erhalten", "Muster GmbH hat Ihre Rechnung RE-2026-17 bezahlt und 1.200,00 € überwiesen."],
+      ["You received a payment", "View the invoice in your dashboard: €1,200.00"],
+      ["Payment failed", "We could not charge your card. Update your account to keep access to your invoices."],
+      ["Zahlungserinnerung", "Ihre Rechnung 2026-118 über 24,00 € ist noch offen. Bitte auf unser Konto überweisen."],
+    ],
+    false,
+  ));
+
 test("\"no longer\" is no invoice number; long texts stay fast", () => {
   expect(isInvoiceElsewhere("Hi", "1,00 €\nWe send the receipt no longer by mail, find your invoices in your account")).toBe(true);
+  const units = ["your ", "invoice ", "a", "receipt #", "1.", "1,000", "12.12.", " ", ".\n", "steht ", "hat ", "sie haben ", "ihre neue rechnung ", "in der app ", "20 % ust ", "uid "];
   const start = performance.now();
-  for (const s of ["your ".repeat(10_000), "invoice ".repeat(6000), "a".repeat(50_000), "receipt #".repeat(5000)]) isInvoiceElsewhere(s.slice(0, 300), s);
-  expect(performance.now() - start).toBeLessThan(500);
+  for (const u of units) {
+    const s = u.repeat(50_000 / u.length);
+    isInvoiceElsewhere(s.slice(0, 1000), s);
+    isInvoiceElsewhere("", s.replace(/[^]{400}/g, "$&\n"));
+  }
+  expect(performance.now() - start).toBeLessThan(1000);
 });
