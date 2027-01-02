@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { RECEIPT_MAX_BYTES } from "../../shared/expenses";
 import { MAIL_MAX_RECEIPTS } from "../../shared/mail-inbox";
-import { parseMail } from "./mail-attachments";
+import { cleanText, parseMail, recipientsOf, readMail, referencedCids } from "./mail-attachments";
 
 // Mails are built here instead of kept as .eml files: line ends and binary bytes stay exact, and each test shows what
 // is special about its mail. All data invented.
@@ -119,6 +119,57 @@ describe("headers", () => {
     expect(long.sender).toBe(`${"N".repeat(100)} <rechnung@example.com>`);
     expect(long.subject).toBe("😀".repeat(300));
     expect(long.messageId).toHaveLength(500);
+  });
+});
+
+describe("hostile headers don't block the server", () => {
+  /** generous: the quadratic versions took many times longer */
+  const LIMIT_MS = 1500;
+  const timed = async <T>(run: () => T | Promise<T>): Promise<T> => {
+    const start = performance.now();
+    const result = await run();
+    expect(performance.now() - start).toBeLessThan(LIMIT_MS);
+    return result;
+  };
+  const MARKS = "\u0301\u0323".repeat(50_000);
+
+  test("combining marks without end in subject, sender, recipient and file name", async () => {
+    const source = mail(multipart("mixed", [text(), file(`a${MARKS}.pdf`, pdf())]), [
+      `From: a${MARKS} <rechnung@example.com>`,
+      `To: a${MARKS} <empfang@example.com>`,
+      `Subject: a${MARKS}`,
+    ]);
+    const parsed = await timed(() => parseMail(source));
+    expect(parsed.subject).toStartWith("\u1ea1"); // a with the dot below
+    expect(parsed.sender).toEndWith("<rechnung@example.com>");
+    expect(parsed.receipts).toHaveLength(1);
+    const { email } = await readMail(source);
+    expect(await timed(() => recipientsOf(email))).toEndWith("<empfang@example.com>");
+  });
+
+  test("brackets in a Content-ID", async () => {
+    await timed(() => referencedCids(`<img src="cid:${")".repeat(200_000)}%0Ax">`));
+  });
+
+  test("cleanText gives the same for real text", () => {
+    const before = (raw: string, max: number) => {
+      const clean = raw
+        .replace(/\s+/g, " ")
+        .replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, "")
+        .normalize("NFC")
+        .replace(/ {2,}/g, " ")
+        .trim();
+      return clean.length <= max ? clean : [...clean].slice(0, max).join("").trim();
+    };
+    const bits = [..."aZ9 \t\n\u00a0\u200b\u202e\u0301\u0323\u0308\ud800\udc00", "🧾", "👩‍💻", "ü", "u\u0308", "한", "한", "Việt", "\r\n "];
+    let seed = 7;
+    const random = () => (seed = (seed * 48_271) % 2_147_483_647) / 2_147_483_647;
+    for (let i = 0; i < 3000; i++) {
+      const raw = Array.from({ length: Math.floor(random() * 60) }, () => bits[Math.floor(random() * bits.length)]).join("");
+      for (const max of [5, 20, 300]) expect(cleanText(raw, max)).toBe(before(raw, max));
+    }
+    expect(cleanText("🧾".repeat(2000), 1000)).toBe("🧾".repeat(1000));
+    expect(cleanText("한".repeat(2000), 1000)).toBe("한".repeat(1000));
   });
 });
 

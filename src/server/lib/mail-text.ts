@@ -106,7 +106,7 @@ function tidy(text: string): string {
     .replace(/[^\P{Cc}\n\t]|\p{Cf}|\p{Cs}|\u034f/gu, "")
     .replace(/[^\S\n\t]/g, " ") // also no-break spaces
     .split("\n")
-    .map((line) => line.replace(/[^\S\n]*\t[^\S\n]*/g, "  ").replace(/[^\S\n]{2,}/g, "  ").trim())
+    .map((line) => line.replace(/[^\S\n]+/g, (gap) => (gap === " " ? gap : "  ")).trim())
     .filter((line) => /[\p{L}\p{N}]/u.test(line));
   const out: string[] = [];
   for (const line of lines) {
