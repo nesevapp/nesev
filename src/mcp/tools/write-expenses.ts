@@ -150,7 +150,7 @@ export function registerExpenseWriteTools(server: McpServer, ctx: ToolContext) {
       });
 
       const e = await call(ctx.api.expenses.index.$post({ json: { ...fields, originalCents, vatTreatment, lines: apiLines } }));
-      const label = `Ausgabe ${e.number} (expense id ${e.id})`;
+      const label = `Ausgabe ${e.number ?? "(Entwurf)"} (expense id ${e.id})`;
       const notes: string[] = [];
       try {
         if (file) await call(ctx.api.expenses[":id"].attachment.$post({ param: idParam(e.id), form: { file } }));

@@ -24,7 +24,6 @@ import type {
 } from "../../shared/schemas/expense";
 import type { DbOrTx } from "../db/client";
 import { bankMatches, type Expense, type ExpenseLine, expenseLines, expenses } from "../db/schema";
-import { nextNumber } from "../lib/numbering";
 import { runHelper } from "../lib/ocr/helper";
 import { CommandError } from "../lib/ocr/run";
 import { DATA_DIR } from "../lib/paths";
@@ -187,11 +186,9 @@ export function createExpense(db: DbOrTx, input: ExpenseCreateInput): ExpenseWit
   const lines = input.lines ?? [];
   const original = originalAmount(input.originalCurrency ?? null, input.originalCents ?? null);
   const insert = (tx: DbOrTx) => {
-    const { number } = nextNumber(tx, "expense", Number(issueDate.slice(0, 4)));
     const row = tx
       .insert(expenses)
       .values({
-        number,
         supplierName: input.supplierName ?? "",
         supplierUid: input.supplierUid ?? "",
         supplierCountry: input.supplierCountry ?? "AT",
@@ -223,6 +220,9 @@ export function updateExpense(db: DbOrTx, id: number, input: ExpenseUpdateInput)
       Object.assign(fields, originalAmount(originalCurrency, originalCents));
     }
     const treatment = fields.vatTreatment ?? current.vatTreatment;
+    // a draft numbered on creation (before 0.3.1) whose real date is in another year: it gets a number there with its lines
+    const otherYear = fields.issueDate !== undefined && fields.issueDate.slice(0, 4) !== current.issueDate.slice(0, 4);
+    if (!current.lines.length && otherYear) tx.update(expenses).set({ number: null }).where(eq(expenses.id, id)).run();
     if (Object.keys(fields).length) {
       tx.update(expenses).set(fields).where(eq(expenses.id, id)).run();
     }

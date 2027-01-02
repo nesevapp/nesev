@@ -727,7 +727,7 @@ describe("receipts uploaded in the chat", () => {
     ]);
     expect(res.message.uploads?.uploads[0]!.attachmentPath).toBe(a!.attachmentPath);
     expect(res.message.uploads?.failures).toHaveLength(1);
-    expect(res.message.content.split("\n")[0]).toBe(`Hochgeladener Beleg: Ausgabe ${a!.number} (id ${a!.id}), Entwurf ohne Lieferant und Positionen, Datei „rechnung.pdf“.`);
+    expect(res.message.content.split("\n")[0]).toBe(`Hochgeladener Beleg: Ausgabe id ${a!.id}, Entwurf ohne Lieferant und Positionen, Datei „rechnung.pdf“.`);
     expect(res.conversation.preview).toBe("2 Belege hochgeladen");
     // survives a reload
     expect(conversationDetail(db, c.id).messages[0]!.uploads?.uploads).toHaveLength(2);
@@ -755,7 +755,7 @@ describe("receipts uploaded in the chat", () => {
     // system + one user message: the upload is not a message of its own
     expect(req.messages.map((m: any) => m.role)).toEqual(["system", "user"]);
     const user = req.messages[1].content as string;
-    expect(user.startsWith(`Hochgeladener Beleg: Ausgabe ${a!.number} (id ${a!.id}), Entwurf ohne Lieferant und Positionen, Datei „bewirtung.pdf“.`)).toBe(true);
+    expect(user.startsWith(`Hochgeladener Beleg: Ausgabe id ${a!.id}, Entwurf ohne Lieferant und Positionen, Datei „bewirtung.pdf“.`)).toBe(true);
     expect(user.split("\n")[1]).toBe(uploadsHint(1));
     expect(user).toContain("(Kontext: Der Nutzer sieht gerade das Dashboard.");
     expect(user.endsWith("\nBewirtung mit Kunde Huber, bar bezahlt")).toBe(true);
@@ -797,9 +797,9 @@ describe("receipts uploaded in the chat", () => {
     await collect((emit) => sendMessage(deps, c.id, { text: "Danke" }, emit));
     const msgs = requests[1].messages.filter((m: any) => m.role === "user").map((m: any) => m.content as string);
     expect(msgs).toHaveLength(2);
-    expect(msgs[0]!.startsWith(`Hochgeladener Beleg: Ausgabe ${a!.number}`)).toBe(true);
+    expect(msgs[0]!.startsWith(`Hochgeladener Beleg: Ausgabe id ${a!.id},`)).toBe(true);
     expect(msgs[0]!.endsWith("\nHallo")).toBe(true);
-    expect(msgs[1]!.startsWith(`Hochgeladener Beleg: Ausgabe ${b!.number}`)).toBe(true);
+    expect(msgs[1]!.startsWith(`Hochgeladener Beleg: Ausgabe id ${b!.id},`)).toBe(true);
     expect(msgs[1]!.endsWith("\nDanke")).toBe(true);
     expect(selectToolsDetailed(expenseTools.tools, { userTexts: ["Danke"], budgetTokens: 100_000 }).groups).not.toContain("expenses");
     expect(selectToolsDetailed(expenseTools.tools, { userTexts: ["Danke"], uploads: true, budgetTokens: 100_000 }).groups).toContain("expenses");

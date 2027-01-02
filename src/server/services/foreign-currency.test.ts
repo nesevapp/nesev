@@ -187,6 +187,17 @@ describe("VAT treatment", () => {
     expect(filled({})).toEqual([110000, 22000, 110000, 2000]);
   });
 
+  test("a draft gets its number with the amount from the bank, in the year of its date", () => {
+    const { db, booking, usd } = setup();
+    const e = usd(57, { lines: [] });
+    expect(e.number).toBeNull();
+    const t = booking(-52, "2027-01-02");
+    assign(db, t.id, e.id, 52);
+    expect(getExpense(db, e.id)!.number).toBe("ER-2026-0001");
+    unmatch(db, { transactionId: t.id });
+    expect(getExpense(db, e.id)!.number).toBe("ER-2026-0001");
+  });
+
   test("changing it keeps the amount debited, and the match can still be removed", () => {
     const { db, booking, usd } = setup();
     const e = usd(1200, { vatTreatment: "domestic" });

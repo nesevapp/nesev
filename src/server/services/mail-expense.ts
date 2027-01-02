@@ -21,7 +21,7 @@ function supplierOf(db: DbOrTx, name: string) {
   return { supplierName: known.name, supplierUid: known.uid, supplierCountry: known.country, vatTreatment: known.vatTreatment };
 }
 
-/** The mail's day in Vienna. The sender controls the date, and the expense number takes its year from it. */
+/** The mail's day in Vienna. The sender controls the date, so one that can't be true is left out. */
 function mailDay(sentAt: string | null, now: Date): string | undefined {
   const ms = Date.parse(sentAt ?? "");
   if (!Number.isFinite(ms)) return undefined;
