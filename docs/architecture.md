@@ -536,8 +536,9 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
     (`separateOriginalAmount`, also on reading older results), so they can't be taken for euros. Taking it over adds a
     line with category and rate but without an amount, and empties lines that hold the same number as euros.
   - Supplier outside the EU, no VAT on the receipt, no earlier expense that says otherwise → Reverse Charge. Travel,
-    food, car costs and insurance → ohne USt (taxed abroad or exempt). An explicit `none` of the model or the receipt
-    stays, with a warning if reverse charge is the rule.
+    food, car costs and insurance → ohne USt (taxed abroad or exempt). An explicit `none` becomes
+    Reverse Charge for plain services (software, telephone, subcontractors, advertising, advice), else it stays, with a
+    warning if reverse charge is the rule.
   - Descriptions are cut to a short form (≤ 6 words / 60 chars; `shortDescription` in `src/shared/receipts.ts`).
   - Category keywords in two tiers: unambiguous trades/suppliers (Elektriker, Installateur, Reparatur, Wartung →
     Instandhaltung; Werkstätte/Tankstelle → KFZ; Steuerberater → Beratung; SVS) at 0.7, which overrides the model
