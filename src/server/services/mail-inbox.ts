@@ -188,6 +188,8 @@ export class MailInbox {
     for (const row of this.db
       .select({ status: mailInboxMessages.status, n: count() })
       .from(mailInboxMessages)
+      // after a new UIDVALIDITY the same mails are skipped once more
+      .where(or(ne(mailInboxMessages.status, "skipped"), eq(mailInboxMessages.uidValidity, cfg?.uidValidity ?? "")))
       .groupBy(mailInboxMessages.status)
       .all()) {
       counts[row.status] = row.n;

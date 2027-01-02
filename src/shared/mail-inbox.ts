@@ -111,7 +111,7 @@ export interface MailInboxStatus {
   error: MailInboxError | null;
   /** newest first */
   reviews: MailReview[];
-  /** mails by state; "retry" = tried again on the next fetch */
+  /** mails by state; "retry" = tried again on the next fetch, "skipped" = those in the folder from before the start date */
   counts: Record<MailMessageStatus, number>;
 }
 

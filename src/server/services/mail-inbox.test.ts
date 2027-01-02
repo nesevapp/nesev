@@ -682,6 +682,7 @@ describe("which mails are read", () => {
     expect(await inbox.fetchNow()).toMatchObject({ mails: 1, added: 0, error: null });
     const current = rows(db).filter((r) => r.uidValidity === "3");
     expect(current.map((r) => r.status)).toEqual(["skipped", "done"]);
+    expect(inbox.status().counts.skipped).toBe(1); // not once per numbering
     expect(listInboxItems(db)).toHaveLength(1);
   });
 
