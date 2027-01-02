@@ -380,11 +380,13 @@ start, optional end, active, notes). They only feed the forecast; nothing is boo
   gives a German status (`GET /status`), no crash.
 - Import: copy to `<data dir>/receipts/inbox/<sha12>-<name>`, a row in `receipt_inbox_items`, the source moved to
   `<folder>/Importiert/` (name collisions → „x (2).pdf“; nothing is deleted). Dedupe by sha256 against open items and
-  existing expense receipts (still moved). A dismissed file dropped again comes back. If the move fails, the file is
-  remembered by path/size/mtime so it isn't re-read.
+  existing expense receipts (still moved). A dismissed file dropped or uploaded again comes back, and so does one whose
+  expense was deleted. If the move fails, the file is remembered by path/size/mtime so it isn't re-read.
 - Page: list with preview and multi-select; „Als Ausgabe anlegen“ (one draft per item), „Anlegen + analysieren“ (then
   the web calls `POST /api/receipts/analyze` – explicit), „Verwerfen“, drop zone / „Dateien hinzufügen“, „Jetzt
   prüfen“ (folder and mailbox). A badge on „Ausgaben“ in the sidebar counts new receipts and mails to check.
+  Buttons that take an entry off a list use `singleClick()` (`web/lib/single-click.ts`): the second click of a double
+  click, or a held Enter key, would otherwise hit the next entry, which has moved under the cursor.
 - **Verlauf** (second tab, `services/inbox-history.ts`, `GET /history`): what became of receipts and mails, newest first,
   at most 200: the expense (or that it was deleted), „Verworfen“, „Erledigt“. Read from `receipt_inbox_items` and
   `mail_inbox_messages`, no log of its own; the date is the row's `updated_at`.
@@ -423,7 +425,8 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
 - **Start date:** a calendar day in Vienna. It only counts when the folder is taken in (first fetch, another account,
   folder, start date or UIDVALIDITY), which needs a complete list. A new start date only reconsiders `skipped` mails.
 - **UIDVALIDITY changed:** all mails from the start date on are read again. Receipts nesev already has are recognised by
-  sha256, and the new result replaces an old review entry of the same mail.
+  sha256, and the new result replaces an old review entry of the same mail. A mail still waiting without a copy is
+  dropped if one with the same time and size is about to be read.
 - **Gone mails:** a mail waiting for another attempt that is no longer in the folder goes to `review`. If the folder
   changes or a UID now belongs to another mail, open entries are set aside (`uid_validity` = `gone-<id>`) and stay with
   their copy, and so do finished ones, for the history.
@@ -434,7 +437,8 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
   file is, not its name or MIME type. Forwarded mails are read too. Pictures shown in the mail text, calendar entries,
   contacts and signatures are ignored; anything else that isn't taken gives a reason for the review list (encrypted,
   unsupported type, too large, mail possibly incomplete). A receipt nesev already has isn't added again, only linked to
-  the mail. A dismissed one doesn't come back (unlike a file dropped again); the mail goes to the review list.
+  the mail. One that was dismissed, or whose expense was deleted, doesn't come back (unlike a file dropped again); the
+  mail goes to the review list.
 - **Limits:** mail 50 MB (larger ones go to `review` without a download), receipt 20 MB, 20 receipts per mail, forwarded
   mails 3 levels deep and 50 per mail.
 - **Rechnung fehlt** (`shared/invoice-missing.ts`): a mail without a receipt gets `mails.invoice_state = "missing"` if its
@@ -451,6 +455,7 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
   per mail. Converting an inbox item moves its links to the expense. A copy nothing refers to any more is deleted (item
   dismissed, review ticked off, expense deleted). Files are only deleted while holding the database's write lock, because
   the MCP process may clean up at the same time.
+  At server start temp files of a crash are removed once they are a day old; complete copies without a row stay.
 - **Review list** („Mails prüfen“): „Mail anzeigen“, „Ausgabe aus Mail anlegen“, „Erneut abrufen“, „Erledigt“.
 - **Mail as receipt** (`services/mail-expense.ts`): „Ausgabe aus Mail anlegen“ creates an expense without lines (supplier
   from the sender unless the subject says it was forwarded, date of the mail) with the copy linked. An expense without an
@@ -469,6 +474,8 @@ Belege-Eingang. As with the folder nothing is analysed and no expense is created
 - **Errors** (`MailInboxErrorKind`, German texts of our own, never the server's):
   - `auth` (login refused): no automatic retry until the user acts, also after a restart, because repeated wrong
     logins can lock an account.
+  - `unavailable` at the login (the server is busy or has a problem): tried again on the next fetch. If only the text
+    or an ambiguous code (`SERVERBUG`, `CONTACTADMIN`) says so, five such answers in a row count as `auth`.
   - `password` (none stored), `secret-locked`, `secret-unavailable`: no automatic retry until the user acts or nesev
     restarts (every try could open another unlock dialog).
   - `folder`, `tls`, `network`, `timeout`, `unavailable`, `protocol`, `aborted`, `secret-failed`, `internal`: tried

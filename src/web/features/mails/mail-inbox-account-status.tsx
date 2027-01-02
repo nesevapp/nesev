@@ -70,6 +70,9 @@ export function MailInboxAccountStatus({ status, config, onEdit }: { status: Mai
           <Row label="Ordner">{config.folder}</Row>
           <Row label="Mails ab">
             <span className="tabular">{formatDate(config.sinceDate)}</span>
+            {status.counts.skipped > 0 && (
+              <span className="text-muted-foreground"> · {countText(status.counts.skipped, "ältere Mail", "ältere Mails")} übersprungen</span>
+            )}
           </Row>
         </dl>
         <div className="grid gap-1 border-t pt-3" aria-live="polite">

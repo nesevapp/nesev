@@ -192,7 +192,7 @@ export async function expenseDetail(ctx: ToolContext, id: number): Promise<ToolO
     },
     fixedCost: link && { id: link.recurringExpenseId, name: link.name, scheduledDate: link.scheduledDate, link: ctx.webUrl("/fixed-costs") },
     receipt: e.attachmentPath
-      ? { path: ctx.dataPath(e.attachmentPath), fileName: e.attachmentName, url: ctx.webUrl(`/api/files/${e.attachmentPath}`) }
+      ? { path: ctx.dataPath(e.attachmentPath), fileName: foreignText(e.attachmentName), url: ctx.webUrl(`/api/files/${e.attachmentPath}`) }
       : null,
     mails: e.mails.map((m) => ({ id: m.id, sender: foreignText(m.sender), subject: foreignText(m.subject), sentAt: m.sentAt, url: ctx.webUrl(`/api/mails/${m.id}/eml`) })),
   };

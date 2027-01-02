@@ -115,11 +115,16 @@ class MailParser extends ParserBase {
 
 const cap = (text: string, max: number) => (text.length <= max ? text : [...text].slice(0, max).join("").trim());
 
+/** read of a header at most; far more than any cap below leaves of it */
+const MAX_RAW_CHARS = 20_000;
+
 /** One line without control, bidi or zero-width characters. */
 export function cleanText(text: string, max: number): string {
   const clean = text
+    .slice(0, MAX_RAW_CHARS)
     .replace(/\s+/g, " ")
     .replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, "") // Cs: half of a surrogate pair
+    .replace(/(\p{M}{30})\p{M}+/gu, "$1") // normalize() takes quadratic time on them; no script stacks that many
     .normalize("NFC")
     .replace(/ {2,}/g, " ")
     .trim();
@@ -218,7 +223,7 @@ export function referencedCids(html: string | undefined): Set<string> {
       // a plain "%" in the ID
     }
     cids.add(cid.toLowerCase());
-    cids.add(cid.replace(/\).*$/, "").toLowerCase());
+    cids.add(cid.replace(/\).*$/s, "").toLowerCase());
   }
   return cids;
 }

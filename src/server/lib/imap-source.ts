@@ -54,6 +54,8 @@ export class ImapError extends Error {
   constructor(
     readonly kind: ImapErrorKind,
     message: string,
+    /** "unavailable" at the login, but the server wasn't clear about it: may also be the password, so don't retry without end */
+    readonly unclear = false,
   ) {
     super(message);
     this.name = "ImapError";
@@ -94,6 +96,19 @@ const imapError = (kind: ImapErrorKind, message = MESSAGES[kind]) => new ImapErr
 
 /** Response codes (RFC 5530) that mean "not now", also as the answer to a login with the right password. */
 const RETRY_LATER = new Set(["UNAVAILABLE", "INUSE", "LIMIT"]);
+
+/** Login refused for a problem on the server's side, or with a text that speaks of a temporary one and not of the password or a lock. */
+function soundsTemporary(e: RawError): boolean {
+  if (e.serverResponseCode === "SERVERBUG" || e.serverResponseCode === "CONTACTADMIN") return true;
+  // a code says what it is; ALERT only that the text is meant for the user
+  if (e.serverResponseCode && e.serverResponseCode !== "ALERT") return false;
+  const text = e.responseText ?? "";
+  return (
+    /\btoo many\b[\w ]{0,40}\b(?:connections|sessions)\b|\btry(?: again)? later\b|\btemporar(?:y|ily)\b/i.test(text) &&
+    !/password|credential|attempts|failures|failed|invalid|incorrect|\b(?:lock|block|suspend|disabl)ed\b/i.test(text)
+  );
+}
+
 const TIMEOUT_CODES = new Set(["CONNECT_TIMEOUT", "GREETING_TIMEOUT", "ETIMEOUT", "ETIMEDOUT"]);
 const NETWORK_CODES = new Set([
   ...["NoConnection", "EConnectionClosed", "StateLogout", "ClosedAfterConnectTLS", "ClosedAfterConnectText"],
@@ -106,6 +121,8 @@ interface RawError {
   code?: unknown;
   authenticationFailed?: boolean;
   serverResponseCode?: string;
+  /** the server's text, without the code */
+  responseText?: string;
   responseStatus?: string;
   executedCommand?: string;
 }
@@ -115,7 +132,7 @@ function toImapError(err: unknown): ImapError {
   const e = (err ?? {}) as RawError;
   const code = typeof e.code === "string" ? e.code : "";
   if (code === "ETHROTTLE" || RETRY_LATER.has(e.serverResponseCode ?? "")) return imapError("unavailable");
-  if (e.authenticationFailed) return imapError("auth");
+  if (e.authenticationFailed) return soundsTemporary(e) ? new ImapError("unavailable", MESSAGES.unavailable, true) : imapError("auth");
   if (TIMEOUT_CODES.has(code)) return imapError("timeout");
   if (code === "ENOTFOUND") return imapError("network", "Der Mailserver wurde nicht gefunden. Bitte Servername und Internetverbindung prüfen.");
   if (NETWORK_CODES.has(code)) return imapError("network");
