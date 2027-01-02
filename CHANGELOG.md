@@ -7,6 +7,35 @@ they are called out here, and database migrations always run automatically on st
 
 ## [Unreleased]
 
+Database migrations 0017 and 0018 run automatically on start (a snapshot is written first).
+
+### Added
+
+- **Rechnungen per E-Mail** (Einstellungen → Belegerkennung): nesev reads one folder of your mailbox (IMAP) every 15
+  minutes and puts attached receipts into the Belege-Eingang, also those in forwarded mails. It only reads: nothing in
+  the mailbox is marked as read, moved or deleted. The password is kept in your system's password store. Off until you
+  set it up; nothing is analysed or booked automatically.
+- **Mails prüfen:** mails without a receipt, or with something nesev couldn't take, are listed in the Belege-Eingang
+  with the reason.
+- **Mail as receipt:** nesev keeps a copy of the mail with each receipt („Mail anzeigen“). If the invoice is in the mail
+  text, „Ausgabe aus Mail anlegen“ creates an expense with the mail as its receipt, and the Belegerkennung fills in
+  amount and position from the text; you check and save. The accountant export then contains the mail (`.eml`).
+- **Verlauf** in the Belege-Eingang: what became of receipts and mails, with a link to the expense.
+- Several receipts from one mail are shown together, as they may be about the same payment (invoice and payment receipt).
+
+### Changed
+
+- Belegerkennung: the expense itself no longer counts as an earlier expense of the supplier, and a refund period is no
+  longer taken for the due date.
+- Belege-Eingang: „Jetzt prüfen“ checks the folder and the mailbox, and the count in the sidebar includes mails to check.
+- **After updating, restart Claude Desktop and other MCP clients.** With an MCP server still running the old version,
+  an expense created from the Belege-Eingang loses the link to its mail.
+
+### Fixed
+
+- Belege-Eingang: a receipt whose expense you deleted can be uploaded or dropped into the folder again. Until now it was
+  refused as „bereits als Ausgabe übernommen“.
+
 ## [0.2.0] – 2026-12-24
 
 Year-end tax returns and a lock for filed periods. **Some figures of past periods change** (see Changed and Fixed): make

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useWatch, type UseFormReturn } from "react-hook-form";
 import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronRight, Loader2, ScanText, Sparkles, X } from "lucide-react";
@@ -147,22 +148,31 @@ function ConfidenceDot({ s }: { s: FieldSuggestion<unknown> }) {
 /**
  * "Erkennung" panel next to the receipt preview: queue/run state, suggested fields with confidence, apply
  * all (empty fields only) or single fields, and the raw text. Nothing is saved here — applied values are
- * plain form changes until the user saves the expense.
+ * plain form changes until the user saves the expense. `autoFill`: does "Alle übernehmen" once by itself.
  */
 export function AnalysisPanel({
   expenseId,
   hasReceipt,
+  autoFill = false,
   target,
   className,
 }: {
   expenseId: number;
   hasReceipt: boolean;
+  autoFill?: boolean;
   target: ApplyTarget;
   className?: string;
 }) {
   const { data: analysis, isPending } = useQuery(receiptAnalysisQuery(expenseId));
   const analyze = useAnalyzeReceipts();
   const cancel = useCancelAnalysis();
+  /** only once: running the analysis again must not fill in what the user has emptied */
+  const filled = useRef(false);
+  const takeAutoFill = () => {
+    const now = autoFill && !filled.current;
+    filled.current = true;
+    return now;
+  };
 
   const start = () =>
     analyze.mutate([expenseId], {
@@ -217,7 +227,7 @@ export function AnalysisPanel({
             {analysis.result && " – Vorschläge unten stammen nur aus der Regel-Erkennung."}
           </p>
         )}
-        {usable && <Suggestions analysis={analysis} target={target} />}
+        {usable && <Suggestions analysis={analysis} target={target} takeAutoFill={takeAutoFill} />}
       </div>
     </section>
   );
@@ -254,7 +264,16 @@ function StatusText({ analysis }: { analysis: ReceiptAnalysis | null }) {
   }
 }
 
-function Suggestions({ analysis, target }: { analysis: ReceiptAnalysis; target: ApplyTarget }) {
+function Suggestions({
+  analysis,
+  target,
+  takeAutoFill,
+}: {
+  analysis: ReceiptAnalysis;
+  target: ApplyTarget;
+  /** true for the first caller if the fields are to be filled without a click */
+  takeAutoFill: () => boolean;
+}) {
   const { form } = target;
   const result = analysis.result!;
   const fields = result.fields;
@@ -344,7 +363,7 @@ function Suggestions({ analysis, target }: { analysis: ReceiptAnalysis; target: 
   // red suggestions (a failed check, a wild guess) are never applied in bulk, only one by one
   const unsure = (k: ApplyKey) => confidenceLevel(suggestionFor(k, fields)!.confidence) === "low";
 
-  const applyAll = () => {
+  const applyAll = (auto = false) => {
     const open = APPLY_ORDER.filter((k) => applicable(k) && isEmpty(k) && !isSame(k, suggestionFor(k, fields)!.value));
     const keys = open.filter((k) => !unsure(k));
     const skipped = open.filter(unsure).map((k) => LABELS[k]);
@@ -355,9 +374,18 @@ function Suggestions({ analysis, target }: { analysis: ReceiptAnalysis; target: 
       toast.success(keys.length === 1 ? "1 Feld übernommen" : `${keys.length} Felder übernommen`, {
         description: `Wird erst beim Speichern übernommen.${skippedText ? ` ${skippedText}` : ""}`,
       });
-    } else if (skipped.length) toast.info("Nichts übernommen", { description: skippedText });
-    else toast.info("Keine leeren Felder zum Ausfüllen");
+    }
+    if (auto && !applicable("lines")) toast.info("Kein Betrag erkannt", { description: "Bitte die Position selbst eintragen." });
+    if (keys.length) return;
+    if (skipped.length) toast.info("Nichts übernommen", { description: skippedText });
+    else if (!auto) toast.info("Keine leeren Felder zum Ausfüllen");
   };
+
+  useEffect(() => {
+    if (!analysis.appliedAt && takeAutoFill()) applyAll(true);
+    // once, when the suggestions first appear
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const rows = ORDER.filter(applicable);
   const formTotal = calcExpenseTotals(lines, treatment).grossCents;
@@ -435,7 +463,7 @@ function Suggestions({ analysis, target }: { analysis: ReceiptAnalysis; target: 
       )}
 
       <div className="flex items-center gap-2">
-        <Button type="button" size="sm" onClick={applyAll} disabled={rows.length === 0}>
+        <Button type="button" size="sm" onClick={() => applyAll()} disabled={rows.length === 0}>
           <Sparkles />
           Alle übernehmen
         </Button>

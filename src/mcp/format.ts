@@ -84,3 +84,15 @@ export function bullets(rows: string[], empty = "(keine Einträge)"): string {
 
 /** Joins the non-empty parts with " · ". */
 export const join = (...parts: (string | null | undefined | false)[]) => parts.filter(Boolean).join(" · ");
+
+const FOREIGN_TEXT_MAX = 80;
+
+/** Text from strangers (mail sender, subject, file name): one short line without quotation marks, so it can't end the „…“ around it. */
+export function foreignText(text: string): string {
+  const line = text
+    .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
+    .replace(/["„“”«»]/g, "'")
+    .trim();
+  const chars = [...line];
+  return chars.length > FOREIGN_TEXT_MAX ? `${chars.slice(0, FOREIGN_TEXT_MAX - 1).join("").trim()}…` : line;
+}

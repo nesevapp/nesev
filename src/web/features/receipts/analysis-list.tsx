@@ -18,9 +18,13 @@ import { apiErrorMessage, receiptQueueQuery, useAnalyzeReceipts, useCancelAnalys
 interface Row {
   id: number;
   attachmentPath: string | null;
+  /** a stored mail is linked: without a file it is the receipt */
+  hasMail: boolean;
   supplierName: string;
   attachmentName: string;
 }
+
+const hasReceipt = (e: Row) => !!e.attachmentPath || e.hasMail;
 
 export interface ReceiptListState {
   items: Map<number, AnalysisQueueItem>;
@@ -81,7 +85,7 @@ export function useReceiptListState(): ReceiptListState {
 
 export function SelectCell({ expense }: { expense: Row }) {
   const s = useListState();
-  if (!expense.attachmentPath) return null;
+  if (!hasReceipt(expense)) return null;
   return (
     <Checkbox
       checked={s.selected.has(expense.id)}
@@ -105,7 +109,7 @@ const STYLES: Record<AnalysisListStatus, string> = {
 
 export function AnalysisStatusCell({ expense }: { expense: Row }) {
   const s = useListState();
-  if (!expense.attachmentPath) return null;
+  if (!hasReceipt(expense)) return null;
   const status = s.statusOf(expense.id);
   const item = s.items.get(expense.id);
   return (
@@ -127,7 +131,7 @@ export function AnalysisStatusCell({ expense }: { expense: Row }) {
 export function AnalysisToolbar({ state, rows }: { state: ReceiptListState; rows: Row[] }) {
   const analyze = useAnalyzeReceipts();
   const cancel = useCancelAnalysis();
-  const unanalysed = rows.filter((r) => r.attachmentPath && ["none", "cancelled"].includes(state.statusOf(r.id)));
+  const unanalysed = rows.filter((r) => hasReceipt(r) && ["none", "cancelled"].includes(state.statusOf(r.id)));
   const readyCount = rows.filter((r) => state.statusOf(r.id) === "ready").length;
   const selected = rows.filter((r) => state.selected.has(r.id));
 

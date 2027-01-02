@@ -7,7 +7,7 @@ import { WEB_DIST_DIR } from "./app-files";
  * data/ (logos, receipts, PDFs) are user content: served like this they would run in nesev's origin with full API
  * access, so they get a sandboxing CSP (no scripts, no requests, opaque origin). The built SPA (WEB_DIST_DIR) is ours.
  */
-const ACTIVE_EXTS = new Set([".svg", ".svgz", ".xml", ".xsl", ".xslt", ".html", ".htm", ".xhtml", ".shtml", ".mht", ".mhtml"]);
+const ACTIVE_EXTS = new Set([".svg", ".svgz", ".xml", ".xsl", ".xslt", ".html", ".htm", ".xhtml", ".shtml", ".mht", ".mhtml", ".eml"]);
 export const SANDBOX_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
 
 /** Serve a regular file from `dir` by a request-relative path; null if missing or outside `dir`. */

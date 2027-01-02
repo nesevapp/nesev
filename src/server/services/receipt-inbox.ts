@@ -16,13 +16,15 @@ import {
 import { unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
-import { and, count, desc, eq, inArray, isNotNull, lt, or } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNotNull, isNull, lt, or } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { RECEIPT_MAX_BYTES } from "../../shared/expenses";
+import type { MailRef } from "../../shared/mail-inbox";
 import type { DbOrTx } from "../db/client";
 import { expenses, receiptInboxItems } from "../db/schema";
 import { DATA_DIR } from "../lib/paths";
 import { createExpense, deleteExpense, type ExpenseWithLines, receiptExtension, setExpenseAttachment } from "./expenses";
+import { mailRefs, moveMailLinksToExpense, tidyUpMails, unlinkMails } from "./mails";
 import { getSettings } from "./settings";
 import { updateSettings } from "./settings-write";
 
@@ -76,7 +78,13 @@ export type HeicConverter = (src: string, dest: string) => Promise<void>;
 
 export const sipsConvert: HeicConverter = async (src, dest) => {
   if (!Bun.which("sips")) throw new Error("HEIC-Umwandlung ist auf diesem System nicht verfügbar (nur macOS) – bitte als JPG, PNG oder PDF ablegen");
-  const proc = Bun.spawn(["sips", "-s", "format", "jpeg", src, "--out", dest], { stdout: "ignore", stderr: "pipe" });
+  // with a time limit: files from mails are converted unattended, and a hanging one would block every later fetch
+  const proc = Bun.spawn(["sips", "-s", "format", "jpeg", src, "--out", dest], {
+    stdout: "ignore",
+    stderr: "pipe",
+    timeout: 60_000,
+    killSignal: "SIGKILL",
+  });
   const code = await proc.exited;
   if (code !== 0 || !existsSync(dest)) {
     throw new Error(`HEIC-Umwandlung fehlgeschlagen: ${(await new Response(proc.stderr).text()).trim() || `Code ${code}`}`);
@@ -94,13 +102,20 @@ const safeName = (name: string) =>
 
 // --- items ---------------------------------------------------------------------------------------
 
-export function listInboxItems(db: DbOrTx, status: "new" | "all" = "new"): InboxItemDTO[] {
-  return db
+export type InboxListItem = InboxItemDTO & {
+  /** the mails it came with, [] = from the folder or uploaded; items of one mail may be about the same payment */
+  mails: MailRef[];
+};
+
+export function listInboxItems(db: DbOrTx, status: "new" | "all" = "new"): InboxListItem[] {
+  const items: InboxItemDTO[] = db
     .select()
     .from(receiptInboxItems)
     .where(status === "new" ? eq(receiptInboxItems.status, "new") : undefined)
     .orderBy(desc(receiptInboxItems.createdAt), desc(receiptInboxItems.id))
     .all();
+  const refs = mailRefs(db, { inboxItemIds: items.map((i) => i.id) });
+  return items.map((i) => ({ ...i, mails: refs.get(i.id) ?? [] }));
 }
 
 export function countNewInboxItems(db: DbOrTx): number {
@@ -146,20 +161,52 @@ export interface AddFileInput {
   sourcePath?: string;
 }
 
+export interface AddFileOptions {
+  dataDir?: string;
+  convertHeic?: HeicConverter;
+  /** an item with the same file that was dismissed, or whose expense was deleted, comes back as new (default); false: it stays as it is (mail import) */
+  reviveDismissed?: boolean;
+}
+
+/** Where the file already is: an inbox item in that state ("open" = new), or the receipt of an expense. */
+export type DuplicateCause = "open" | "converting" | "converted" | "dismissed" | "expense";
+
 export type AddFileResult =
   | { kind: "added"; item: InboxItemDTO }
-  | { kind: "duplicate"; reason: string; item?: InboxItemDTO };
+  | {
+      kind: "duplicate";
+      cause: DuplicateCause;
+      /** German */
+      reason: string;
+      item?: InboxItemDTO;
+      /** for "expense" and "converted": the expense that has the file; null if it was deleted after the conversion */
+      expenseId?: number | null;
+    };
+
+const DUPLICATE_ITEM: Record<InboxItemDTO["status"], { cause: DuplicateCause; reason: string }> = {
+  new: { cause: "open", reason: "bereits im Eingang" },
+  converting: { cause: "converting", reason: "wird gerade übernommen" },
+  converted: { cause: "converted", reason: "bereits als Ausgabe übernommen" },
+  dismissed: { cause: "dismissed", reason: "bereits verworfen" },
+};
+
+const duplicateOfItem = (item: InboxItemDTO): AddFileResult => ({
+  kind: "duplicate",
+  ...DUPLICATE_ITEM[item.status],
+  item,
+  ...(item.status === "converted" ? { expenseId: item.expenseId } : {}),
+  ...(item.status === "converted" && item.expenseId === null ? { reason: "war schon übernommen, die Ausgabe dazu wurde aber gelöscht" } : {}),
+});
+
+/** Nothing holds the file any more: dismissed, or the expense made from it was deleted. */
+const isFinished = (item: InboxItemDTO) => item.status === "dismissed" || (item.status === "converted" && item.expenseId === null);
 
 /**
  * Stores one receipt as an inbox item (copy under receipts/inbox, HEIC converted to JPEG). Duplicates (same sha256
- * as an item that is new/converted, or as an existing expense receipt) are not added; a dismissed item with the
- * same file comes back as new.
+ * as an item that is new/converted, or as an existing expense receipt) are not added; an item with the same file that
+ * was dismissed or whose expense was deleted comes back as new unless `reviveDismissed` is false.
  */
-export async function addInboxFile(
-  db: DbOrTx,
-  input: AddFileInput,
-  opts: { dataDir?: string; convertHeic?: HeicConverter } = {},
-): Promise<AddFileResult> {
+export async function addInboxFile(db: DbOrTx, input: AddFileInput, opts: AddFileOptions = {}): Promise<AddFileResult> {
   const dataDir = opts.dataDir ?? DATA_DIR;
   const ext = extOf(input.name);
   if (!ACCEPTED_EXT.has(ext)) throw new HTTPException(400, { message: "Nur PDF, JPG, PNG, WebP oder HEIC erlaubt" });
@@ -170,15 +217,12 @@ export async function addInboxFile(
   const existing = db.select().from(receiptInboxItems).where(eq(receiptInboxItems.sha256, hash)).get() as
     | InboxItemDTO
     | undefined;
-  if (existing && existing.status !== "dismissed") {
-    return {
-      kind: "duplicate",
-      item: existing,
-      reason: existing.status === "new" ? "bereits im Eingang" : existing.status === "converting" ? "wird gerade übernommen" : "bereits als Ausgabe übernommen",
-    };
-  }
+  if (existing && !isFinished(existing)) return duplicateOfItem(existing);
   const expense = expenseWithSameFile(db, hash, dataDir);
-  if (expense) return { kind: "duplicate", reason: `bereits bei Ausgabe ${expense.number ?? `#${expense.id}`} hinterlegt` };
+  if (expense) {
+    return { kind: "duplicate", cause: "expense", expenseId: expense.id, reason: `bereits bei Ausgabe ${expense.number ?? `#${expense.id}`} hinterlegt` };
+  }
+  if (existing && opts.reviveDismissed === false) return duplicateOfItem(existing);
 
   const isHeic = HEIC_EXT.has(ext);
   const stem = safeName(input.name.slice(0, input.name.length - ext.length - 1)) || "beleg";
@@ -217,14 +261,15 @@ export async function addInboxFile(
     ? db
         .update(receiptInboxItems)
         .set(values)
-        .where(and(eq(receiptInboxItems.id, existing.id), eq(receiptInboxItems.status, "dismissed")))
+        .where(and(eq(receiptInboxItems.id, existing.id), inArray(receiptInboxItems.status, ["dismissed", "converted"]), isNull(receiptInboxItems.expenseId)))
         .returning()
         .get()
     : db.insert(receiptInboxItems).values(values).onConflictDoNothing({ target: receiptInboxItems.sha256 }).returning().get();
   if (!item) {
     const winner = db.select().from(receiptInboxItems).where(eq(receiptInboxItems.sha256, hash)).get() as InboxItemDTO | undefined;
     if (winner?.storedPath !== relPath) await unlink(abs).catch(() => {});
-    return { kind: "duplicate", item: winner, reason: "bereits im Eingang" };
+    // the winner may already be converted or dismissed again
+    return winner ? duplicateOfItem(winner) : { kind: "duplicate", ...DUPLICATE_ITEM.new };
   }
   return { kind: "added", item: item as InboxItemDTO };
 }
@@ -251,7 +296,7 @@ const notInInbox = (item: InboxItemDTO) => new HTTPException(409, { message: `�
 
 /**
  * Turns new inbox items into expense drafts (one each): createExpense + setExpenseAttachment with the stored copy,
- * then the copy is removed and the item marked converted. Validates all items before creating anything, then claims
+ * then the copy is removed and the item marked converted (its mails move to the expense). Validates all items before creating anything, then claims
  * them atomically (status "converting"), so a second convert of the same items (double click, the MCP process)
  * gets a 409 instead of creating a second expense. On a failure the unconverted items go back to "new".
  */
@@ -294,10 +339,13 @@ export async function convertInboxItems(db: DbOrTx, ids: number[], dataDir = DAT
         await deleteExpense(db, draft.id, dataDir).catch(() => {});
         throw err;
       }
-      db.update(receiptInboxItems)
-        .set({ status: "converted", expenseId: expense.id, storedPath: null })
-        .where(eq(receiptInboxItems.id, item.id))
-        .run();
+      db.transaction((tx) => {
+        tx.update(receiptInboxItems)
+          .set({ status: "converted", expenseId: expense.id, storedPath: null })
+          .where(eq(receiptInboxItems.id, item.id))
+          .run();
+        moveMailLinksToExpense(tx, item.id, expense.id);
+      });
       await unlink(join(dataDir, stored)).catch(() => {});
       created.push(expense);
     }
@@ -330,20 +378,29 @@ export function recoverStaleConverting(db: DbOrTx, now = new Date()): number {
     .all().length;
 }
 
-/** Dismisses new items: status dismissed, stored copy deleted (the moved source stays in Importiert/). */
+/**
+ * Dismisses new items: status dismissed, stored copy deleted (the moved source stays in Importiert/), and with it the
+ * copy of the mail it came with unless another receipt or review entry still needs that.
+ */
 export async function dismissInboxItems(db: DbOrTx, ids: number[], dataDir = DATA_DIR): Promise<number> {
   if (!ids.length) return 0;
-  const rows = db
-    .select()
-    .from(receiptInboxItems)
-    .where(and(inArray(receiptInboxItems.id, ids), eq(receiptInboxItems.status, "new")))
-    .all();
+  const rows = db.transaction((tx) => {
+    const open = tx
+      .select()
+      .from(receiptInboxItems)
+      .where(and(inArray(receiptInboxItems.id, ids), eq(receiptInboxItems.status, "new")))
+      .all();
+    if (!open.length) return open;
+    tx.update(receiptInboxItems)
+      .set({ status: "dismissed", storedPath: null })
+      .where(inArray(receiptInboxItems.id, open.map((r) => r.id)))
+      .run();
+    unlinkMails(tx, open.map((r) => ({ inboxItemId: r.id })));
+    return open;
+  });
   if (!rows.length) return 0;
-  db.update(receiptInboxItems)
-    .set({ status: "dismissed", storedPath: null })
-    .where(inArray(receiptInboxItems.id, rows.map((r) => r.id)))
-    .run();
   for (const r of rows) if (r.storedPath) await unlink(join(dataDir, r.storedPath)).catch(() => {});
+  await tidyUpMails(db, dataDir);
   return rows.length;
 }
 

@@ -158,9 +158,12 @@ export function ExpenseEditor({
   onSavedNext,
   initialValues,
   linkTo,
+  fillFromAnalysis,
 }: {
   expense?: Expense;
   onSavedNext: () => void;
+  /** take over the suggestions of the running analysis when they arrive ("Ausgabe aus Mail anlegen") */
+  fillFromAnalysis?: boolean;
   /** prefill for a new expense (e.g. from a Fixkosten payment) */
   initialValues?: ExpenseFormValues;
   /** link the new expense to this scheduled Fixkosten payment on first save */
@@ -424,6 +427,7 @@ export function ExpenseEditor({
         <div className="flex min-w-0 flex-col gap-3 lg:sticky lg:top-6 lg:h-[calc(100vh-10rem)] lg:self-start">
           <ReceiptPane
             receipt={receipt}
+            mails={expense?.mails}
             onFile={onFile}
             onRemove={onRemoveReceipt}
             crop={crop}
@@ -439,8 +443,9 @@ export function ExpenseEditor({
           {expense && (
             <AnalysisPanel
               expenseId={expense.id}
-              hasReceipt={!!expense.attachmentPath && !pendingFile}
-              className="max-h-[55%] shrink-0"
+              hasReceipt={(!!expense.attachmentPath || expense.mails.length > 0) && !pendingFile}
+              autoFill={fillFromAnalysis}
+              className={cn("shrink-0", receipt || !expense.mails.length ? "max-h-[55%]" : "max-h-[65%]")}
               target={{
                 form,
                 applyTreatment: (t) => {

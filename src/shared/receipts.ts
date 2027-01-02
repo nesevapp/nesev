@@ -5,6 +5,7 @@
 // Results are suggestions only; the editor fills fields on request and nothing is saved until the user saves.
 //
 // Pipeline per receipt (first step that yields good text wins):
+//   mail      text of the stored mail, if the mail itself is the receipt
 //   xml       embedded ZUGFeRD / Factur-X / XRechnung invoice in the PDF → exact fields, no model
 //   pdf_text  PDF text layer
 //   vision    Apple Vision OCR (macOS helper) of images / scanned PDFs
@@ -26,10 +27,11 @@ import {
 export const ANALYSIS_STATUSES = ["queued", "running", "done", "failed", "cancelled"] as const;
 export type AnalysisStatus = (typeof ANALYSIS_STATUSES)[number];
 
-export const TEXT_SOURCES = ["xml", "pdf_text", "vision", "tesseract"] as const;
+export const TEXT_SOURCES = ["mail", "xml", "pdf_text", "vision", "tesseract"] as const;
 export type TextSource = (typeof TEXT_SOURCES)[number];
 
 export const TEXT_SOURCE_LABELS: Record<TextSource, string> = {
+  mail: "Mailtext",
   xml: "E-Rechnung (XML im PDF)",
   pdf_text: "PDF-Textebene",
   vision: "Apple Vision OCR",

@@ -31,6 +31,7 @@ import {
   updateExpense,
 } from "./expenses";
 import { applyMatch } from "./bank-matching";
+import { linkMail, writeMailFile } from "./mails";
 
 const dataDir = mkdtempSync(join(tmpdir(), "nesev-expenses-test-"));
 afterAll(() => rmSync(dataDir, { recursive: true, force: true }));
@@ -251,6 +252,41 @@ describe("expenses service", () => {
     await deleteExpense(db, e.id, dataDir);
     expect(db.select().from(bankMatches).all()).toEqual([]);
     expect(db.select().from(bankTransactions).get()!.status).toBe("open");
+  });
+
+  test("deleting an expense removes the mail copy only it refers to", async () => {
+    const db = createTestDb();
+    const [e, other] = [createExpense(db, { supplierName: "X" }), createExpense(db, { supplierName: "Y" })];
+    const meta = { messageId: "<1@example.com>", sender: "rechnung@example.com", subject: "Rechnung", sentAt: null };
+    const store = async (text: string, ids: number[]) => {
+      const file = await writeMailFile(db, new TextEncoder().encode(text), null, dataDir);
+      linkMail(db, file, meta, ids.map((expenseId) => ({ expenseId })));
+      return join(dataDir, file.storedPath);
+    };
+    const own = await store("eins", [e.id]);
+    const shared = await store("zwei", [e.id, other.id]);
+    await deleteExpense(db, e.id, dataDir);
+    expect([existsSync(own), existsSync(shared)]).toEqual([false, true]);
+    await deleteExpense(db, other.id, dataDir);
+    expect(existsSync(shared)).toBe(false);
+  });
+
+  test("a linked mail counts as the receipt of an expense without attachment", async () => {
+    const db = createTestDb();
+    const [bare, mailed, both] = ["ohne", "Mail", "beides"].map((supplierName) => createExpense(db, { supplierName, issueDate: "2026-04-01", lines: [line()] }));
+    await setExpenseAttachment(db, both!.id, pdf(), dataDir);
+    const file = await writeMailFile(db, new TextEncoder().encode("Beleg im Text"), null, dataDir);
+    const ref = { sender: "Muster <rechnung@example.com>", subject: "Beleg", sentAt: "2026-04-01T08:00:00.000Z" };
+    const mailId = linkMail(db, file, { messageId: "", ...ref }, [{ expenseId: mailed!.id }, { expenseId: both!.id }]);
+
+    const ids = (attachment?: "with" | "without") => listExpenses(db, { attachment }).map((e) => e.id).sort();
+    expect(ids()).toEqual([bare!.id, mailed!.id, both!.id]);
+    expect(ids("with")).toEqual([mailed!.id, both!.id]);
+    expect(ids("without")).toEqual([bare!.id]);
+    const flags = listExpenses(db, {}).map((e) => [e.id, e.hasMail] as const);
+    expect(new Map(flags)).toEqual(new Map([[bare!.id, false], [mailed!.id, true], [both!.id, true]]));
+    expect(getExpense(db, mailed!.id)!.mails).toEqual([{ id: mailId, ...ref }]);
+    expect(getExpense(db, bare!.id)!.mails).toEqual([]);
   });
 
   test("concurrent receipt uploads leave exactly the stored file on disk", async () => {

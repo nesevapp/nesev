@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { and, asc, desc, eq, gte, isNotNull, isNull, lte, ne, or, type SQL, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNotNull, isNull, lte, ne, not, or, type SQL, sql } from "drizzle-orm";
 import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import { HTTPException } from "hono/http-exception";
 import { todayIso } from "../../shared/dates";
@@ -13,6 +13,7 @@ import {
   RECEIPT_MIME_TYPES,
   type VatTreatment,
 } from "../../shared/expenses";
+import type { MailRef } from "../../shared/mail-inbox";
 import { isCroppablePath, type Quad } from "../../shared/receipt-crop";
 import type {
   ExpenseCreate,
@@ -27,6 +28,7 @@ import { runHelper } from "../lib/ocr/helper";
 import { CommandError } from "../lib/ocr/run";
 import { DATA_DIR } from "../lib/paths";
 import { unmatch } from "./bank-matching";
+import { mailRefs, tidyUpMails } from "./mails";
 import { guardFilings } from "./tax-filings";
 
 // Expenses (Ausgaben / Belege). Semantics of the tables and totals: see src/shared/expenses.ts.
@@ -38,6 +40,8 @@ export type ExpenseWithLines = Omit<Expense, "vatTreatment"> & {
   vatTreatment: VatTreatment;
   lines: ExpenseLine[];
   incomplete: boolean;
+  /** stored mails it came with; without an attachment they are the receipt */
+  mails: MailRef[];
 };
 
 export type ExpenseListRow = Omit<Expense, "vatTreatment"> & {
@@ -48,6 +52,7 @@ export type ExpenseListRow = Omit<Expense, "vatTreatment"> & {
   /** lowest betrieblicher Anteil of the lines (10000 = no Privatanteil) */
   minBusinessShareBp: number;
   incomplete: boolean;
+  hasMail: boolean;
 };
 
 export interface SupplierSuggestion {
@@ -72,6 +77,7 @@ const categoriesSql = sql<
   string | null
 >`(select group_concat(distinct el.category) from expense_lines el where el.expense_id = "expenses"."id")`;
 const minShareSql = sql<number | null>`(select min(el.business_share_bp) from expense_lines el where el.expense_id = "expenses"."id")`;
+const hasMailSql = sql<number>`exists (select 1 from mail_links ml where ml.expense_id = "expenses"."id")`;
 const hasCategorySql = (category: string) =>
   sql`exists (select 1 from expense_lines el where el.expense_id = "expenses"."id" and el.category = ${category})`;
 
@@ -102,22 +108,23 @@ export function listExpenses(db: DbOrTx, filter: Partial<ExpenseListQuery> = {})
     filter.status === "open" ? isNull(expenses.paidAt) : undefined,
     filter.status === "paid" ? isNotNull(expenses.paidAt) : undefined,
     filter.status === "incomplete" ? incompleteSql : undefined,
-    filter.attachment === "with" ? isNotNull(expenses.attachmentPath) : undefined,
-    filter.attachment === "without" ? isNull(expenses.attachmentPath) : undefined,
+    filter.attachment === "with" ? or(isNotNull(expenses.attachmentPath), hasMailSql) : undefined,
+    filter.attachment === "without" ? and(isNull(expenses.attachmentPath), not(hasMailSql)) : undefined,
   );
   const rows = db
-    .select({ expense: expenses, lineCount: lineCountSql, categories: categoriesSql, minShare: minShareSql })
+    .select({ expense: expenses, lineCount: lineCountSql, categories: categoriesSql, minShare: minShareSql, hasMail: hasMailSql })
     .from(expenses)
     .where(where)
     .orderBy(desc(expenses.issueDate), desc(expenses.id))
     .all();
-  return rows.map(({ expense, lineCount, categories, minShare }) => ({
+  return rows.map(({ expense, lineCount, categories, minShare, hasMail }) => ({
     ...expense,
     vatTreatment: expense.vatTreatment as VatTreatment,
     categories: categories ? categories.split(",") : [],
     lineCount,
     minBusinessShareBp: minShare ?? FULL_BUSINESS_SHARE_BP,
     incomplete: isExpenseIncomplete({ supplierName: expense.supplierName, lineCount }),
+    hasMail: !!hasMail,
   }));
 }
 
@@ -135,6 +142,7 @@ export function getExpense(db: DbOrTx, id: number): ExpenseWithLines | undefined
     vatTreatment: expense.vatTreatment as VatTreatment,
     lines,
     incomplete: isExpenseIncomplete({ supplierName: expense.supplierName, lineCount: lines.length }),
+    mails: mailRefs(db, { expenseIds: [id] }).get(id) ?? [],
   };
 }
 
@@ -223,6 +231,7 @@ export function setExpensePaid(db: DbOrTx, id: number, paidAt: string | null): E
 /**
  * Deletes the expense (lines cascade) and its receipt file. Its bank allocations are removed via `unmatch` first,
  * so the transactions go back to "open" instead of staying "matched" with nothing allocated.
+ * Its links to stored mails cascade; mail copies nothing else refers to are removed.
  */
 export async function deleteExpense(db: DbOrTx, id: number, dataDir = DATA_DIR): Promise<void> {
   const expense = guardFilings(db, (tx) => {
@@ -233,6 +242,7 @@ export async function deleteExpense(db: DbOrTx, id: number, dataDir = DATA_DIR):
     return row;
   });
   await removeReceiptFiles(expense, dataDir);
+  await tidyUpMails(db, dataDir);
 }
 
 // --- receipts ----------------------------------------------------------------------------------
@@ -473,8 +483,8 @@ export async function createDraftsFromFiles(db: DbOrTx, files: File[], dataDir =
 
 // --- suppliers ---------------------------------------------------------------------------------
 
-/** Distinct previous suppliers (latest expense wins), most frequently used first. */
-export function supplierSuggestions(db: DbOrTx, q?: string, limit = 10): SupplierSuggestion[] {
+/** Distinct previous suppliers (latest expense wins), most frequently used first. `exceptId`: an expense that doesn't count. */
+export function supplierSuggestions(db: DbOrTx, q?: string, limit = 10, exceptId?: number): SupplierSuggestion[] {
   const term = q?.trim();
   const rows = db
     .select({
@@ -487,7 +497,7 @@ export function supplierSuggestions(db: DbOrTx, q?: string, limit = 10): Supplie
       issueDate: expenses.issueDate,
     })
     .from(expenses)
-    .where(and(ne(expenses.supplierName, ""), term ? contains(expenses.supplierName, term) : undefined))
+    .where(and(ne(expenses.supplierName, ""), term ? contains(expenses.supplierName, term) : undefined, exceptId ? ne(expenses.id, exceptId) : undefined))
     .orderBy(desc(expenses.issueDate), desc(expenses.id))
     .all();
 

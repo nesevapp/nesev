@@ -39,7 +39,7 @@ Bun · Hono (typed RPC via `hc`, `AppType`) · SQLite (`bun:sqlite`) + Drizzle �
 - `desktop/` – Tauri shell for the macOS app: runs the release binary as sidecar (`nesev desktop`, protocol in docs/architecture.md#desktop-app-macos).
 - `src/mcp/` – stdio MCP server: calls the Hono app in-process via typed `hc` clients (`api.ts`), tools in `tools/<area>.ts` via `defineTool()` (README has the convention).
 - `src/server/index.ts` – entry: resolves the data dir (or serves the first-start setup, `server/setup.ts`), then dynamically imports `src/server/main.ts` (opens the DB, starts the background work).
-- Data dir: `nesev.db`, `assets/`, `pdfs/` (frozen PDFs), `receipts/`, `imports/` (staged invoice-import PDFs), `backups/`, `bin/` (compiled helpers), `server.json` (the running server, see the instance lock below). A checkout's `data/` is gitignored.
+- Data dir: `nesev.db`, `assets/`, `pdfs/` (frozen PDFs), `receipts/` (`inbox/` = waiting in the Belege-Eingang, `mails/` = mail copies), `imports/` (staged invoice-import PDFs), `backups/`, `bin/` (compiled helpers), `server.json` (the running server, see the instance lock below). A checkout's `data/` is gitignored.
 
 ## Invariants – don't break these
 - Money is integer **cents**, quantity is **milli-units** (1000 = 1), rates are **basis points** (2000 = 20 %). Dates are `YYYY-MM-DD` strings. Format and parse only via `src/shared/money.ts`.
@@ -53,6 +53,10 @@ Bun · Hono (typed RPC via `hc`, `AppType`) · SQLite (`bun:sqlite`) + Drizzle �
 - Expense lines with category `anlagen` are capitalized, never expensed (EAR, dashboard): the AfA comes from `fixed_assets` via `src/shared/assets.ts` / `services/assets.ts`. Their input VAT stays deductible in the UVA at once.
 - Cropping a photo receipt keeps the original in `expenses.attachmentOriginalPath` (`attachmentPath` = crop); re-crops start from the original, and every replace/remove/delete cleans up both files.
 - Receipt OCR never runs on upload (nor on Belege-Eingang pickup). Analysis is queued only on explicit user action. It's fully local (PDF text, Apple Vision, a llama-server that nesev starts itself), and results never overwrite saved data automatically.
+- The mailbox (receipts by mail, `services/mail-inbox.ts`) is only read: `EXAMINE` and `BODY.PEEK`, no flag, move or delete. What happened to a mail is recorded only in `mail_inbox_messages`.
+- The IMAP password lives only in the system's password store (`lib/secret-store.ts`): never in the DB, backups, logs, error messages or API answers. Mail subjects, senders and file names don't belong in logs either.
+- Mails are fetched only in the server process (`startMailInbox` in `main.ts`), never in the MCP process.
+- A mail copy (`mails`, `receipts/mails/`) stays while an inbox receipt, an expense or an open review refers to it (`mail_links`), and only `services/mails.ts` writes or deletes copies.
 - Filed tax periods are locked by effect (`tax_filings`): every write that can change UVA/ZM/EAR figures runs in `guardFilings()` (`services/tax-filings.ts`), and every mutating route is classified in `tax-filings-coverage.test.ts`. Filings are only added or reopened, never edited or deleted.
 - UI language is German. Tax output (UVA/ZM/EAR and the annual U1/E1/E1a) is a helper, not tax advice.
 
@@ -73,6 +77,7 @@ Bun · Hono (typed RPC via `hc`, `AppType`) · SQLite (`bun:sqlite`) + Drizzle �
 - **`src/mcp/build.ts` is the importable MCP server** (no stdout guard; `server.ts` is the stdio entry that installs the guard). The assistant loads it lazily (`services/chat-tools.ts`), because src/mcp imports the app. Tests must not import src/mcp or `src/server/db` in-process (that opens the real data dir); spawn a subprocess with `NESEV_DATA_DIR` like `chat.test.ts` / `mcp.test.ts`.
 - **One server per data dir** (`lib/instance.ts`, `<data dir>/server.json`): a second `bun run dev`/`bun start`/`nesev start` on the same folder refuses to start. Give each experiment its own `NESEV_DATA_DIR`.
 - **Desktop app:** never start a built `nesev.app` from Finder/`open` for experiments (no env vars → it uses the per-user config file and the setup offers the default data folder); start it with the isolated env vars via `open -n --env NESEV_DATA_DIR=… --env NESEV_CONFIG_DIR=… --env NESEV_API_URL=http://127.0.0.1:9 …/nesev.app` (a terminal launch of `Contents/MacOS/nesev-desktop` inherits the terminal's privacy permissions, e.g. no Downloads access, so downloads fail). Its server uses port 3997. WKWebView never shows `window.confirm`/`alert`/`prompt` (confirm returns false): use the app's own dialogs (`UnsavedChangesGuard`, AlertDialog).
+- **postal-mime is pinned on purpose:** `lib/mail-attachments.ts` overrides internals missing in its types (`finalize`, `collectNode`, the node tree). When updating it, read that file's `ParserInternals` against the new version and run `mail-attachments.test.ts`.
 - SSE responses need keepalive pings: Bun.serve closes connections idle for 10 s.
 - `src/server/lib/bank-parsers/fixtures/**` are byte-exact (CRLF, Windows-1252) via `.gitattributes`.
 

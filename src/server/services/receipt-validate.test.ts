@@ -174,6 +174,17 @@ describe("mergeFields GWG limit", () => {
   });
 });
 
+test("supplierHistory: an expense is not its own earlier expense", () => {
+  const db = createTestDb();
+  const own = createExpense(db, { supplierName: "Muster Cloud", supplierUid: "IE6388047V" });
+  const read = { supplierName: f("Muster Cloud"), supplierUid: f("IE6388047V"), supplierCountry: f("IE") };
+  expect(supplierHistory(db, read, false, own.id)).toEqual({ fields: read });
+  createExpense(db, { supplierName: "Muster Cloud", supplierUid: "IE6388047V", supplierCountry: "IE", vatTreatment: "reverse_charge" });
+  const { fields, matched } = supplierHistory(db, read, false, own.id);
+  expect(matched).toEqual({ name: "Muster Cloud", by: "uid", count: 1 });
+  expect(fields).toMatchObject({ supplierCountry: { value: "IE" }, vatTreatment: { value: "reverse_charge", source: "supplier" } });
+});
+
 describe("supplierHistory GWG limit", () => {
   test("the supplier's usual hardware_gwg becomes anlagen above the limit", () => {
     const db = createTestDb();

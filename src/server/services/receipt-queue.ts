@@ -26,13 +26,13 @@ export type AnalysisDTO = Omit<ReceiptAnalysis, "status" | "textSource" | "resul
 
 const now = () => new Date().toISOString();
 
-function toDTO(row: ReceiptAnalysis, currentAttachment: string | null): AnalysisDTO {
+function toDTO(row: ReceiptAnalysis, currentPath: string | null): AnalysisDTO {
   return {
     ...row,
     status: row.status as AnalysisStatus,
     textSource: row.textSource as TextSource | null,
     result: (row.result as ReceiptExtraction | null) ?? null,
-    stale: row.attachmentPath !== currentAttachment,
+    stale: row.attachmentPath !== currentPath,
   };
 }
 
@@ -41,13 +41,20 @@ export interface EnqueueResult {
   skipped: { expenseId: number; reason: string }[];
 }
 
+/**
+ * What an expense's analysis reads: the attached file, else the mail that is its receipt; null = no receipt. For queries
+ * on `expenses`; names written out, because Drizzle leaves out the table in selects from a single one.
+ */
+const receiptPath = sql<string | null>`coalesce(expenses.attachment_path, (
+  select m.stored_path from mail_links l join mails m on m.id = l.mail_id where l.expense_id = expenses.id order by m.id limit 1))`;
+
 /** Queues one run per expense; skips expenses without receipt and ones already queued or running. */
 export function enqueueAnalyses(db: DbOrTx, expenseIds: readonly number[]): EnqueueResult {
   const result: EnqueueResult = { queued: [], skipped: [] };
   db.transaction((tx) => {
     for (const expenseId of new Set(expenseIds)) {
       const expense = tx
-        .select({ id: expenses.id, attachmentPath: expenses.attachmentPath })
+        .select({ id: expenses.id, receiptPath })
         .from(expenses)
         .where(eq(expenses.id, expenseId))
         .get();
@@ -55,7 +62,7 @@ export function enqueueAnalyses(db: DbOrTx, expenseIds: readonly number[]): Enqu
         result.skipped.push({ expenseId, reason: "Ausgabe nicht gefunden" });
         continue;
       }
-      if (!expense.attachmentPath) {
+      if (!expense.receiptPath) {
         result.skipped.push({ expenseId, reason: "kein Beleg" });
         continue;
       }
@@ -68,7 +75,7 @@ export function enqueueAnalyses(db: DbOrTx, expenseIds: readonly number[]): Enqu
         result.skipped.push({ expenseId, reason: "bereits in Warteschlange" });
         continue;
       }
-      tx.insert(receiptAnalyses).values({ expenseId, status: "queued", attachmentPath: expense.attachmentPath }).run();
+      tx.insert(receiptAnalyses).values({ expenseId, status: "queued", attachmentPath: expense.receiptPath }).run();
       result.queued.push(expenseId);
     }
   });
@@ -81,7 +88,7 @@ export function getAnalysis(db: DbOrTx, id: number): ReceiptAnalysis | undefined
 
 /** Newest analysis of an expense (any status), or null. */
 export function latestAnalysis(db: DbOrTx, expenseId: number): AnalysisDTO | null {
-  const expense = db.select({ attachmentPath: expenses.attachmentPath }).from(expenses).where(eq(expenses.id, expenseId)).get();
+  const expense = db.select({ receiptPath }).from(expenses).where(eq(expenses.id, expenseId)).get();
   if (!expense) throw new HTTPException(404, { message: "Ausgabe nicht gefunden" });
   const row = db
     .select()
@@ -90,7 +97,7 @@ export function latestAnalysis(db: DbOrTx, expenseId: number): AnalysisDTO | nul
     .orderBy(desc(receiptAnalyses.id))
     .limit(1)
     .get();
-  return row ? toDTO(row, expense.attachmentPath) : null;
+  return row ? toDTO(row, expense.receiptPath) : null;
 }
 
 export interface QueueOverview {
@@ -107,7 +114,7 @@ export function queueOverview(db: DbOrTx): QueueOverview {
       expenseId: receiptAnalyses.expenseId,
       status: receiptAnalyses.status,
       analysedPath: receiptAnalyses.attachmentPath,
-      currentPath: expenses.attachmentPath,
+      currentPath: receiptPath,
       appliedAt: receiptAnalyses.appliedAt,
       hasResult: sql<number>`${receiptAnalyses.result} is not null`,
       error: receiptAnalyses.error,
@@ -207,7 +214,7 @@ export function recoverStaleRuns(db: DbOrTx): number {
 export function claimNext(db: DbOrTx): ReceiptAnalysis | undefined {
   return db.transaction((tx) => {
     const next = tx
-      .select({ id: receiptAnalyses.id, current: expenses.attachmentPath })
+      .select({ id: receiptAnalyses.id, current: receiptPath })
       .from(receiptAnalyses)
       .innerJoin(expenses, eq(expenses.id, receiptAnalyses.expenseId))
       .where(eq(receiptAnalyses.status, "queued"))
@@ -333,6 +340,7 @@ export const runAnalysis: RunFn = async (db, row, { signal }) => {
     context: { ownName: company.companyName, ownUid: company.uid, ownIban: company.iban, smallBusiness },
     signal,
     db,
+    expenseId: row.expenseId,
   });
 };
 
