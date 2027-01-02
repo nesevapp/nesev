@@ -34,13 +34,13 @@ describe("singleClick", () => {
     expect(done).toEqual(["a"]);
   });
 
-  test("a held Enter key clicks once", () => {
+  test("a held Enter key clicks once, a held Tab key moves on", () => {
     const { onKeyDown } = singleClick(() => {});
-    const press = (repeat: boolean) => {
+    const press = (key: string, repeat: boolean) => {
       let prevented = false;
-      onKeyDown({ repeat, preventDefault: () => (prevented = true) } as never);
+      onKeyDown({ key, repeat, preventDefault: () => (prevented = true) } as never);
       return prevented;
     };
-    expect([press(false), press(true)]).toEqual([false, true]);
+    expect([press("Enter", false), press("Enter", true), press("Tab", true)]).toEqual([false, true, false]);
   });
 });

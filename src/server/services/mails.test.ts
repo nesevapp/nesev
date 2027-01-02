@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
@@ -94,10 +94,13 @@ test("removeStaleTempFiles: only temp files of a write that was cut off long ago
   const temp = (name: string) => `.${name}.eml.${crypto.randomUUID()}.tmp`;
   const [stale, fresh] = [temp("aaa"), temp("bbb")];
   for (const name of [stale, fresh, "notiz.tmp", ".ccc.eml"]) writeFileSync(join(dir, name), "x");
+  const [folder, link] = [temp("000"), temp("001")]; // oddities before the real ones don't stop the cleanup
+  mkdirSync(join(dir, folder));
+  symlinkSync(join(dir, "nirgends"), join(dir, link));
   const old = new Date(Date.now() - 25 * 60 * 60_000);
-  for (const name of readdirSync(dir)) if (name !== fresh) utimesSync(join(dir, name), old, old);
+  for (const name of readdirSync(dir)) if (name !== fresh && name !== link) utimesSync(join(dir, name), old, old);
   removeStaleTempFiles(dataDir);
-  expect(files(dataDir).sort()).toEqual([fresh, "notiz.tmp", ".ccc.eml", storedPath.split("/").at(-1)!].sort());
+  expect(readdirSync(dir).sort()).toEqual([folder, link, fresh, "notiz.tmp", ".ccc.eml", storedPath.split("/").at(-1)!].sort());
 });
 
 describe("linkMail", () => {

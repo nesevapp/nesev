@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { and, asc, eq, inArray, isNull, ne, notExists } from "drizzle-orm";
 import { addDays, todayIso } from "../../shared/dates";
@@ -64,8 +64,14 @@ export function removeStaleTempFiles(dataDir = DATA_DIR, now = Date.now()): void
     for (const year of readdirSync(root, { withFileTypes: true })) {
       if (!year.isDirectory()) continue;
       for (const name of readdirSync(join(root, year.name))) {
+        if (!TEMP_FILE.test(name)) continue;
         const abs = join(root, year.name, name);
-        if (TEMP_FILE.test(name) && now - statSync(abs).mtimeMs > STALE_TEMP_MS) rmSync(abs, { force: true });
+        try {
+          const file = lstatSync(abs);
+          if (file.isFile() && now - file.mtimeMs > STALE_TEMP_MS) unlinkSync(abs);
+        } catch {
+          // gone or not ours to delete: go on with the others
+        }
       }
     }
   } catch {
