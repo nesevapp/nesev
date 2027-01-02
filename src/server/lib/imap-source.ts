@@ -97,16 +97,37 @@ const imapError = (kind: ImapErrorKind, message = MESSAGES[kind]) => new ImapErr
 /** Response codes (RFC 5530) that mean "not now", also as the answer to a login with the right password. */
 const RETRY_LATER = new Set(["UNAVAILABLE", "INUSE", "LIMIT"]);
 
-/** Login refused for a problem on the server's side, or with a text that speaks of a temporary one and not of the password or a lock. */
-function soundsTemporary(e: RawError): boolean {
-  if (e.serverResponseCode === "SERVERBUG" || e.serverResponseCode === "CONTACTADMIN") return true;
-  // a code says what it is; ALERT only that the text is meant for the user
-  if (e.serverResponseCode && e.serverResponseCode !== "ALERT") return false;
+/** What a server says about a problem of its own or about too many connections, whole phrases only. */
+const SERVER_PROBLEM = new RegExp(
+  [
+    String.raw`\btoo many (?:(?:simultaneous|concurrent|open|active|imap) ){0,3}(?:connections|sessions)\b`,
+    String.raw`\bmaximum number of connections\b`,
+    String.raw`\b(?:temporary|internal) (?:(?:authentication|login|server|system) )?(?:failure|problem|error)\b`,
+    String.raw`\b(?:service|server|system|backend) (?:is )?(?:temporarily|currently) (?:unavailable|busy|overloaded)\b`,
+    String.raw`\bserver error\b`,
+  ].join("|"),
+  "gi",
+);
+/** Words about the login data, a refusal or a lock (English and German): then it is the password, whatever else is said. */
+const ABOUT_LOGIN_DATA =
+  /pass|credential|user ?name|\bwrong|invalid|incorrect|fail|reject|den(?:y|ied)|refus|attempt|unsuccess|logins|lock|\bbann?(?:ed)?\b|suspend|disabl|deactivat|restrict|froze|expire|\bPIN\b|kennwort|zugangsdaten|benutzer|falsch|fehlgeschlagen|ungültig|gesperrt|abgelehnt/i;
+
+/**
+ * A login refused for now although the password may be right. Strict on purpose: a wrong password must not be tried
+ * again, every try can lock the account. "clear" = the server says so with a response code.
+ */
+function refusedForNow(e: RawError): "clear" | "unclear" | null {
+  const code = e.serverResponseCode ?? "";
+  // INUSE is about the mailbox, its text may well speak of a lock
+  if (code === "INUSE") return "clear";
   const text = e.responseText ?? "";
-  return (
-    /\btoo many\b[\w ]{0,40}\b(?:connections|sessions)\b|\btry(?: again)? later\b|\btemporar(?:y|ily)\b/i.test(text) &&
-    !/password|credential|attempts|failures|failed|invalid|incorrect|\b(?:lock|block|suspend|disabl)ed\b/i.test(text)
-  );
+  // Gmail ends every refusal with "(Failure)"
+  const rest = text.replace(/\(failure\)\s*$/i, "").replace(SERVER_PROBLEM, " ");
+  if (ABOUT_LOGIN_DATA.test(rest)) return null;
+  if (RETRY_LATER.has(code)) return "clear";
+  // any other code says what it is; ALERT only that the text is meant for the user
+  if (code && code !== "ALERT" && code !== "SERVERBUG") return null;
+  return text.search(SERVER_PROBLEM) !== -1 ? "unclear" : null;
 }
 
 const TIMEOUT_CODES = new Set(["CONNECT_TIMEOUT", "GREETING_TIMEOUT", "ETIMEOUT", "ETIMEDOUT"]);
@@ -131,8 +152,12 @@ function toImapError(err: unknown): ImapError {
   if (err instanceof ImapError) return err;
   const e = (err ?? {}) as RawError;
   const code = typeof e.code === "string" ? e.code : "";
-  if (code === "ETHROTTLE" || RETRY_LATER.has(e.serverResponseCode ?? "")) return imapError("unavailable");
-  if (e.authenticationFailed) return soundsTemporary(e) ? new ImapError("unavailable", MESSAGES.unavailable, true) : imapError("auth");
+  if (code === "ETHROTTLE") return imapError("unavailable");
+  if (e.authenticationFailed) {
+    const forNow = refusedForNow(e);
+    return forNow ? new ImapError("unavailable", MESSAGES.unavailable, forNow === "unclear") : imapError("auth");
+  }
+  if (RETRY_LATER.has(e.serverResponseCode ?? "")) return imapError("unavailable");
   if (TIMEOUT_CODES.has(code)) return imapError("timeout");
   if (code === "ENOTFOUND") return imapError("network", "Der Mailserver wurde nicht gefunden. Bitte Servername und Internetverbindung prüfen.");
   if (NETWORK_CODES.has(code)) return imapError("network");
